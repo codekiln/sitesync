@@ -4,6 +4,8 @@
 lockfile = true
 
 [tools]
+# Node runs the browser module's tests with node --test; no JavaScript package.
+node = "24"
 lefthook = "latest"
 rumdl = "latest"
 "npm:@fission-ai/openspec" = "latest"

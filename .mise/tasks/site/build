@@ -3,7 +3,24 @@
 set -euo pipefail
 # Each build is self-contained: the shared files are copied in and the
 # ../shared/ links point at the copy. records/, dist/ and .sitesync/ are
-# left out, so committing a record never changes a build.
+# left out, so committing a record never changes a build, and so is
+# worker/, the server code a ChatGPT Site's build uses.
+#
+# Every page gets <meta name="sitesync-host">, which tells the browser
+# module which host's backend to use. A GitHub Pages build is "static".
+host_tag() {
+  local out=$1 host=$2
+  find "$out" -type f -name '*.html' -print0 |
+    xargs -0 sed -i.bak -e "s#<meta charset=\"utf-8\">#<meta charset=\"utf-8\">\n  <meta name=\"sitesync-host\" content=\"$host\">#"
+  find "$out" -name '*.bak' -delete
+  local page
+  while IFS= read -r -d '' page; do
+    grep -q "<meta name=\"sitesync-host\" content=\"$host\">" "$page" || {
+      echo "$page: no <meta charset=\"utf-8\"> to place the sitesync-host tag after" >&2
+      exit 1
+    }
+  done < <(find "$out" -type f -name '*.html' -print0)
+}
 build() {
   local site=$1 out=$1/dist/pages
   rm -rf "$out"
@@ -12,7 +29,7 @@ build() {
     # The home page: its own files only, not the demos beside it.
     cp site/index.html site/sitesync.json "$out/"
   else
-    (cd "$site" && find . -type f ! -path './dist/*' ! -path './records/*' ! -path './.sitesync/*' -print0 |
+    (cd "$site" && find . -type f ! -path './dist/*' ! -path './records/*' ! -path './.sitesync/*' ! -path './worker/*' -print0 |
       while IFS= read -r -d '' f; do
         mkdir -p "$OLDPWD/$out/$(dirname "$f")"
         cp "$f" "$OLDPWD/$out/$f"
@@ -20,8 +37,9 @@ build() {
   fi
   cp -R site/shared "$out/shared"
   find "$out" -type f \( -name '*.html' -o -name '*.js' -o -name '*.css' \) -print0 |
-    xargs -0 sed -i.bak -e 's#\.\./shared/#shared/#g'
+    xargs -0 sed -i.bak -e 's#\.\./shared/#./shared/#g'
   find "$out" -name '*.bak' -delete
+  host_tag "$out" static
   # A page may link to the home page with ../, but must load nothing from
   # outside its build.
   if grep -rlE '\.\./shared/|from "\.\./|src="\.\./|rel="stylesheet" href="\.\./' "$out"; then

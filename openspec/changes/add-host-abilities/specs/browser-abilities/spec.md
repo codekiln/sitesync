@@ -31,7 +31,7 @@ A per-copy build SHALL write `<meta name="sitesync-host">` with `claude`, `chatg
 
 ### Requirement: Each ability has one call shape on every host
 
-A handle SHALL offer the calls of its feature's ability and no host-specific member: `ai` `chat(messages, {onText, signal})` resolving `{text, truncated}`; `presence` `set(state)`, `onPeers(fn)` and `leave()`; `speech` `speak(text)`, `stop()` and `onState(fn)`; `dictation` `start({onPartial, onFinal})` and `stop()`; `upload` `upload(file)` resolving `{id, url, size, type}`; `connectors` `call(tool, input)`.
+A handle SHALL offer the calls of its feature's ability and no host-specific member: `ai` `chat(messages, {onText, signal, context})` resolving `{text, truncated}`; `presence` `set(state)`, `onPeers(fn)` and `leave()`; `speech` `speak(text)`, `stop()` and `onState(fn)`; `dictation` `start({onPartial, onFinal})` and `stop()`; `upload` `upload(file)` resolving `{id, url, size, type}`; `connectors` `call(tool, input)`.
 
 #### Scenario: The same page on two hosts
 
@@ -42,6 +42,15 @@ A handle SHALL offer the calls of its feature's ability and no host-specific mem
 
 - **WHEN** a page calls `call("delete_event", {})` on a connectors handle whose feature lists only `list_events`
 - **THEN** the call rejects with code `not_declared` and no host call is made
+
+### Requirement: A chat's context goes only where the page builds the input
+
+The `context` option of `chat` SHALL be text the Claude backend sends after the feature's instructions, such as an `untrustedBlock`, and the ChatGPT backend SHALL NOT send, because its route builds the model's input from its own build.
+
+#### Scenario: Tips on two hosts
+
+- **WHEN** a page calls `chat` with a `context` on the claude copy and on a chatgpt copy that uses `ai`
+- **THEN** the Claude call's instructions are followed by the context, and the ChatGPT request body holds only `messages`
 
 ### Requirement: Errors use a fixed list of codes
 
