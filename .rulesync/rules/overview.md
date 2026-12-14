@@ -10,7 +10,9 @@ sitesync publishes one web application to several hosts (GitHub Pages, Claude ar
 
 ## Layout
 
-- `crates/sitesync-sdk`: the library: manifest types, check, merge, and later plan and the adapter protocol.
+`docs/architecture.md` maps the crates and library modules and how each command flows through them; read it before changing the SDK.
+
+- `crates/sitesync-sdk`: the library: manifest types, check, merge, plan and apply, and the adapter protocol.
 - `crates/sitesync`: the CLI. It parses arguments, calls the SDK and prints. Keep logic out of it.
 - `site/`: the demo site published to GitHub Pages; one folder per demo, each a sitesync site with `sitesync.json` and `data/`.
 - `docs/`: plain Markdown documentation.
