@@ -10,6 +10,8 @@ sitesync publishes one web application to several hosts (GitHub Pages, Claude ar
 - `crates/sitesync`: the CLI. It parses arguments, calls the SDK and prints. Keep logic out of it.
 - `crates/sitesync-pages`: the GitHub Pages adapter, a separate program that runs `git` and `gh`. The SDK's no-network rule does not apply to it; its own rules are in `docs/adapters.md`.
 - `crates/sitesync-claude`: the Claude artifact adapter, a separate program that answers every request with claude-artifacts tool calls for an agent and parses the saved results; it opens no network connection. Its rules are in `docs/adapters.md` and `openspec/specs/claude-adapter`.
+- `crates/sitesync-chatgpt`: the ChatGPT Sites adapter, a separate program that answers every request with Sites plugin tool calls for a Codex session and parses the saved results; it opens no network connection. Its rules are in `docs/adapters.md` and `openspec/specs/chatgpt-adapter`.
+- `crates/sitesync-agent-step`: the library both agent-step adapters use to read requests, walk rounds and find the JSON in a saved result.
 - `site/`: the demo site published to GitHub Pages by `sitesync apply`; one folder per demo, each a sitesync site with `sitesync.json` and `data/`, and the home page, a site of its own. `mise run site:build` writes each site's `dist/pages/`.
 - `docs/`: plain Markdown documentation.
 - `openspec/`: specs and changes.
