@@ -42,6 +42,8 @@ A run against your own accounts produces real ids: artifact slugs, ChatGPT proje
 3. **A shape check in CI.** `mise run live-ids:scan` fails when a tracked file holds a 22-character slug of mixed-case letters and digits, a UUID or slug in a `claude.ai/artifact/` address, an `appgprj_` or `appgver_` id, or a host under `chatgpt.site`. A value that holds `fake` or an `example` host label passes, such as `FakeSlug00000000000000` or `fake-site-1.example.chatgpt.site`; other fakes go in `.mise/lib/fake-ids.txt`. The shapes are defined in `.mise/lib/live-ids.sh`.
 4. **An agent rule.** The agent instructions say that live runs happen outside this repository and that a tool result enters it only through `fixtures:redact`.
 
+`sitesync-live`, behind `mise run demo:deploy` and `mise run live:test`, adds each private id to your list as soon as it reads one in a tool result, before any record or report names it, and the mise tasks run `live-ids:add` over its state folder afterward. Its reports hold reason codes only; the hosts' own messages go to a private log beside the report. See [Make your own copy](make-your-own-copy.md).
+
 `mise run live-ids:test` plants made-up live ids and shows each check stopping them.
 
 ## Reporting a problem

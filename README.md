@@ -56,7 +56,7 @@ sitesync reaches each host through an adapter: a separate program that publishes
 - [Rows in git](docs/rows.md): the row format and how `pull` merges.
 - [Adapters](docs/adapters.md): set up the GitHub Pages, Claude artifact or ChatGPT Sites adapter, or write one.
 - [Security](docs/security.md): what sitesync refuses, and why it uses no third-party Rust packages.
-- [Make your own copy](docs/make-your-own-copy.md): publish the demos under your own accounts.
+- [Make your own copy](docs/make-your-own-copy.md): publish the demos to your own GitHub Pages, Claude artifacts and ChatGPT Sites, and run the live test there.
 - [Architecture](docs/architecture.md): the crates and library modules, and how each command flows through them, for contributors who read or change the code.
 
 ## What works and what does not
@@ -70,13 +70,14 @@ sitesync reaches each host through an adapter: a separate program that publishes
 | GitHub Pages adapter: publish, and rows from issue forms | Works; see [Set up the GitHub Pages adapter](docs/adapters.md#set-up-the-github-pages-adapter) |
 | Claude artifact adapter: publish through an agent, and rows from the artifact's database | Works; see [Set up the Claude artifact adapter](docs/adapters.md#set-up-the-claude-artifact-adapter). The demo pages cannot yet save a row to an artifact's database |
 | ChatGPT Sites adapter: publish through Codex, and rows from the Site's database | Works; see [Set up the ChatGPT Sites adapter](docs/adapters.md#set-up-the-chatgpt-sites-adapter). Tested end to end against a stand-in host; a live run read a Site's status and rows, but has not yet published. The demo pages cannot yet save a row to a Site's database |
+| Publishing the demos to your own copies, and a live test of each host in your accounts | Works; see [Make your own copy](docs/make-your-own-copy.md). On ChatGPT the test's rows come from the Site's database migration, because no Sites tool writes rows |
 | Uploaded files and restore | Not built ([#7](https://github.com/codekiln/sitesync/issues/7)) |
 
 The design behind the parts in this table is the report [A Rust CLI to publish and sync database-backed sites across ChatGPT Sites, Claude Artifacts and GitHub Pages](https://codekiln.github.io/logseq-encode-garden/ChatGPT/Sites/Report/26/12/A-Rust-CLI-to-Publish-and-Sync-Database-Backed-Sites-Across-ChatGPT-Sites-Claude-Artifacts-and-GitHub-Pages/).
 
 ## Dependencies
 
-Every part of sitesync uses the Rust standard library and no third-party packages, which Rust calls crates: the library (`crates/sitesync-sdk`), the command-line tool (`crates/sitesync`), the three adapters (`crates/sitesync-pages`, `crates/sitesync-claude`, `crates/sitesync-chatgpt`), and `crates/sitesync-agent-step`, which the Claude and ChatGPT adapters share. So no outside code runs when sitesync is built or run. [CI](https://github.com/codekiln/sitesync/actions/workflows/ci.yml) fails when the dependency tree holds any other package. [Security](docs/security.md) explains why.
+Every part of sitesync uses the Rust standard library and no third-party packages, which Rust calls crates: the library (`crates/sitesync-sdk`), the command-line tool (`crates/sitesync`), the three adapters (`crates/sitesync-pages`, `crates/sitesync-claude`, `crates/sitesync-chatgpt`), the code the Claude and ChatGPT adapters share (`crates/sitesync-agent-step`), and the program that deploys the demos and runs the live test (`crates/sitesync-live`). So no outside code runs when sitesync is built or run. [CI](https://github.com/codekiln/sitesync/actions/workflows/ci.yml) fails when the dependency tree holds any other package. [Security](docs/security.md) explains why.
 
 ## Contributing
 
