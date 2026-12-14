@@ -1,0 +1,24 @@
+name: Chat message
+description: Send a message to the chat demo from its GitHub Pages copy.
+title: "[chat] message"
+labels: ["sitesync row"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is a row for the chat demo, not a work item. The message reaches the demo after the site owner runs a pull and publishes the site again.
+  - type: input
+    id: channel
+    attributes:
+      label: Channel
+      description: The channel's row id, such as git:general. The demo fills this in.
+      placeholder: git:general
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: Message
+      description: Up to 2000 characters. Email addresses are removed when the row is pulled.
+    validations:
+      required: true

@@ -1,0 +1,58 @@
+{
+  "site": "chat",
+  "copies": ["claude", "chatgpt", "pages"],
+  "collections": {
+    "channels": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {
+        "name": {"type": "text", "required": true, "max": 40, "pattern": "[a-z][a-z0-9-]{0,39}"},
+        "topic": {"type": "text", "max": 200}
+      },
+      "on": {
+        "claude": {"none": true, "reason": "The site owner sets the channels in git. Readers post in them but cannot add one."},
+        "chatgpt": {"none": true, "reason": "The site owner sets the channels in git. Readers post in them but cannot add one."},
+        "pages": {"none": true, "reason": "The site owner sets the channels in git. Readers post in them but cannot add one."}
+      }
+    },
+    "messages": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {
+        "channel": {"type": "text", "required": true, "pattern": "git:[a-z][a-z0-9-]{0,39}"},
+        "text": {"type": "text", "required": true, "max": 2000}
+      },
+      "on": {
+        "claude": "write",
+        "chatgpt": "write",
+        "pages": {"form": "chat-message"}
+      }
+    },
+    "reactions": {
+      "kind": "state",
+      "reach": "git",
+      "target": "message",
+      "fields": {
+        "message": {"type": "text", "required": true, "pattern": "(claude|chatgpt|pages|git):[A-Za-z0-9_-]{1,90}"},
+        "emoji": {"type": "text", "required": true, "pattern": "thumbs-up|heart|laugh|party|eyes|check"}
+      },
+      "on": {
+        "claude": "write",
+        "chatgpt": "write",
+        "pages": {"link": "chatgpt", "reason": "A reader can take a reaction back. An issue form can add a row but cannot change or take one back, so reactions are made on a copy that stores rows."}
+      }
+    },
+    "presence": {
+      "kind": "state",
+      "reach": "host",
+      "fields": {
+        "status": {"type": "text", "required": true, "pattern": "here|away|busy"}
+      },
+      "on": {
+        "claude": "write",
+        "chatgpt": "write",
+        "pages": {"none": true, "reason": "GitHub Pages serves files and keeps no live connection, so this copy cannot show who is here right now."}
+      }
+    }
+  }
+}
