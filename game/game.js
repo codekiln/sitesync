@@ -1,7 +1,7 @@
 // Ember Ferry: steer a ferry down a night river, catch embers to keep the
 // lamp burning, dodge logs. The game runs entirely in the browser; the score
-// table and tips come from the site's rows through shared/sitesync.js.
-import { openSite, fallback, modelTable } from "shared/sitesync.js";
+// table and tips come from the site's rows through ./shared/sitesync.js.
+import { openSite, fallback, modelTable } from "./shared/sitesync.js";
 
 // ---------- The game ----------
 

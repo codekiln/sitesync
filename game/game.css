@@ -1,4 +1,4 @@
-/* Layout for the game demo; colors come from shared/site.css. */
+/* Layout for the game demo; colors come from ./shared/site.css. */
 .game-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(16rem, 2fr); gap: 1rem; align-items: start; }
 @media (max-width: 52rem) { .game-layout { grid-template-columns: 1fr; } }
 .stage { position: relative; }
