@@ -10,4 +10,7 @@
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod json;
+pub mod manifest;
+pub mod merge;
+pub mod site;
 pub mod text;
