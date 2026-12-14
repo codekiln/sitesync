@@ -16,7 +16,7 @@
 
 - [x] 3.1 End-to-end tests that run `sitesync plan`, `result`, `resume`, `apply` and `pull` against a stand-in Sites host in memory
 - [x] 3.2 `docs/adapters.md`, `docs/architecture.md`, `docs/make-your-own-copy.md`, the README and `AGENTS.md`; verify with `mise run docs:lint`
-- [ ] 3.3 A read-only live `status` and `pull` against a private test Site, with Codex as the agent
+- [x] 3.3 A read-only live `status` and `pull` against a private test Site, with Codex as the agent
 
 ## Workflow follow-up
 
