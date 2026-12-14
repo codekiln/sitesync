@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #MISE description="Turn a recorded tool result into a fixture by replacing every live or real-shaped id with a stable fake"
 # Usage: mise run fixtures:redact IN OUT
-# Replaces every id on the live-id list and every value with a real-id shape
-# (see .mise/lib/live-ids.sh) with a fake id that depends only on the
-# original. Writes OUT only when no listed id and no real-shaped id remains.
+# Replaces every id on the live-id list, every value with a real-id shape and
+# every id under a key the adapters read (see .mise/lib/live-ids.sh) with a
+# fake id that depends only on the original. Writes OUT only when no listed,
+# real-shaped or keyed id remains.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source-path=SCRIPTDIR source=../../lib/live-ids.sh
@@ -33,6 +34,7 @@ fi
 {
   [[ -s $work/pats ]] && { grep -aoiF -f "$work/pats" "$in" || true; }
   real_id_shapes <"$in"
+  keyed_ids "$in" | drop_pages_ids
 } | sort -u >"$work/ids"
 
 : >"$work/map"
@@ -59,9 +61,9 @@ fi
 left=0
 while IFS= read -r id; do
   is_fake "$id" "$allow" || left=$((left + 1))
-done < <(real_id_shapes <"$work/out")
+done < <(real_id_shapes <"$work/out"; keyed_ids "$work/out" | drop_pages_ids)
 if [[ $left -gt 0 ]]; then
-  echo "fixtures:redact: $left real-shaped ids survive redaction; wrote nothing." >&2
+  echo "fixtures:redact: $left real-shaped or keyed ids survive redaction; wrote nothing." >&2
   exit 1
 fi
 mkdir -p "$(dirname "$out")"

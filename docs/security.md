@@ -37,14 +37,28 @@ A collection with `reach: git` puts its rows in the repository's history, where 
 
 A run against your own accounts produces real ids: artifact slugs, ChatGPT project and version ids, and Site hosts. This repository is public, so tests and docs use fake ids only. Four checks keep a real one out; each works without the others.
 
-1. **Your live-id list.** `${XDG_CONFIG_HOME:-$HOME/.config}/sitesync/live-ids.txt` holds one id per line; `#` starts a comment. It lives outside every repository. Fill it with `mise run live-ids:add FILE|DIR...`, which reads the `address` and `host_id` of `records/*.json` files and every real-shaped id in any JSON file, and appends the ids not yet listed. GitHub Pages addresses are public and are skipped. The lefthook `live-ids` steps refuse a commit whose staged files or message hold a listed id, and print the file and line but never the id. Ids match as plain text, so a `.` or `*` in an id matches only itself. Where the list does not exist, the steps say so and let the commit continue.
-2. **Redacted fixtures.** To turn a recorded tool result into a test fixture, run `mise run fixtures:redact IN OUT`. It replaces every listed id and every real-shaped id with a fake one that depends only on the original, so the same input always gives the same fixture. It writes nothing when a listed id would survive.
+1. **Your live-id list.** `${XDG_CONFIG_HOME:-$HOME/.config}/sitesync/live-ids.txt` holds one id per line; `#` starts a comment. It lives outside every repository. Fill it with `mise run live-ids:add FILE|DIR...`, which appends the ids not yet listed: every real-shaped id (see check 3) and every id under a key the adapters read (see [Ids found by key](#ids-found-by-key)) in any JSON file, and every string under `address` or `host_id` in a `records/*.json` file, whatever its shape. GitHub Pages addresses and host ids are public and are skipped. The lefthook `live-ids` steps refuse a commit whose staged files or message hold a listed id, and print the file and line but never the id. Ids match as plain text, so a `.` or `*` in an id matches only itself. Where the list does not exist, the steps say so and let the commit continue.
+2. **Redacted fixtures.** To turn a recorded tool result into a test fixture, run `mise run fixtures:redact IN OUT`. It replaces every listed id, every real-shaped id and every id that `live-ids:add` would take by key with a fake one that depends only on the original, so the same input always gives the same fixture. It writes nothing when such an id would survive.
 3. **A shape check in CI.** `mise run live-ids:scan` fails when a tracked file holds a 22-character slug of mixed-case letters and digits, a UUID or slug in a `claude.ai/artifact/` address, an `appgprj_` or `appgver_` id, or a host under `chatgpt.site`. A value that holds `fake` or an `example` host label passes, such as `FakeSlug00000000000000` or `fake-site-1.example.chatgpt.site`; other fakes go in `.mise/lib/fake-ids.txt`. The shapes are defined in `.mise/lib/live-ids.sh`.
 4. **An agent rule.** The agent instructions say that live runs happen outside this repository and that a tool result enters it only through `fixtures:redact`.
 
 `sitesync-live`, behind `mise run demo:deploy` and `mise run live:test`, adds each private id to your list as soon as it reads one in a tool result, before any record or report names it, and the mise tasks run `live-ids:add` over its state folder afterward. Its reports hold reason codes only; the hosts' own messages go to a private log beside the report. See [Make your own copy](make-your-own-copy.md).
 
 `mise run live-ids:test` plants made-up live ids and shows each check stopping them.
+
+### Ids found by key
+
+An adapter's own ids do not always have a real-id shape: an artifact's `slug` is a UUID and its `version` has the form `<digits>-<hex>`. `live-ids:add` and `fixtures:redact` therefore also take a value under one of these keys, at any depth and inside JSON held in a string, such as an MCP tool result's text:
+
+| Key | Adapter | Form taken |
+| --- | --- | --- |
+| `slug` | Claude | a UUID or a 22-character slug |
+| `version`, `base_version` | Claude | a UUID or `<digits>-<hex>` |
+| `project_id`, `version_id`, `deployment_id` | ChatGPT | 8 to 200 letters, digits and `_~.-`, holding a digit |
+| `host_id` | Claude and ChatGPT | the same as `project_id` |
+| `id` in a Site, Site version or deployment | ChatGPT | the same as `project_id` |
+
+A value under one of these keys without that form, such as a package's `version` of `0.1.0-alpha.1`, is left out. The Site's host is found by its shape. The forms are defined in `.mise/lib/keyed-ids.pl`.
 
 ## Reporting a problem
 

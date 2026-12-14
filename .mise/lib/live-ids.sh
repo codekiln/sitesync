@@ -38,6 +38,28 @@ real_id_shapes() {
   } | sort -u
 }
 
+# Print the ids that JSON file $1 holds under the keys the Claude and ChatGPT
+# adapters read: slug, version, base_version, host_id, project_id,
+# version_id, deployment_id, and the id of a Site, version or deployment. A
+# value counts only when it has the form that key's ids take. With a second
+# argument `record`, also print every string under host_id or address,
+# whatever its shape. keyed-ids.pl beside this file lists the forms.
+keyed_ids() {
+  local lib
+  lib=$(dirname "${BASH_SOURCE[0]}")
+  if [[ ${2:-} == record ]]; then
+    perl "$lib/keyed-ids.pl" --record "$1"
+  else
+    perl "$lib/keyed-ids.pl" "$1"
+  fi
+}
+
+# Drop GitHub Pages addresses and host ids from the ids on stdin: they are
+# public by design.
+drop_pages_ids() {
+  grep -vE '\.github\.io(/|$)|:gh-pages:' || true
+}
+
 # The exact fake ids in allowlist file $1: every line that is not blank, a
 # comment or a `path:` line.
 fake_ids_read() {
