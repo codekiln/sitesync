@@ -1,0 +1,85 @@
+# sitesync
+
+[![CI](https://github.com/codekiln/sitesync/actions/workflows/ci.yml/badge.svg)](https://github.com/codekiln/sitesync/actions/workflows/ci.yml)
+
+sitesync is a lightweight agent-neutral web application utility: a small command-line tool that works the same whether a person, a CI job or any AI agent runs it. It is designed to publish one web application to several hosts, such as GitHub Pages, Claude artifacts and ChatGPT Sites, and to keep the data its readers write in git.
+
+It is for people who publish a small interactive site in more than one place and want the readers' comments, scores or votes from every published copy kept in a repository they control. Each site declares its rules in one file, the manifest. sitesync checks a site against its manifest and merges rows that readers wrote on a host into the site's files; you commit them on a branch and merge them through a pull request.
+
+**Status:** early. `check` works today, and so does `pull` from a rows file you save yourself. Publishing to hosts and reading rows from them are planned; see [What works and what does not](#what-works-and-what-does-not).
+
+[See the demo site](https://codekiln.github.io/sitesync/): a chat app, a game and a document editor, each built as a sitesync site.
+
+## Try it
+
+You need git and [Rust](https://rustup.rs/). The first build downloads the Rust version pinned in `rust-toolchain.toml`. Build the CLI and check a demo site:
+
+```sh
+git clone https://github.com/codekiln/sitesync
+cd sitesync
+cargo build --release --locked
+./target/release/sitesync check site/chat
+```
+
+`check` prints each collection of rows the site declares, what a reader can do with it on each copy, and how many rows git holds from each host, or from git. Its last line is `check chat: ok`, where `chat` is the site's name from its manifest. When rows break the manifest, it prints one `problem:` line for each, ends with a count such as `check chat: 2 problems`, and exits with status 1. A file it cannot read at all, such as a rows file with a malformed line, stops it with a `sitesync:` error and status 2.
+
+To check your own site, pass its folder: a folder with `sitesync.json`, and `data/` once it holds rows. [The manifest](docs/manifest.md) lists every key `sitesync.json` may hold.
+
+`pull` merges one host's rows of one collection from a JSON file into the site's `data/` folder. Until sitesync can read rows from a host, you save that file yourself in the format [Rows in git](docs/rows.md#how-pull-merges) describes:
+
+```sh
+cat > rows.json <<'JSON'
+[{"id": "c-201", "channel": "git:general", "text": "Hello from a pulled row.", "author_name": "Sam", "created_at": "2026-12-14T10:00:00Z"}]
+JSON
+./target/release/sitesync pull site/chat --from chatgpt --collection messages rows.json
+```
+
+Each row needs an `id`; a row without one is skipped.
+
+Run `sitesync help pull` for the options.
+
+## How it works
+
+Each site has one manifest, `sitesync.json`. It lists the site's copies and each collection of rows readers write. For every collection and every copy, it says what a reader can do there:
+
+- `write`: the copy stores the row.
+- `form`: the copy opens a GitHub issue form; a later pull brings the row into git.
+- `link`: the copy sends the reader to another copy that can store the row, with a reason.
+- `none`: the reader cannot use the feature on this copy, with a reason.
+
+Rows live in git as `data/<collection>.jsonl`, one row per line, each keyed by the host it came from and its id there. Only a pull from a host can add or change that host's rows, so `pull` never has to choose between two hosts' versions of one row.
+
+sitesync will reach each host through an adapter: a separate program that publishes to and reads from one host and holds that host's credentials. The library and CLI open no network connection and hold no credential, and adding a host means adding an adapter, not changing them.
+
+- [The manifest](docs/manifest.md): every key a manifest may hold.
+- [Rows in git](docs/rows.md): the row format and how `pull` merges.
+- [Security](docs/security.md): what sitesync refuses, and why it uses no third-party Rust packages.
+- [Make your own copy](docs/make-your-own-copy.md): publish the demos under your own accounts.
+
+## What works and what does not
+
+| Part | State |
+| --- | --- |
+| Manifest checks and `sitesync check` | Works |
+| `sitesync pull` from a saved rows file | Works |
+| Demo site on GitHub Pages | Works; GitHub's Pages actions deploy it after `check` passes |
+| Adapters, and the planned `plan` and `apply` commands that publish through them, starting with GitHub Pages | Not built ([#4](https://github.com/codekiln/sitesync/issues/4)) |
+| Claude artifact adapter | Not built ([#5](https://github.com/codekiln/sitesync/issues/5)) |
+| ChatGPT Sites adapter | Not built ([#6](https://github.com/codekiln/sitesync/issues/6)) |
+| Uploaded files and restore | Not built ([#7](https://github.com/codekiln/sitesync/issues/7)) |
+
+Rows sent through a demo's issue form stay in the issue until an adapter can read them.
+
+The design behind the parts in this table is the report [A Rust CLI to publish and sync database-backed sites across ChatGPT Sites, Claude Artifacts and GitHub Pages](https://codekiln.github.io/logseq-encode-garden/ChatGPT/Sites/Report/26/12/A-Rust-CLI-to-Publish-and-Sync-Database-Backed-Sites-Across-ChatGPT-Sites-Claude-Artifacts-and-GitHub-Pages/).
+
+## Dependencies
+
+The library (`crates/sitesync-sdk`) and the command-line tool (`crates/sitesync`) use the Rust standard library and no third-party packages, which Rust calls crates, so no outside code runs when sitesync is built or run. [CI](https://github.com/codekiln/sitesync/actions/workflows/ci.yml) fails when the dependency tree holds any other package. [Security](docs/security.md) explains why.
+
+## Contributing
+
+Work starts from a [GitHub issue](https://github.com/codekiln/sitesync/issues). With [mise](https://mise.jdx.dev/) installed, `mise run ci` runs every check CI runs. [AGENTS.md](AGENTS.md) holds the conventions, for people and for coding agents.
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your choice.

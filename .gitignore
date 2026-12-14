@@ -14,3 +14,6 @@ rulesync.local.jsonc
 # Editors and operating systems
 .DS_Store
 *.swp
+
+# Browser test output
+/.playwright-mcp/
