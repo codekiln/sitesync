@@ -13,30 +13,25 @@
 //!   and the conditional `publish_files` call.
 //! - [`rows`]: rows from one database document per reader.
 //! - [`results`]: reading saved tool output.
-//! - [`session`]: the agent rounds of one request.
+//! - [`session`]: the agent rounds of one request, from the
+//!   `sitesync-agent-step` crate the agent-step adapters share.
 
 pub mod artifact;
 pub mod config;
 pub mod results;
 pub mod rows;
-pub mod session;
+pub use sitesync_agent_step::session;
 
 use artifact::{READERS, Source};
 use config::{Config, valid_slug};
-use session::{Flow, MAX_ERROR, Session, cut, needs};
-use sitesync_sdk::json::{self, Limits, Value};
-use sitesync_sdk::manifest::valid_name;
+use session::{Flow, Session};
+use sitesync_agent_step::request::{self, kind_of, name_of, opt_text};
+use sitesync_sdk::json::{self, Value};
 use sitesync_sdk::protocol::obj;
 use std::collections::BTreeMap;
 
 /// The largest request line the adapter reads.
-pub const MAX_REQUEST: usize = 64 << 20;
-
-const REQUEST_LIMITS: Limits = Limits {
-    max_bytes: MAX_REQUEST,
-    max_depth: 32,
-    max_values: 5_000_000,
-};
+pub const MAX_REQUEST: usize = request::MAX_REQUEST;
 
 /// The tools the adapter may ask for, as the adapters file should list them.
 pub const READ_TOOLS: [&str; 5] = [
@@ -48,47 +43,12 @@ pub const READ_TOOLS: [&str; 5] = [
 ];
 pub const WRITE_TOOLS: [&str; 2] = ["publish_files", "declare_capabilities"];
 
-fn failed(e: &str) -> String {
-    json::to_string(&obj([
-        ("ok", Value::Bool(false)),
-        ("error", Value::Str(cut(e, MAX_ERROR))),
-    ]))
-}
-
 /// The answer to `describe`.
 pub fn describe() -> String {
     format!(
         r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}}}}"#,
         artifact::MAX_TOTAL_BYTES
     )
-}
-
-fn keys<'a>(
-    o: &'a BTreeMap<String, Value>,
-    allowed: &[&str],
-) -> Result<&'a BTreeMap<String, Value>, String> {
-    match o.keys().find(|k| !allowed.contains(&k.as_str())) {
-        Some(k) => Err(format!(
-            "the request has the unknown key {}",
-            sitesync_sdk::text::printable(&cut(k, 80))
-        )),
-        None => Ok(o),
-    }
-}
-
-fn name_of(o: &BTreeMap<String, Value>, k: &str) -> Result<String, String> {
-    match o.get(k) {
-        Some(Value::Str(s)) if valid_name(s) => Ok(s.clone()),
-        _ => Err(format!("the request's {k} is not a name")),
-    }
-}
-
-fn opt_text<'a>(o: &'a BTreeMap<String, Value>, k: &str) -> Result<Option<&'a str>, String> {
-    match o.get(k) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Str(s)) => Ok(Some(s)),
-        _ => Err(format!("the request's {k} is not text")),
-    }
 }
 
 /// The slug in the request's record, if it has one.
@@ -108,31 +68,14 @@ fn record_slug(o: &BTreeMap<String, Value>) -> Result<Option<String>, String> {
 
 /// Answer one request given as bytes.
 pub fn handle_bytes(input: &[u8], env: &BTreeMap<String, String>) -> (Vec<String>, Vec<String>) {
-    if input.len() > MAX_REQUEST {
-        return (
-            vec![failed(&format!(
-                "the request is over {MAX_REQUEST} bytes; ask for fewer or smaller results"
-            ))],
-            Vec::new(),
-        );
-    }
-    match std::str::from_utf8(input) {
-        Ok(t) => handle(t, env),
-        Err(_) => (vec![failed("the request is not UTF-8")], Vec::new()),
-    }
+    request::handle_bytes(input, |l, notes| answer(l, env, notes))
 }
 
 /// Answer one request line with the adapter's environment `env`. Returns
 /// the answer's lines, the last one with an `ok` key, and notes for
 /// standard error.
 pub fn handle(line: &str, env: &BTreeMap<String, String>) -> (Vec<String>, Vec<String>) {
-    let mut notes = Vec::new();
-    let lines = match answer(line, env, &mut notes) {
-        Ok(l) => l,
-        Err(Flow::Need(calls)) => vec![needs(&calls)],
-        Err(Flow::Fail(e)) => vec![failed(&e)],
-    };
-    (lines, notes)
+    request::handle(line, |l, notes| answer(l, env, notes))
 }
 
 fn answer(
@@ -140,38 +83,17 @@ fn answer(
     env: &BTreeMap<String, String>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<String>, Flow> {
-    let req = json::parse(line.trim_end(), REQUEST_LIMITS)
-        .map_err(|e| format!("the request is not JSON: {e}"))?;
-    let Value::Obj(o) = &req else {
-        return Err(Flow::Fail("the request is not an object".into()));
-    };
-    if o.get("v") != Some(&Value::Int(1)) {
-        return Err(Flow::Fail("this adapter speaks protocol version 1".into()));
-    }
-    let op = match o.get("op") {
-        Some(Value::Str(s)) => s.as_str(),
-        _ => return Err(Flow::Fail("the request has no op".into())),
-    };
-    if op == "describe" {
-        keys(o, &["v", "op"])?;
+    let req = request::parse(line)?;
+    let o = &req.obj;
+    if req.op == "describe" {
         return Ok(vec![describe()]);
     }
-    let common = ["v", "op", "site", "copy", "record", "rounds"];
-    let o = match op {
-        "status" => keys(o, &common)?,
-        "publish" => keys(o, &[&common[..], &["dir", "digest", "from"]].concat())?,
-        "pull" => keys(
-            o,
-            &[&common[..], &["collection", "kind", "cursor"]].concat(),
-        )?,
-        _ => return Err(Flow::Fail(format!("this adapter does not answer {op:?}"))),
-    };
     let site = name_of(o, "site")?;
     name_of(o, "copy")?;
     let cfg = Config::from_env(env, &site)?;
     let known = artifact::known_slug(record_slug(o)?.as_deref(), &cfg)?;
-    let mut sess = Session::new(session::rounds_of(o.get("rounds"))?);
-    let out = match op {
+    let mut sess = Session::new(session::rounds_of(o.get("rounds"))?, results::max_result);
+    let out = match req.op.as_str() {
         "status" => status(&mut sess, &cfg, known)?,
         "publish" => {
             let dir =
@@ -183,14 +105,7 @@ fn answer(
         }
         _ => {
             let collection = name_of(o, "collection")?;
-            match o.get("kind") {
-                Some(Value::Str(k)) if k == "append" || k == "state" => {}
-                _ => {
-                    return Err(Flow::Fail(
-                        "the request's kind is not append or state".into(),
-                    ));
-                }
-            }
+            kind_of(o)?;
             let cursor = opt_text(o, "cursor")?;
             pull(&mut sess, &cfg, known, &collection, cursor, notes)?
         }

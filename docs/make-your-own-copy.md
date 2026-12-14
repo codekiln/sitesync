@@ -32,7 +32,7 @@ To bring readers' rows into your copy, run `sitesync pull site/docs --from pages
 
 ## On a Claude artifact or a ChatGPT Site
 
-You can publish a demo's files to either host today, but the copy cannot store rows yet. The browser module reads rows from the demo's `data/` files; storing a reader's row in a Claude artifact's database or a ChatGPT Site's database is part of the Claude artifact adapter ([#5](https://github.com/codekiln/sitesync/issues/5)) and the ChatGPT Sites adapter ([#6](https://github.com/codekiln/sitesync/issues/6)).
+Both hosts have adapters: [Set up the Claude artifact adapter](adapters.md#set-up-the-claude-artifact-adapter) and [Set up the ChatGPT Sites adapter](adapters.md#set-up-the-chatgpt-sites-adapter) describe how `plan`, `apply` and `pull` reach each one through an AI agent's session. The demos' pages cannot store rows on either host yet: the browser module reads rows from the demo's `data/` files. A ChatGPT Site whose Worker writes the rows table in [The rows table](adapters.md#the-rows-table) can store rows, and `sitesync pull --from chatgpt` brings them into git.
 
 To publish a read-only copy now:
 

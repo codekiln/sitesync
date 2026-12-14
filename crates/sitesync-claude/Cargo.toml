@@ -15,6 +15,9 @@ path = "src/main.rs"
 # The library for the strict JSON reader, SHA-256, the build digest and the
 # protocol's patterns; it adds nothing to the dependency tree.
 sitesync-sdk = { path = "../sitesync-sdk", version = "0.0.0" }
+# The workspace's own library for reading requests, rounds and saved results,
+# shared with the ChatGPT Sites adapter.
+sitesync-agent-step = { path = "../sitesync-agent-step", version = "0.0.0" }
 
 [lints]
 workspace = true

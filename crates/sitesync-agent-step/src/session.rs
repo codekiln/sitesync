@@ -5,13 +5,12 @@
 //! round's calls must be the calls the adapter would ask for at that point,
 //! and the first round it has no results for becomes the answer's `needs`.
 
-use crate::results::max_result;
 use sitesync_sdk::json::{self, Value};
 use sitesync_sdk::protocol::{Call, obj};
 use sitesync_sdk::text::printable;
 
 /// The longest error text the protocol allows.
-pub const MAX_ERROR: usize = 4096;
+pub const MAX_ERROR: usize = sitesync_sdk::protocol::MAX_ERROR;
 
 /// Why a request stops before its answer.
 #[derive(Debug)]
@@ -93,7 +92,7 @@ pub fn call<const N: usize>(tool: &str, args: [(&str, Value); N]) -> Call {
     }
 }
 
-/// Cut text to the protocol's error limit on a character boundary.
+/// Cut text to at most `max` bytes on a character boundary.
 pub fn cut(s: &str, max: usize) -> String {
     let mut t = s.to_string();
     if t.len() > max {
@@ -110,19 +109,30 @@ pub fn cut(s: &str, max: usize) -> String {
 pub struct Session {
     rounds: Vec<Round>,
     next: usize,
+    /// The largest saved result the adapter reads for a tool.
+    limit: fn(&str) -> usize,
 }
 
 impl Session {
-    pub fn new(rounds: Vec<Round>) -> Session {
-        Session { rounds, next: 0 }
+    /// A session over `rounds`, refusing a saved result longer than
+    /// `limit(tool)` bytes.
+    pub fn new(rounds: Vec<Round>, limit: fn(&str) -> usize) -> Session {
+        Session {
+            rounds,
+            next: 0,
+            limit,
+        }
     }
 
-    /// The results of these calls, when the request carries them; otherwise
-    /// stop and ask the agent for them. A failed or oversized result stops
-    /// the request with `ok:false`.
-    pub fn ask(&mut self, calls: Vec<Call>) -> Result<Vec<String>, Flow> {
+    fn take(&mut self, calls: &[Call]) -> Result<&Round, Flow> {
         let Some(r) = self.rounds.get(self.next) else {
-            return Err(Flow::Need(calls));
+            if self.next >= sitesync_sdk::protocol::MAX_ROUNDS {
+                return Err(Flow::Fail(format!(
+                    "this request needs more than the {} agent rounds sitesync allows; run the command again",
+                    sitesync_sdk::protocol::MAX_ROUNDS
+                )));
+            }
+            return Err(Flow::Need(calls.to_vec()));
         };
         if r.calls != calls {
             return Err(Flow::Fail(format!(
@@ -131,20 +141,34 @@ impl Session {
             )));
         }
         self.next += 1;
+        Ok(r)
+    }
+
+    fn check_size(limit: fn(&str) -> usize, c: &Call, s: &Saved) -> Result<(), Flow> {
+        let max = limit(&c.tool);
+        if s.output.len() > max {
+            return Err(Flow::Fail(format!(
+                "the result of {} is {} bytes, over this adapter's limit of {max} for that tool",
+                c.tool,
+                s.output.len(),
+            )));
+        }
+        Ok(())
+    }
+
+    /// The results of these calls, when the request carries them; otherwise
+    /// stop and ask the agent for them. A failed or oversized result stops
+    /// the request with `ok:false`.
+    pub fn ask(&mut self, calls: Vec<Call>) -> Result<Vec<String>, Flow> {
+        let limit = self.limit;
+        let r = self.take(&calls)?.clone();
         let mut out = Vec::new();
         for (c, s) in calls.iter().zip(&r.results) {
+            Session::check_size(limit, c, s)?;
             if !s.ok {
                 return Err(Flow::Fail(cut(
                     &format!("{} failed: {}", c.tool, printable(s.output.trim())),
                     MAX_ERROR,
-                )));
-            }
-            if s.output.len() > max_result(&c.tool) {
-                return Err(Flow::Fail(format!(
-                    "the result of {} is {} bytes, over this adapter's limit of {} for that tool",
-                    c.tool,
-                    s.output.len(),
-                    max_result(&c.tool)
                 )));
             }
             out.push(s.output.clone());
@@ -155,28 +179,20 @@ impl Session {
     /// Like [`Session::ask`] for one call, but a failed call is returned as
     /// its text instead of stopping the request.
     pub fn ask_one_lenient(&mut self, c: Call) -> Result<Result<String, String>, Flow> {
-        let Some(r) = self.rounds.get(self.next) else {
-            return Err(Flow::Need(vec![c]));
-        };
-        if r.calls.len() != 1 || r.calls[0] != c {
-            return Err(Flow::Fail(format!(
-                "round {} of the request holds other calls than this adapter asks for at that point; run the command again",
-                self.next + 1
-            )));
-        }
-        self.next += 1;
+        let calls = vec![c];
+        let r = self.take(&calls)?.clone();
         let s = &r.results[0];
-        if s.output.len() > max_result(&c.tool) {
-            return Err(Flow::Fail(format!(
-                "the result of {} is over this adapter's limit for that tool",
-                c.tool
-            )));
-        }
+        Session::check_size(self.limit, &calls[0], s)?;
         Ok(if s.ok {
             Ok(s.output.clone())
         } else {
             Err(cut(&printable(s.output.trim()), 1000))
         })
+    }
+
+    /// How many rounds the adapter has walked so far in this request.
+    pub fn used(&self) -> usize {
+        self.next
     }
 
     /// Fail when the request carries rounds the adapter never asked for.
@@ -203,6 +219,10 @@ pub fn needs(calls: &[Call]) -> String {
 mod tests {
     use super::*;
 
+    fn limit(_: &str) -> usize {
+        1 << 20
+    }
+
     fn round(tool: &str, ok: bool, out: &str) -> Round {
         Round {
             calls: vec![call(tool, [("slug", Value::Str("s".into()))])],
@@ -215,7 +235,7 @@ mod tests {
 
     #[test]
     fn a_round_with_other_calls_is_refused() {
-        let mut s = Session::new(vec![round("list_files", true, "{}")]);
+        let mut s = Session::new(vec![round("list_files", true, "{}")], limit);
         let r = s.ask(vec![call(
             "get_artifact",
             [("slug", Value::Str("s".into()))],
@@ -225,7 +245,10 @@ mod tests {
 
     #[test]
     fn a_failed_call_is_reported_without_escape_sequences() {
-        let mut s = Session::new(vec![round("list_files", false, "not found\u{1b}[2J")]);
+        let mut s = Session::new(
+            vec![round("list_files", false, "not found\u{1b}[2J")],
+            limit,
+        );
         let r = s.ask(vec![call("list_files", [("slug", Value::Str("s".into()))])]);
         let Err(Flow::Fail(e)) = r else { panic!() };
         assert!(
@@ -237,14 +260,43 @@ mod tests {
     #[test]
     fn an_oversized_result_is_refused() {
         let big = "x".repeat((1 << 20) + 1);
-        let mut s = Session::new(vec![round("list_files", true, &big)]);
+        let mut s = Session::new(vec![round("list_files", true, &big)], limit);
         let r = s.ask(vec![call("list_files", [("slug", Value::Str("s".into()))])]);
+        assert!(matches!(r, Err(Flow::Fail(e)) if e.contains("over this adapter's limit")));
+        let mut s = Session::new(vec![round("list_files", true, &big)], limit);
+        let r = s.ask_one_lenient(call("list_files", [("slug", Value::Str("s".into()))]));
         assert!(matches!(r, Err(Flow::Fail(e)) if e.contains("over this adapter's limit")));
     }
 
     #[test]
+    fn a_missing_round_asks_for_the_calls() {
+        let mut s = Session::new(Vec::new(), limit);
+        let c = call("get_site", [("project_id", Value::Str("p".into()))]);
+        let r = s.ask(vec![c.clone()]);
+        assert!(matches!(r, Err(Flow::Need(v)) if v == vec![c]));
+    }
+
+    #[test]
+    fn a_request_past_the_round_limit_asks_for_nothing() {
+        let rounds = (0..sitesync_sdk::protocol::MAX_ROUNDS)
+            .map(|_| round("list_files", true, "{}"))
+            .collect();
+        let mut s = Session::new(rounds, limit);
+        let c = || vec![call("list_files", [("slug", Value::Str("s".into()))])];
+        for _ in 0..sitesync_sdk::protocol::MAX_ROUNDS {
+            s.ask(c()).unwrap();
+        }
+        assert!(matches!(s.ask(c()), Err(Flow::Fail(e)) if e.contains("agent rounds")));
+    }
+
+    #[test]
     fn extra_rounds_are_refused() {
-        let s = Session::new(vec![round("list_files", true, "{}")]);
+        let s = Session::new(vec![round("list_files", true, "{}")], limit);
         assert!(s.done().is_err());
+    }
+
+    #[test]
+    fn cut_keeps_a_character_whole() {
+        assert_eq!(cut("aé", 2), "a");
     }
 }
