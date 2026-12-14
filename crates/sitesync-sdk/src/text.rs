@@ -14,20 +14,31 @@
 #[derive(Debug, Clone)]
 pub struct Pattern {
     source: String,
-    prog: Vec<Inst>,
+    program: Vec<Instruction>,
 }
 
+/// One step of a compiled pattern. A pattern compiles to a list of these,
+/// numbered from 0, and the matcher follows every possible path through the
+/// list at once (Thompson's construction), so it never backtracks.
 #[derive(Debug, Clone)]
-enum Inst {
+enum Instruction {
+    /// Read one character. It must fall inside one of `ranges`, or, when
+    /// `negated`, outside all of them. `.` is a negated `Char` with no ranges.
     Char {
         ranges: Vec<(char, char)>,
         negated: bool,
     },
+    /// Continue at both numbered instructions. Alternation and every
+    /// quantifier are built from this choice.
     Split(usize, usize),
-    Jmp(usize),
+    /// Continue at the numbered instruction. Loops use it to go back.
+    Jump(usize),
+    /// The whole value has matched.
     Match,
 }
 
+/// A pattern parsed into a tree, before it is compiled to instructions:
+/// a character class, a sequence, a choice, or a repeat with its bounds.
 #[derive(Debug, Clone)]
 enum Node {
     Class(Vec<(char, char)>, bool),
@@ -36,7 +47,7 @@ enum Node {
     Rep(Box<Node>, usize, Option<usize>),
 }
 
-const MAX_INSTS: usize = 50_000;
+const MAX_INSTRUCTIONS: usize = 50_000;
 
 struct Parser<'a> {
     src: &'a str,
@@ -201,12 +212,12 @@ impl Parser<'_> {
     }
 }
 
-fn emit(n: &Node, p: &mut Vec<Inst>) -> Result<(), String> {
-    if p.len() > MAX_INSTS {
+fn emit(n: &Node, p: &mut Vec<Instruction>) -> Result<(), String> {
+    if p.len() > MAX_INSTRUCTIONS {
         return Err("pattern is too large".into());
     }
     match n {
-        Node::Class(r, neg) => p.push(Inst::Char {
+        Node::Class(r, neg) => p.push(Instruction::Char {
             ranges: r.clone(),
             negated: *neg,
         }),
@@ -220,19 +231,19 @@ fn emit(n: &Node, p: &mut Vec<Inst>) -> Result<(), String> {
             for (k, x) in alts.iter().enumerate() {
                 if k + 1 < alts.len() {
                     let split = p.len();
-                    p.push(Inst::Split(split + 1, 0));
+                    p.push(Instruction::Split(split + 1, 0));
                     emit(x, p)?;
                     jumps.push(p.len());
-                    p.push(Inst::Jmp(0));
+                    p.push(Instruction::Jump(0));
                     let next = p.len();
-                    p[split] = Inst::Split(split + 1, next);
+                    p[split] = Instruction::Split(split + 1, next);
                 } else {
                     emit(x, p)?;
                 }
             }
             let end = p.len();
             for j in jumps {
-                p[j] = Inst::Jmp(end);
+                p[j] = Instruction::Jump(end);
             }
         }
         Node::Rep(x, min, max) => {
@@ -242,22 +253,22 @@ fn emit(n: &Node, p: &mut Vec<Inst>) -> Result<(), String> {
             match max {
                 None => {
                     let top = p.len();
-                    p.push(Inst::Split(top + 1, 0));
+                    p.push(Instruction::Split(top + 1, 0));
                     emit(x, p)?;
-                    p.push(Inst::Jmp(top));
+                    p.push(Instruction::Jump(top));
                     let end = p.len();
-                    p[top] = Inst::Split(top + 1, end);
+                    p[top] = Instruction::Split(top + 1, end);
                 }
                 Some(max) => {
                     let mut splits = Vec::new();
                     for _ in *min..*max {
                         splits.push(p.len());
-                        p.push(Inst::Split(0, 0));
+                        p.push(Instruction::Split(0, 0));
                         emit(x, p)?;
                     }
                     let end = p.len();
                     for s in splits {
-                        p[s] = Inst::Split(s + 1, end);
+                        p[s] = Instruction::Split(s + 1, end);
                     }
                 }
             }
@@ -282,12 +293,12 @@ impl Pattern {
         if ps.i != ps.cs.len() {
             return Err(ps.err("unbalanced )"));
         }
-        let mut prog = Vec::new();
-        emit(&node, &mut prog).map_err(|e| ps.err(&e))?;
-        prog.push(Inst::Match);
+        let mut program = Vec::new();
+        emit(&node, &mut program).map_err(|e| ps.err(&e))?;
+        program.push(Instruction::Match);
         Ok(Pattern {
             source: src.to_string(),
-            prog,
+            program,
         })
     }
 
@@ -298,12 +309,12 @@ impl Pattern {
                 continue;
             }
             on[pc] = true;
-            match self.prog[pc] {
-                Inst::Split(a, b) => {
+            match self.program[pc] {
+                Instruction::Split(a, b) => {
                     stack.push(b);
                     stack.push(a);
                 }
-                Inst::Jmp(a) => stack.push(a),
+                Instruction::Jump(a) => stack.push(a),
                 _ => list.push(pc),
             }
         }
@@ -311,14 +322,14 @@ impl Pattern {
 
     /// Whether the whole value matches the pattern, start to end.
     pub fn full_match(&self, s: &str) -> bool {
-        let n = self.prog.len();
+        let n = self.program.len();
         let mut list = Vec::new();
         self.add(&mut vec![false; n], &mut list, 0);
         for c in s.chars() {
             let mut next_on = vec![false; n];
             let mut next = Vec::new();
             for &pc in &list {
-                if let Inst::Char { ranges, negated } = &self.prog[pc]
+                if let Instruction::Char { ranges, negated } = &self.program[pc]
                     && ranges.iter().any(|&(lo, hi)| lo <= c && c <= hi) != *negated
                 {
                     self.add(&mut next_on, &mut next, pc + 1);
@@ -329,7 +340,8 @@ impl Pattern {
             }
             list = next;
         }
-        list.iter().any(|&pc| matches!(self.prog[pc], Inst::Match))
+        list.iter()
+            .any(|&pc| matches!(self.program[pc], Instruction::Match))
     }
 }
 
