@@ -370,9 +370,8 @@ pub fn resume(
     let (loaded, state) = agent::resume(site, ctx.adapters, dir)?;
     let command = loaded.order.command.clone();
     let out = match (command.as_str(), state) {
-        ("plan", Resumed::Ready(p)) => {
-            publish::plan(ctx, git, Path::new(""), Some(p)).map(|(p, out)| ResumeDone::Plan(p, out))
-        }
+        ("plan", Resumed::Ready(p)) => publish::plan(ctx, git, Path::new(""), &[], Some(p))
+            .map(|(p, out)| ResumeDone::Plan(p, out)),
         ("apply", state) => {
             let (progress, pending) = match state {
                 Resumed::Ready(p) => (p.progress.clone(), Some(p)),

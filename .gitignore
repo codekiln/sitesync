@@ -17,3 +17,6 @@ rulesync.local.jsonc
 
 # Browser test output
 /.playwright-mcp/
+
+# Site builds
+dist/

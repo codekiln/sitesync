@@ -1,7 +1,7 @@
 name: "Document editor: comment on a block"
 description: Comment on one block of the document editor demo. A pull brings the row into the demo's data, and the next publish shows it.
 title: "[docs] comment"
-labels: ["sitesync row"]
+labels: ["sitesync row", "site:docs", "collection:comments"]
 body:
   - type: markdown
     attributes:

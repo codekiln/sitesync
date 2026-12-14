@@ -42,6 +42,71 @@ An adapter runs as you and can read your files. Treat it as code you trust, as y
 
 Run `sitesync check SITE --adapters FILE` to check that each adapter supports the access the manifest declares, such as `form` on `pages`. Without `--adapters`, `check` starts no program.
 
+## Set up the GitHub Pages adapter
+
+`sitesync-pages` publishes a site's build to a branch that GitHub Pages serves, and reads the rows readers send through the site's issue forms. It needs `git` and the GitHub CLI, `gh`, signed in to an account that can push to the repository.
+
+1. Build it and copy it outside the repository, since sitesync refuses an adapter inside the checkout:
+
+   ```sh
+   cargo build --release --locked
+   install -m 755 target/release/sitesync-pages ~/.local/bin/sitesync-pages
+   ```
+
+2. Sign `gh` in, and let `git` use its token: `gh auth login`, then `gh auth setup-git`.
+
+3. Add an entry to the adapters file. Every setting comes from `env`:
+
+   ```json
+   "pages": {
+     "program": "/home/sam/.local/bin/sitesync-pages",
+     "env": {
+       "PATH": "/usr/bin:/bin",
+       "HOME": "/home/sam",
+       "SITESYNC_PAGES_REPO": "sam/reading-list",
+       "SITESYNC_PAGES_WORK": "/home/sam/.cache/sitesync-pages"
+     }
+   }
+   ```
+
+   | Name | Meaning |
+   | --- | --- |
+   | `SITESYNC_PAGES_REPO` | The repository, as `owner/name`. Required. |
+   | `SITESYNC_PAGES_WORK` | An absolute folder for the adapter's own git repository. Required. The adapter creates it with mode 700, and refuses it when another user owns it or can write it. |
+   | `SITESYNC_PAGES_BRANCH` | The branch Pages serves. Default `gh-pages`. |
+   | `SITESYNC_PAGES_ROOT_SITE` | The site published at the top of the Pages site, if any. |
+   | `SITESYNC_PAGES_URL` | The Pages address, ending in `/`, for a custom domain. Default `https://<owner>.github.io/<name>/`. |
+   | `PATH`, `HOME` | So the adapter finds `git` and `gh`, and they find their sign-in. |
+
+4. Plan and apply the copy. `--copy pages` plans only the Pages copy, so the other copies need no adapter yet:
+
+   ```sh
+   sitesync plan site --copy pages
+   sitesync apply site site/.sitesync/plan.json
+   ```
+
+5. Once the branch exists, set the repository's Pages source to it: **Settings**, **Pages**, **Deploy from a branch**, `gh-pages`, `/ (root)`.
+
+### Where each site goes
+
+Several sitesync sites can share one Pages site. Site `S` is published to the folder `S/` on the branch, and its address is the Pages address followed by `S/`. The site named by `SITESYNC_PAGES_ROOT_SITE` is published at the top level instead; it replaces only the top-level files and folders its own last publish wrote. A publish never changes another site's folder.
+
+Next to each site's files, the adapter writes `.sitesync-digest`, which holds the build's digest, and at the top it writes `.nojekyll`, so GitHub serves the files as they are. `status` computes the digest from the files on the branch, so a file someone changes on the branch by hand shows up in the next `plan`. The adapter refuses to replace a folder it did not write, and pushes without force: when someone else pushed in between, it reads the branch again, checks the plan's `from` digest again, and tries once more.
+
+The sites share one web origin, so a script on one site can read what another stores in the browser. Publish sites you do not trust together from separate repositories.
+
+### Rows from issue forms
+
+`pull --from pages` reads a collection whose access on the Pages copy is `form`. The adapter finds the collection's issues by three labels, which the issue form template must apply: `sitesync row`, `site:<site>` and `collection:<collection>`. Create the labels in the repository first; GitHub leaves out a template's label that does not exist.
+
+```yaml
+labels: ["sitesync row", "site:reading-list", "collection:comments"]
+```
+
+Exactly one template in `.github/ISSUE_TEMPLATE/` on the default branch may apply those labels. The adapter reads the template to map each answer to a field: an answer's heading is the element's `label`, and the field is its `id`. It reads only the plain YAML that issue forms need, with the element types `markdown`, `input`, `textarea` and `dropdown`, and stops the pull with the line number when a template uses anything else.
+
+Each issue, open or closed, becomes one row: the id is the issue number, the time is when the issue was opened, and the author is the GitHub account. An issue whose body the form could not have written, such as one with an extra `###` heading, gives no row; the adapter notes it and reads the others. To keep an issue out of the next pull, remove its `sitesync row` label.
+
 ## Requests and answers
 
 Each request is one JSON object on one line. The adapter answers with one JSON object per line and exits 0. The answer ends with exactly one line that has an `ok` key, and nothing follows it. A `pull` answer puts its rows on `{"row": …}` lines before the `ok` line.
@@ -118,4 +183,4 @@ Keep each tool's output small enough to pass through an agent's context; ask for
 
 ## Test an adapter
 
-The repository's tests drive sitesync through `sitesync-fake-adapter`, a program that answers from a script file. Its source, `crates/sitesync/src/bin/sitesync-fake-adapter.rs`, shows the script format, and `crates/sitesync/tests/adapters.rs` shows the answers sitesync accepts and refuses.
+The repository's tests drive sitesync through `sitesync-fake-adapter`, a program that answers from a script file. Its source, `crates/sitesync/src/bin/sitesync-fake-adapter.rs`, shows the script format, and `crates/sitesync/tests/adapters.rs` shows the answers sitesync accepts and refuses. The GitHub Pages adapter's tests, in `crates/sitesync-pages/tests/`, use a local bare repository in place of GitHub and a stand-in `gh`.

@@ -17,7 +17,7 @@ The CI check SHALL fail when the resolved dependency tree lists any package othe
 
 #### Scenario: No crate is added
 
-- **WHEN** the dependency tree lists only `sitesync` and `sitesync-sdk`
+- **WHEN** the dependency tree lists only `sitesync`, `sitesync-pages` and `sitesync-sdk`
 - **THEN** `mise run deps:check` exits zero
 
 ### Requirement: No unsafe code

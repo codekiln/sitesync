@@ -61,3 +61,17 @@ The digest of a build folder SHALL depend only on the paths and bytes of its reg
 
 - **WHEN** `apply` stops after the host accepted a publish and before the record was written, and `plan` and `apply` run again
 - **THEN** the new plan holds a `record` step for that copy, and `apply` writes the record and publishes nothing
+
+### Requirement: Plan selected copies
+
+`sitesync plan --copy COPY`, given once per copy, SHALL ask only those copies' adapters and digest only those copies' builds, and SHALL refuse a name that is not one of the site's copies.
+
+#### Scenario: Only the Pages copy
+
+- **WHEN** a site lists `claude`, `chatgpt` and `pages`, the adapters file has only `pages`, and `plan --copy pages` runs
+- **THEN** `plan` asks only the `pages` adapter and writes a plan whose steps name only `pages`
+
+#### Scenario: A name that is not a copy
+
+- **WHEN** `plan --copy web` runs on a site without a `web` copy
+- **THEN** `plan` exits 2 and starts no adapter

@@ -97,12 +97,13 @@ row, - for a removed row, and ! for a skipped row with the reason.";
 const PLAN_HELP: &str = "\
 List the copies whose host does not show their build
 
-Usage: sitesync plan [SITE] [--out <FILE>] [--detailed-exitcode]
+Usage: sitesync plan [SITE] [--copy <COPY>]... [--out <FILE>] [--detailed-exitcode]
 
 Arguments:
   [SITE]  The site folder [default: .]
 
 Options:
+  --copy <COPY>              Plan only this copy; give it once per copy [default: every copy]
   --out <FILE>               Where to write the plan [default: SITE/.sitesync/plan.json]
   --detailed-exitcode        Exit 3 when the plan has steps
   --adapters <FILE>          The adapters file
@@ -440,6 +441,7 @@ fn plan(
     dir: &Path,
     out: Option<PathBuf>,
     detailed: bool,
+    only: &[String],
     opts: &AdapterOpts,
 ) -> Result<Done, String> {
     let s = Site::open(dir)?;
@@ -450,17 +452,19 @@ fn plan(
         None => publish::default_plan_path(&s)?,
     };
     let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
-    Ok(match stopped(publish::plan(&mut ctx, &git, &out, None))? {
-        Ok((p, out)) => {
-            print_plan(&p, &out);
-            if detailed && !p.steps.is_empty() {
-                Done::Steps
-            } else {
-                Done::Ok
+    Ok(
+        match stopped(publish::plan(&mut ctx, &git, &out, only, None))? {
+            Ok((p, out)) => {
+                print_plan(&p, &out);
+                if detailed && !p.steps.is_empty() {
+                    Done::Steps
+                } else {
+                    Done::Ok
+                }
             }
-        }
-        Err(d) => d,
-    })
+            Err(d) => d,
+        },
+    )
 }
 
 fn apply(
@@ -544,7 +548,7 @@ enum Run {
     Help(&'static str),
     Check(PathBuf, Option<AdapterOpts>),
     Pull(PullArgs, AdapterOpts),
-    Plan(PathBuf, Option<PathBuf>, bool, AdapterOpts),
+    Plan(PathBuf, Option<PathBuf>, bool, Vec<String>, AdapterOpts),
     Apply(PathBuf, PathBuf, Option<String>, AdapterOpts),
     Result(PathBuf, String, Option<PathBuf>, bool),
     Resume(PathBuf, Option<String>, AdapterOpts),
@@ -588,6 +592,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
         (None, None, None, None, None, None);
     let (mut complete, mut allow_removal, mut detailed, mut failed) = (false, false, false, false);
     let mut used_adapters = false;
+    let mut only: Vec<String> = Vec::new();
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or(format!("{a} needs a value"));
         let adapter_cmd = matches!(c, "check" | "pull" | "plan" | "apply" | "resume");
@@ -600,6 +605,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
             "--default-branch" if matches!(c, "pull" | "apply" | "resume") => branch = Some(val()?),
             "--out" if c == "plan" => out = Some(PathBuf::from(val()?)),
             "--detailed-exitcode" if c == "plan" => detailed = true,
+            "--copy" if c == "plan" => only.push(val()?),
             "--failed" if c == "result" => failed = true,
             "--adapters" if adapter_cmd => {
                 adapters = Some(PathBuf::from(val()?));
@@ -650,7 +656,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
                 1 => positional.remove(0),
                 _ => return Err(format!("plan takes one site folder\n\n{usage}")),
             };
-            Ok(Run::Plan(dir, out, detailed, opts))
+            Ok(Run::Plan(dir, out, detailed, only, opts))
         }
         "apply" => match site_and(positional, "one plan file")? {
             (dir, Some(plan)) => Ok(Run::Apply(dir, plan, branch, opts)),
@@ -717,7 +723,7 @@ fn main() -> ExitCode {
         }
         Run::Check(dir, opts) => check(&dir, opts.as_ref()),
         Run::Pull(a, opts) => pull(&a, &opts),
-        Run::Plan(dir, out, detailed, opts) => plan(&dir, out, detailed, &opts),
+        Run::Plan(dir, out, detailed, only, opts) => plan(&dir, out, detailed, &only, &opts),
         Run::Apply(dir, plan_file, branch, opts) => {
             apply(&dir, &plan_file, branch.as_deref(), &opts)
         }

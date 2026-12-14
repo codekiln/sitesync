@@ -44,15 +44,16 @@
     </div>
 
     <section class="card">
+      <h2>How this site is published</h2>
+      <p>sitesync publishes this site. On every merge to <code>main</code>, a workflow builds each demo, runs <code>sitesync plan</code> and <code>sitesync apply</code> for its GitHub Pages copy, and the GitHub Pages adapter pushes the build to the <code>gh-pages</code> branch. A copy whose build has not changed is not published again.</p>
       <h2>What works today</h2>
       <ul>
-        <li><code>sitesync check</code> runs on every demo before this site deploys. A demo whose manifest or rows break the rules stops the deploy.</li>
-        <li><code>sitesync pull</code> merges rows that a host returned, saved to a file, into a demo's <code>data/</code> folder.</li>
+        <li><code>sitesync check</code> runs on every demo before this site is published. A demo whose manifest or rows break the rules stops the publish.</li>
+        <li><code>sitesync plan</code> and <code>sitesync apply</code> publish each demo's GitHub Pages copy and record what was published in git.</li>
+        <li><code>sitesync pull --from pages</code> reads the rows readers send through a demo's issue forms and merges them into the demo's <code>data/</code> folder on a branch, for a pull request.</li>
       </ul>
       <h2>Not built yet</h2>
       <ul>
-        <li>sitesync does not publish this site yet. GitHub's own Pages actions deploy it; a GitHub Pages adapter for <code>sitesync apply</code> comes next.</li>
-        <li>No adapter reads a host yet, so rows sent through an issue form stay in the issue until an adapter can pull them.</li>
         <li>No Claude artifact or ChatGPT Site copy of these demos is published from this repository. The docs say how to publish your own.</li>
       </ul>
     </section>

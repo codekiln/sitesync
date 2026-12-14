@@ -2,21 +2,33 @@
 
 Each demo under `site/` is a self-contained sitesync site: `index.html`, its script, `sitesync.json` and `data/`, plus the shared files in `site/shared/`. You can publish the demos under your own accounts.
 
-## On your own GitHub Pages
+## Publish your copy to GitHub Pages
 
-This works fully today.
+This works fully today. The repository's Pages workflow builds each demo and publishes it with `sitesync plan` and `sitesync apply`, through the GitHub Pages adapter.
 
-1. Fork the repository on GitHub.
+1. Fork the repository on GitHub, and enable Actions in your fork.
 
-2. In your fork's settings, under **Pages**, set the source to **GitHub Actions**.
-
-3. In each demo's `index.html`, change the `sitesync-forms` tag to your fork's issue form address, so form fallbacks send rows to your fork:
+2. In each demo's `index.html`, change the `sitesync-forms` tag to your fork's issue form address, so form fallbacks send rows to your fork:
 
    ```html
    <meta name="sitesync-forms" content="https://github.com/YOUR-NAME/sitesync/issues/new">
    ```
 
-4. Push to `main`. The Pages workflow checks every demo and deploys `site/`.
+3. Create the labels the issue forms apply, so `pull` can find each form's issues:
+
+   ```sh
+   for l in site:chat site:docs site:game collection:messages collection:comments collection:edits collection:tips; do
+     gh label create "$l" --repo YOUR-NAME/sitesync
+   done
+   ```
+
+4. Push to `main`. The Pages workflow checks every demo, pushes each one's build to the `gh-pages` branch, and commits each copy's record in `records/` back to `main`.
+
+5. In your fork's settings, under **Pages**, choose **Deploy from a branch**, then `gh-pages` and `/ (root)`. If your fork's `github-pages` environment limits which branches may deploy, add `gh-pages`.
+
+To publish from your own machine instead, set up the adapter as [Set up the GitHub Pages adapter](adapters.md#set-up-the-github-pages-adapter) describes, run `mise run site:build`, and plan and apply each demo with `--copy pages`.
+
+To bring readers' rows into your copy, run `sitesync pull site/docs --from pages` on a branch, then open a pull request with the changed `data/` files.
 
 ## On a Claude artifact or a ChatGPT Site
 
