@@ -1,0 +1,726 @@
+//! `plan` and `apply`: which copies are out of date, and publishing them.
+//!
+//! `plan` asks each copy's adapter for `status`, compares the live digest
+//! with the digest of the copy's build folder `<site>/dist/<copy>/` and with
+//! the copy's record, and writes a plan file. `apply` carries a plan out: it
+//! refuses a plan that no longer matches the checkout, publishes exactly the
+//! bytes that were planned, and writes a copy's record only after the host
+//! shows the planned digest.
+
+use crate::agent::{Ctx, Pending, Round, Stop, state_sub};
+use crate::digest::{Build, digest_folder, hex, sha256};
+use crate::git::Git;
+use crate::json::{self, Value};
+use crate::manifest::{Access, Reach};
+use crate::protocol::{Answer, Live, obj, valid_digest};
+use crate::record::{self, Record, valid_commit};
+use crate::site::{Site, quoted};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A request with the keys every request but `describe` carries.
+pub fn request(op: &str, site: &Site, copy: &str, record: Option<&Record>) -> Value {
+    obj([
+        ("v", Value::Int(1)),
+        ("op", Value::Str(op.into())),
+        ("site", Value::Str(site.manifest.site.clone())),
+        ("copy", Value::Str(copy.into())),
+        ("record", record.map_or(Value::Null, Record::to_value)),
+    ])
+}
+
+fn with(mut v: Value, pairs: Vec<(&str, Value)>) -> Value {
+    if let Value::Obj(o) = &mut v {
+        for (k, x) in pairs {
+            o.insert(k.to_string(), x);
+        }
+    }
+    v
+}
+
+fn opt(s: &Option<String>) -> Value {
+    s.as_ref().map_or(Value::Null, |s| Value::Str(s.clone()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepOp {
+    /// Publish the build.
+    Publish,
+    /// The copy already shows the build; write its missing or stale record.
+    Record,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub copy: String,
+    /// The adapter program's path, for the reader of the plan.
+    pub adapter: String,
+    pub op: StepOp,
+    /// The live digest `plan` saw, or `None` when the host held no copy.
+    pub from: Option<String>,
+    /// The build's digest.
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub site: String,
+    pub commit: String,
+    pub steps: Vec<Step>,
+    /// For information: the collections a pull from each copy would read.
+    pub pulls: Vec<(String, Vec<String>)>,
+}
+
+impl Step {
+    fn to_value(&self) -> Value {
+        obj([
+            ("copy", Value::Str(self.copy.clone())),
+            ("adapter", Value::Str(self.adapter.clone())),
+            (
+                "op",
+                Value::Str(
+                    match self.op {
+                        StepOp::Publish => "publish",
+                        StepOp::Record => "record",
+                    }
+                    .into(),
+                ),
+            ),
+            ("from", opt(&self.from)),
+            ("to", Value::Str(self.to.clone())),
+        ])
+    }
+    fn from_value(v: &Value) -> Result<Step, String> {
+        let Value::Obj(o) = v else {
+            return Err("a step is not an object".into());
+        };
+        let keys = ["copy", "adapter", "op", "from", "to"];
+        if o.len() != keys.len() || keys.iter().any(|k| !o.contains_key(*k)) {
+            return Err("a step must hold exactly copy, adapter, op, from and to".into());
+        }
+        let s = |k: &str| match &o[k] {
+            Value::Str(s) => Ok(s.clone()),
+            _ => Err(format!("a step's {k} is not text")),
+        };
+        let op = match s("op")?.as_str() {
+            "publish" => StepOp::Publish,
+            "record" => StepOp::Record,
+            _ => return Err("a step's op is not publish or record".into()),
+        };
+        let from = match &o["from"] {
+            Value::Null => None,
+            Value::Str(d) if valid_digest(d) => Some(d.clone()),
+            _ => return Err("a step's from is not a digest or null".into()),
+        };
+        let to = s("to")?;
+        if !valid_digest(&to) {
+            return Err("a step's to is not a digest".into());
+        }
+        Ok(Step {
+            copy: s("copy")?,
+            adapter: s("adapter")?,
+            op,
+            from,
+            to,
+        })
+    }
+}
+
+impl Plan {
+    pub fn to_value(&self) -> Value {
+        obj([
+            ("v", Value::Int(1)),
+            ("site", Value::Str(self.site.clone())),
+            ("commit", Value::Str(self.commit.clone())),
+            (
+                "steps",
+                Value::Arr(self.steps.iter().map(Step::to_value).collect()),
+            ),
+            (
+                "pulls",
+                Value::Arr(
+                    self.pulls
+                        .iter()
+                        .map(|(c, cols)| {
+                            obj([
+                                ("copy", Value::Str(c.clone())),
+                                (
+                                    "collections",
+                                    Value::Arr(
+                                        cols.iter().map(|x| Value::Str(x.clone())).collect(),
+                                    ),
+                                ),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+        ])
+    }
+
+    pub fn from_value(v: &Value) -> Result<Plan, String> {
+        let Value::Obj(o) = v else {
+            return Err("the plan is not an object".into());
+        };
+        let keys = ["v", "site", "commit", "steps", "pulls"];
+        if let Some(k) = o.keys().find(|k| !keys.contains(&k.as_str())) {
+            return Err(format!("the plan has the unknown key {}", quoted(k)));
+        }
+        if o.get("v") != Some(&Value::Int(1)) {
+            return Err("the plan's v is not 1".into());
+        }
+        let (Some(Value::Str(site)), Some(Value::Str(commit)), Some(Value::Arr(steps))) =
+            (o.get("site"), o.get("commit"), o.get("steps"))
+        else {
+            return Err("the plan needs site, commit and steps".into());
+        };
+        if !valid_commit(commit) {
+            return Err("the plan's commit is not 40 hexadecimal digits".into());
+        }
+        let steps = steps
+            .iter()
+            .map(Step::from_value)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut pulls = Vec::new();
+        if let Some(Value::Arr(ps)) = o.get("pulls") {
+            for p in ps {
+                if let Value::Obj(p) = p
+                    && let (Some(Value::Str(c)), Some(Value::Arr(cols))) =
+                        (p.get("copy"), p.get("collections"))
+                {
+                    let cols = cols
+                        .iter()
+                        .filter_map(|x| match x {
+                            Value::Str(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    pulls.push((c.clone(), cols));
+                }
+            }
+        }
+        Ok(Plan {
+            site: site.clone(),
+            commit: commit.clone(),
+            steps,
+            pulls,
+        })
+    }
+}
+
+/// The collections a pull from `copy` reads: those kept in git whose access
+/// on that copy is `write` or `form`.
+pub fn pull_collections(site: &Site, copy: &str) -> Vec<String> {
+    site.manifest
+        .collections
+        .iter()
+        .filter(|(_, c)| {
+            c.reach == Reach::Git
+                && matches!(c.on.get(copy), Some(Access::Write | Access::Form { .. }))
+        })
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// The digest of a copy's build folder, `<site>/dist/<copy>/`.
+pub fn build_of(site: &Site, copy: &str) -> Result<Build, String> {
+    let dist = site.dir.join("dist");
+    if fs::symlink_metadata(&dist).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("{}: is a symbolic link; refusing", dist.display()));
+    }
+    digest_folder(&dist.join(copy)).map_err(|e| format!("the build of {copy}: {e}"))
+}
+
+fn status_of(answer: Answer) -> Result<Option<Live>, String> {
+    match answer {
+        Answer::Status(s) => Ok(s),
+        _ => unreachable!("a status request gets a status answer"),
+    }
+}
+
+fn refuse_changes(git: &Git, allowed: &[String]) -> Result<(), String> {
+    let changed: Vec<String> = git
+        .changes()?
+        .into_iter()
+        .filter(|p| !allowed.contains(p))
+        .collect();
+    if changed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the checkout has uncommitted changes; commit or remove them first: {}",
+            changed
+                .iter()
+                .map(|c| quoted(c))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    }
+}
+
+fn head(git: &Git) -> Result<String, String> {
+    git.head()?
+        .ok_or_else(|| "the checkout has no commit yet".to_string())
+}
+
+/// Write `text` to `path` through a temporary file beside it.
+fn write_file(path: &Path, text: &str) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("{}: not a file path", path.display()))?;
+    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    crate::site::write_new_then_rename(&tmp, path, text)
+}
+
+/// The default plan file: `<site>/.sitesync/plan.json`.
+pub fn default_plan_path(site: &Site) -> Result<PathBuf, String> {
+    Ok(crate::agent::state_dir(site)?.join("plan.json"))
+}
+
+/// Make a plan. Asks every copy's adapter for `status`, writes nothing to
+/// any host, and writes the plan file to `out`.
+pub fn plan(
+    ctx: &mut Ctx,
+    git: &Git,
+    out: &Path,
+    pending: Option<Pending>,
+) -> Result<(Plan, PathBuf), Stop> {
+    let site = ctx.site;
+    refuse_changes(git, &[])?;
+    let commit = head(git)?;
+    let (mut index, mut steps, mut out, mut pend) = (0usize, Vec::new(), out.to_path_buf(), None);
+    if let Some(p) = pending {
+        let Value::Obj(o) = &p.progress else {
+            return Err(Stop::Failed("the order's progress is malformed".into()));
+        };
+        match (
+            o.get("commit"),
+            o.get("index"),
+            o.get("steps"),
+            o.get("out"),
+        ) {
+            (
+                Some(Value::Str(c)),
+                Some(Value::Int(i)),
+                Some(Value::Arr(s)),
+                Some(Value::Str(f)),
+            ) => {
+                if *c != commit {
+                    return Err(Stop::Failed(
+                        "a commit landed after the plan stopped for the agent; run plan again"
+                            .into(),
+                    ));
+                }
+                index = *i as usize;
+                steps = s.iter().map(Step::from_value).collect::<Result<_, _>>()?;
+                out = PathBuf::from(f);
+            }
+            _ => return Err(Stop::Failed("the order's progress is malformed".into())),
+        }
+        pend = Some((p.request, p.rounds));
+    }
+    let copies = site.manifest.copies.clone();
+    for (i, copy) in copies.iter().enumerate().skip(index) {
+        let entry = ctx.entry(copy)?;
+        let adapter = entry.program.display().to_string();
+        let build = build_of(site, copy)?;
+        let rec = record::read(site, copy)?;
+        let (req, rounds) = pend
+            .take()
+            .unwrap_or_else(|| (request("status", site, copy, rec.as_ref()), Vec::new()));
+        let progress = || {
+            obj([
+                ("commit", Value::Str(commit.clone())),
+                ("index", Value::Int(i as i64)),
+                (
+                    "steps",
+                    Value::Arr(steps.iter().map(Step::to_value).collect()),
+                ),
+                ("out", Value::Str(out.display().to_string())),
+            ])
+        };
+        let live =
+            status_of(ctx.ask_or_stop("plan", copy, &req, &rounds, false, progress, &[])?)?;
+        let to = build.digest.clone();
+        let step = |op, from| Step {
+            copy: copy.clone(),
+            adapter: adapter.clone(),
+            op,
+            from,
+            to: to.clone(),
+        };
+        match live {
+            None => steps.push(step(StepOp::Publish, None)),
+            Some(l) if l.digest != to => steps.push(step(StepOp::Publish, Some(l.digest))),
+            Some(l) => {
+                let fresh = rec.as_ref().is_some_and(|r| {
+                    r.digest == to && r.address == l.address && r.host_id == l.host_id
+                });
+                if !fresh {
+                    steps.push(step(StepOp::Record, Some(l.digest)));
+                }
+            }
+        }
+    }
+    let pulls = copies
+        .iter()
+        .map(|c| (c.clone(), pull_collections(site, c)))
+        .collect();
+    let plan = Plan {
+        site: site.manifest.site.clone(),
+        commit,
+        steps,
+        pulls,
+    };
+    let mut text = json::to_string(&plan.to_value());
+    text.push('\n');
+    write_file(&out, &text)?;
+    Ok((plan, out))
+}
+
+/// What `apply` did.
+#[derive(Debug, Default)]
+pub struct ApplyReport {
+    /// One line per step.
+    pub lines: Vec<String>,
+    /// Records written, left as uncommitted changes for the caller to commit.
+    pub records: Vec<PathBuf>,
+}
+
+/// The checks `apply` makes before it acts, and `resume` makes again.
+pub struct Checked {
+    pub plan: Plan,
+    pub plan_path: PathBuf,
+    pub plan_digest: String,
+}
+
+/// Read a plan and refuse it when HEAD is not its commit, the checkout has
+/// changes other than the records the plan writes, or HEAD is not the tip of
+/// the default branch.
+pub fn check_apply(
+    site: &Site,
+    git: &Git,
+    plan_path: &Path,
+    default_branch: Option<&str>,
+) -> Result<Checked, String> {
+    let bytes = fs::read(plan_path).map_err(|e| format!("{}: {e}", plan_path.display()))?;
+    let v = json::parse_bytes(&bytes, json::LIMITS)
+        .map_err(|e| format!("{}: {e}", plan_path.display()))?;
+    let plan = Plan::from_value(&v).map_err(|e| format!("{}: {e}", plan_path.display()))?;
+    if plan.site != site.manifest.site {
+        return Err(format!(
+            "the plan is for site {}, not {}",
+            quoted(&plan.site),
+            quoted(&site.manifest.site)
+        ));
+    }
+    for s in &plan.steps {
+        if !site.manifest.copies.contains(&s.copy) {
+            return Err(format!(
+                "the plan names {}, which is not a copy",
+                quoted(&s.copy)
+            ));
+        }
+    }
+    let top = fs::canonicalize(git.toplevel()?).map_err(|e| e.to_string())?;
+    let here = fs::canonicalize(&site.dir).map_err(|e| e.to_string())?;
+    let rel = here
+        .strip_prefix(&top)
+        .map_err(|_| "the site is outside its checkout".to_string())?;
+    let allowed: Vec<String> = plan
+        .steps
+        .iter()
+        .map(|s| {
+            rel.join("records")
+                .join(format!("{}.json", s.copy))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let head = head(git)?;
+    if head != plan.commit {
+        return Err(format!(
+            "HEAD is {head}, but the plan was made at {}; run plan again",
+            plan.commit
+        ));
+    }
+    refuse_changes(git, &allowed)?;
+    let default = git.default_branch(default_branch)?;
+    if default.tip.as_deref() != Some(head.as_str()) {
+        return Err(format!(
+            "HEAD is not the tip of the default branch {}; apply publishes only what the default branch holds",
+            quoted(&default.name)
+        ));
+    }
+    Ok(Checked {
+        plan,
+        plan_path: fs::canonicalize(plan_path).unwrap_or(plan_path.to_path_buf()),
+        plan_digest: format!("sha256:{}", hex(&sha256(&bytes))),
+    })
+}
+
+/// Copy the checked files of a build to `<site>/.sitesync/stage/<copy>/`
+/// and check the copy's digest.
+fn stage(site: &Site, copy: &str, build: &Build, to: &str) -> Result<PathBuf, String> {
+    let stage = state_sub(site, "stage")?;
+    let dir = stage.join(copy);
+    if fs::symlink_metadata(&dir).is_ok() {
+        fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let src = site.dir.join("dist").join(copy);
+    for f in &build.files {
+        let to_path = dir.join(f);
+        if let Some(parent) = to_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        fs::copy(src.join(f), &to_path).map_err(|e| format!("{f}: {e}"))?;
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let staged = digest_folder(&dir)?;
+    if staged.digest != to {
+        return Err(format!(
+            "the staged build of {copy} has digest {}, not the planned {to}; nothing was published",
+            staged.digest
+        ));
+    }
+    Ok(fs::canonicalize(&dir).unwrap_or(dir))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Status,
+    Publish,
+    After,
+}
+
+impl Phase {
+    fn name(self) -> &'static str {
+        match self {
+            Phase::Status => "status",
+            Phase::Publish => "publish",
+            Phase::After => "after",
+        }
+    }
+    fn from_name(s: &str) -> Option<Phase> {
+        match s {
+            "status" => Some(Phase::Status),
+            "publish" => Some(Phase::Publish),
+            "after" => Some(Phase::After),
+            _ => None,
+        }
+    }
+}
+
+/// Where a resumed `apply` goes on.
+pub struct ApplyResume {
+    pub step: usize,
+    phase: Phase,
+    pending: Option<(Value, Vec<Round>)>,
+}
+
+/// Read an apply order's progress. With `restart`, the step starts again
+/// from its `status` request, because a write call has no saved result.
+pub fn apply_resume(
+    progress: &Value,
+    pending: Option<Pending>,
+) -> Result<(PathBuf, String, ApplyResume), String> {
+    let bad = || "the order's progress is malformed".to_string();
+    let Value::Obj(o) = progress else {
+        return Err(bad());
+    };
+    let (
+        Some(Value::Str(plan)),
+        Some(Value::Str(digest)),
+        Some(Value::Int(step)),
+        Some(Value::Str(phase)),
+    ) = (
+        o.get("plan"),
+        o.get("plan_digest"),
+        o.get("step"),
+        o.get("phase"),
+    )
+    else {
+        return Err(bad());
+    };
+    let phase = Phase::from_name(phase).ok_or_else(bad)?;
+    let r = match pending {
+        Some(p) => ApplyResume {
+            step: *step as usize,
+            phase,
+            pending: Some((p.request, p.rounds)),
+        },
+        None => ApplyResume {
+            step: *step as usize,
+            phase: Phase::Status,
+            pending: None,
+        },
+    };
+    Ok((PathBuf::from(plan), digest.clone(), r))
+}
+
+/// The request a resumed step sends first, or else a fresh one. A resumed
+/// step starts at the phase it stopped in, so its first request is the one
+/// that stopped.
+fn take(pend: &mut Option<(Value, Vec<Round>)>, fresh: Value) -> (Value, Vec<Round>) {
+    pend.take().unwrap_or((fresh, Vec::new()))
+}
+
+/// Carry out a plan.
+pub fn apply(
+    ctx: &mut Ctx,
+    git: &Git,
+    plan_path: &Path,
+    default_branch: Option<&str>,
+    resume: Option<(String, ApplyResume)>,
+) -> Result<ApplyReport, Stop> {
+    let site = ctx.site;
+    let checked = check_apply(site, git, plan_path, default_branch)?;
+    let (start, mut phase, mut pend) = match resume {
+        Some((digest, r)) => {
+            if digest != checked.plan_digest {
+                return Err(Stop::Failed(format!(
+                    "{}: the plan changed after apply stopped for the agent",
+                    plan_path.display()
+                )));
+            }
+            (r.step, r.phase, r.pending)
+        }
+        None => (0, Phase::Status, None),
+    };
+    let plan = &checked.plan;
+    let mut report = ApplyReport::default();
+    for (i, step) in plan.steps.iter().enumerate().skip(start) {
+        let copy = &step.copy;
+        let build = build_of(site, copy)?;
+        if build.digest != step.to {
+            return Err(Stop::Failed(format!(
+                "the build of {copy} changed after the plan: it is {}, the plan says {}; run plan again",
+                build.digest, step.to
+            )));
+        }
+        let dir = stage(site, copy, &build, &step.to)?;
+        let rec = record::read(site, copy)?;
+        let progress = |ph: Phase| {
+            let plan_path = checked.plan_path.display().to_string();
+            let digest = checked.plan_digest.clone();
+            move || {
+                obj([
+                    ("plan", Value::Str(plan_path)),
+                    ("plan_digest", Value::Str(digest)),
+                    ("step", Value::Int(i as i64)),
+                    ("phase", Value::Str(ph.name().into())),
+                ])
+            }
+        };
+        let finish = |live: &Live, report: &mut ApplyReport| -> Result<(), String> {
+            if let Some(r) = &rec
+                && r.digest == step.to
+                && r.address == live.address
+                && r.host_id == live.host_id
+            {
+                report
+                    .lines
+                    .push(format!("{copy}: shows {}; record unchanged", step.to));
+                return Ok(());
+            }
+            let r = Record {
+                site: site.manifest.site.clone(),
+                copy: copy.clone(),
+                address: live.address.clone(),
+                host_id: live.host_id.clone(),
+                digest: step.to.clone(),
+                commit: plan.commit.clone(),
+            };
+            record::write(site, &r)?;
+            let p = record::record_path(site, copy)?;
+            report
+                .lines
+                .push(format!("{copy}: shows {}; wrote {}", step.to, p.display()));
+            report.records.push(p);
+            Ok(())
+        };
+        if phase == Phase::Status {
+            let (req, rounds) = take(&mut pend, request("status", site, copy, rec.as_ref()));
+            let live = status_of(ctx.ask_or_stop(
+                "apply",
+                copy,
+                &req,
+                &rounds,
+                false,
+                progress(Phase::Status),
+                &[],
+            )?)?;
+            match live {
+                Some(l) if l.digest == step.to => {
+                    finish(&l, &mut report)?;
+                    phase = Phase::Status;
+                    continue;
+                }
+                _ if step.op == StepOp::Record => {
+                    return Err(Stop::Failed(format!(
+                        "{copy}: the plan expected the copy to show {}, and it no longer does; run plan again",
+                        step.to
+                    )));
+                }
+                l => {
+                    let now = l.map(|l| l.digest);
+                    if now != step.from {
+                        return Err(Stop::Failed(format!(
+                            "{copy}: the copy changed after the plan (the plan saw {}, the host shows {}); run plan again",
+                            step.from.as_deref().unwrap_or("no copy"),
+                            now.as_deref().unwrap_or("no copy")
+                        )));
+                    }
+                }
+            }
+            phase = Phase::Publish;
+        }
+        if phase == Phase::Publish {
+            let fresh = with(
+                request("publish", site, copy, rec.as_ref()),
+                vec![
+                    ("dir", Value::Str(dir.display().to_string())),
+                    ("digest", Value::Str(step.to.clone())),
+                    ("from", opt(&step.from)),
+                ],
+            );
+            let (req, rounds) = take(&mut pend, fresh);
+            match ctx.ask_or_stop(
+                "apply",
+                copy,
+                &req,
+                &rounds,
+                true,
+                progress(Phase::Publish),
+                &[],
+            )? {
+                Answer::Published { .. } => {}
+                _ => unreachable!("a publish request gets a publish answer"),
+            }
+            report.lines.push(format!("{copy}: published {}", step.to));
+        }
+        let (req, rounds) = take(&mut pend, request("status", site, copy, rec.as_ref()));
+        let live = status_of(ctx.ask_or_stop(
+            "apply",
+            copy,
+            &req,
+            &rounds,
+            false,
+            progress(Phase::After),
+            &[],
+        )?)?;
+        match live {
+            Some(l) if l.digest == step.to => finish(&l, &mut report)?,
+            l => {
+                return Err(Stop::Failed(format!(
+                    "{copy}: after the publish the host shows {}, not {}; no record was written",
+                    l.map_or("no copy".to_string(), |l| l.digest),
+                    step.to
+                )));
+            }
+        }
+        phase = Phase::Status;
+    }
+    Ok(report)
+}

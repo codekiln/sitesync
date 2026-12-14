@@ -1,11 +1,20 @@
 #![forbid(unsafe_code)]
 //! The `sitesync` command. It parses arguments, calls the SDK and prints.
 
+use sitesync_sdk::adapter::{self, Adapters};
+use sitesync_sdk::agent::{self, Ctx, Stop};
+use sitesync_sdk::git::Git;
 use sitesync_sdk::json::{self, Value};
 use sitesync_sdk::manifest::{Kind, Reach};
-use sitesync_sdk::site::{self, PullFrom, Site, quoted};
+use sitesync_sdk::publish::{self, Plan, StepOp};
+use sitesync_sdk::site::{self, PullFrom, PullReport, Site, quoted};
+use sitesync_sdk::sync::{self, AdapterPull, AdapterPullReport, ResumeDone};
+use sitesync_sdk::text::printable;
+use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 const HELP: &str = "\
 sitesync: publish one web application to several hosts and keep its readers' data in git
@@ -13,48 +22,156 @@ sitesync: publish one web application to several hosts and keep its readers' dat
 Usage: sitesync <command> [options]
 
 Commands:
-  check  Check a site's manifest and rows
-  pull   Merge rows that one host returned into the site's data folder
-  help   Print help for sitesync or for one command
+  check   Check a site's manifest, rows and records
+  pull    Merge one host's rows into the site's data folder
+  plan    List the copies whose host does not show their build
+  apply   Publish the copies a plan lists, through their adapters
+  result  Save the output of one tool call of a work order
+  resume  Continue a command that stopped for an agent
+  help    Print help for sitesync or for one command
 
 Options:
   -h, --help     Print help
   -V, --version  Print the version
 
 A site is a folder that holds sitesync.json and data/<collection>.jsonl.
-Run `sitesync help <command>` for a command's options.";
+Adapters are chosen in the user's adapters file; see docs/adapters.md.
+Run `sitesync help <command>` for a command's options.
+
+Exit status: 0 done, 1 check found problems, 2 error, 3 plan has steps
+(with --detailed-exitcode), 4 an agent must make tool calls.";
 
 const CHECK_HELP: &str = "\
-Check a site's manifest and rows
+Check a site's manifest, rows and records
 
-Usage: sitesync check [SITE]
+Usage: sitesync check [SITE] [--adapters <FILE>]
 
 Arguments:
   [SITE]  The site folder [default: .]
 
-Reads SITE/sitesync.json and SITE/data/*.jsonl and reports every row or
-file that breaks the manifest. Exits 1 when it finds a problem. Opens no
+Options:
+  --adapters <FILE>          Also ask each copy's adapter what it supports, and
+                             compare that with the access the manifest declares
+  --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
+
+Reads SITE/sitesync.json, SITE/data/*.jsonl and SITE/records/*.json and
+reports every row, record or file that breaks the manifest. Exits 1 when
+it finds a problem. Without --adapters it starts no program, opens no
 network connection and writes nothing.";
 
 const PULL_HELP: &str = "\
-Merge rows that one host returned into the site's data folder
+Merge one host's rows into the site's data folder
 
-Usage: sitesync pull [SITE] --from <HOST> [--collection <NAME>] [--complete] [--allow-removal] <ROWS_FILE>
+Usage: sitesync pull [SITE] --from <COPY> [options] [ROWS_FILE]
 
 Arguments:
   [SITE]       The site folder [default: .]
-  <ROWS_FILE>  A JSON list of rows, or {\"rows\": [...], \"complete\": true}
+  [ROWS_FILE]  A JSON list of rows, or {\"rows\": [...], \"complete\": true}.
+               Without it, the rows are read through the copy's adapter.
 
 Options:
-  --from <HOST>        The copy the rows came from; sitesync stamps it on every row
-  --collection <NAME>  The collection; defaults to the file name HOST-NAME.json
-  --complete           The rows are everything the host holds; needed for a state collection
-  --allow-removal      Accept a read that removes more than half of the host's rows
+  --from <COPY>              The copy the rows came from; sitesync stamps it on every row
+  --collection <NAME>        Pull only this collection. With a rows file it defaults
+                             to the file name COPY-NAME.json
+  --complete                 The rows file is everything the host holds; needed for a
+                             state collection
+  --allow-removal            Accept a read that removes more than half of the host's rows
+  --default-branch <NAME>    The default branch [default: refs/remotes/origin/HEAD]
+  --adapters <FILE>          The adapters file [default: $XDG_CONFIG_HOME/sitesync/adapters.json,
+                             then ~/.config/sitesync/adapters.json]
+  --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
+
+pull refuses to run on the default branch: run it on a branch and merge
+its rows through a pull request.
+
+Through an adapter, pull reads every collection kept in git whose access
+on COPY is write or form, follows every page, and writes all the rows
+files together only after every collection was read and checked. A state
+collection whose read the adapter did not call complete is left unchanged.
 
 An append collection gains the rows git lacks. A state collection's rows
-from HOST are replaced by the rows given. Writes only
+from COPY are replaced by the rows read. Writes only
 SITE/data/<collection>.jsonl. Prints + for a new row, ~ for a changed
 row, - for a removed row, and ! for a skipped row with the reason.";
+
+const PLAN_HELP: &str = "\
+List the copies whose host does not show their build
+
+Usage: sitesync plan [SITE] [--out <FILE>] [--detailed-exitcode]
+
+Arguments:
+  [SITE]  The site folder [default: .]
+
+Options:
+  --out <FILE>               Where to write the plan [default: SITE/.sitesync/plan.json]
+  --detailed-exitcode        Exit 3 when the plan has steps
+  --adapters <FILE>          The adapters file
+  --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
+
+The build of each copy is SITE/dist/<copy>/. plan asks each copy's
+adapter for the digest the host shows and compares it with the build's
+digest and the copy's record in SITE/records/<copy>.json. A copy the host
+does not show gets a publish step; a copy that shows the build but has a
+missing or stale record gets a record step. plan writes to no host and
+refuses a checkout with uncommitted changes. It prints each step with
+its adapter's path, and nothing when there is nothing to do.";
+
+const APPLY_HELP: &str = "\
+Publish the copies a plan lists, through their adapters
+
+Usage: sitesync apply [SITE] <PLAN> [--default-branch <NAME>]
+
+Arguments:
+  [SITE]  The site folder [default: .]
+  <PLAN>  A plan file that sitesync plan wrote
+
+Options:
+  --default-branch <NAME>    The default branch [default: refs/remotes/origin/HEAD]
+  --adapters <FILE>          The adapters file
+  --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
+
+apply refuses a plan when HEAD is not the plan's commit, when the
+checkout has changes other than the records the plan writes, when HEAD
+is not the tip of the default branch, and when a build's digest differs
+from the plan's. For each step it asks the host for status first, so a
+copy that already shows the build is not published again. It writes a
+copy's record only after the host shows the planned digest, and leaves
+the records as uncommitted changes for you to commit.";
+
+const RESULT_HELP: &str = "\
+Save the output of one tool call of a work order
+
+Usage: sitesync result <ORDER> <N> [FILE] [--failed]
+
+Arguments:
+  <ORDER>  The work order's folder, as the last line of the stopped command named it
+  <N>      The call's number, counted from 1
+  [FILE]   The tool's raw output [default: standard input]
+
+Options:
+  --failed  The call failed; FILE holds its error
+
+A result is saved once. Save the output exactly as the tool returned it.";
+
+const RESUME_HELP: &str = "\
+Continue a command that stopped for an agent
+
+Usage: sitesync resume <ORDER> [--default-branch <NAME>]
+
+Arguments:
+  <ORDER>  The work order's folder
+
+Options:
+  --default-branch <NAME>    The default branch, for a resumed apply
+  --adapters <FILE>          The adapters file
+  --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
+
+resume refuses an order that changed after sitesync wrote it. It checks
+every call against the adapter's allowlist again, and for a publish it
+repeats every check apply makes. When a call has no saved result it lists
+the missing calls; when a write call has none it asks the host for status
+before anything is written again. Then it sends the results to the
+adapter and continues plan, apply or pull where it stopped.";
 
 fn kind_text(k: Kind) -> &'static str {
     match k {
@@ -63,9 +180,53 @@ fn kind_text(k: Kind) -> &'static str {
     }
 }
 
-fn check(dir: &Path) -> Result<bool, String> {
+/// How a command ended, when it did not fail.
+enum Done {
+    Ok,
+    Problems,
+    Steps,
+    Agent,
+}
+
+/// The options that choose and run adapters.
+struct AdapterOpts {
+    file: Option<PathBuf>,
+    timeout: Duration,
+}
+
+fn caller_env() -> BTreeMap<String, String> {
+    ["PATH", "HOME"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
+        .collect()
+}
+
+fn git_for(dir: &Path, adapters: Option<&Adapters>) -> Git {
+    let env = adapters
+        .and_then(|a| a.git_env.clone())
+        .unwrap_or_else(caller_env);
+    Git::new(dir, env)
+}
+
+fn load_adapters(dir: &Path, opts: &AdapterOpts) -> Result<Adapters, String> {
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    let path = adapter::locate(opts.file.as_deref(), xdg.as_deref(), home.as_deref())
+        .ok_or("no adapters file: give --adapters FILE")?;
+    let tree = git_for(dir, None)
+        .toplevel()
+        .or_else(|_| std::fs::canonicalize(dir).map_err(|e| e.to_string()))?;
+    Adapters::load(&path, &tree)
+}
+
+fn check(dir: &Path, adapters: Option<&AdapterOpts>) -> Result<Done, String> {
     let s = Site::open(dir)?;
-    let r = site::check(&s)?;
+    let mut r = site::check(&s)?;
+    if let Some(opts) = adapters {
+        let a = load_adapters(dir, opts)?;
+        let mut ctx = Ctx::new(&s, &a, opts.timeout)?;
+        r.problems.extend(sync::check_adapters(&mut ctx));
+    }
     println!("check {}: copies {}", r.site, r.copies.join(", "));
     for c in &r.collections {
         let on: Vec<String> = c.on.iter().map(|(h, a)| format!("{h} {a}")).collect();
@@ -89,19 +250,18 @@ fn check(dir: &Path) -> Result<bool, String> {
         );
     }
     for p in &r.problems {
-        println!("problem: {p}");
+        println!("problem: {}", printable(p));
     }
     if r.problems.is_empty() {
         println!("check {}: ok", r.site);
+        Ok(Done::Ok)
     } else {
         println!("check {}: {} problems", r.site, r.problems.len());
+        Ok(Done::Problems)
     }
-    Ok(r.problems.is_empty())
 }
 
-fn pull(dir: &Path, from: &PullFrom) -> Result<(), String> {
-    let s = Site::open(dir)?;
-    let r = site::pull(&s, from)?;
+fn print_pull(r: &PullReport) {
     println!(
         "pull {} {} from {}: {} rows in, {} new, {} changed, {} removed, {} skipped",
         r.site,
@@ -114,10 +274,16 @@ fn pull(dir: &Path, from: &PullFrom) -> Result<(), String> {
         r.skipped.len()
     );
     for row in &r.new {
-        println!("+ {}", json::to_string(&Value::Obj(row.clone())));
+        println!(
+            "+ {}",
+            printable(&json::to_string(&Value::Obj(row.clone())))
+        );
     }
     for row in &r.changed {
-        println!("~ {}", json::to_string(&Value::Obj(row.clone())));
+        println!(
+            "~ {}",
+            printable(&json::to_string(&Value::Obj(row.clone())))
+        );
     }
     for id in &r.removed {
         println!("- {}", quoted(id));
@@ -134,20 +300,266 @@ fn pull(dir: &Path, from: &PullFrom) -> Result<(), String> {
         Some(n) => println!("{}: wrote {n} rows", r.path.display()),
         None => println!("{}: unchanged", r.path.display()),
     }
-    Ok(())
+}
+
+fn print_adapter_pull(r: &AdapterPullReport) {
+    for p in &r.reports {
+        print_pull(p);
+    }
+    for n in &r.notes {
+        println!("{}", printable(n));
+    }
+}
+
+fn print_plan(p: &Plan, out: &Path) {
+    for s in &p.steps {
+        let what = match s.op {
+            StepOp::Publish => format!(
+                "publish {} -> {}",
+                s.from.as_deref().unwrap_or("(no copy)"),
+                s.to
+            ),
+            StepOp::Record => format!("record {}", s.to),
+        };
+        println!("{}: {what} (adapter {})", s.copy, printable(&s.adapter));
+    }
+    if !p.steps.is_empty() {
+        println!(
+            "plan {}: {} steps; wrote {}",
+            p.site,
+            p.steps.len(),
+            out.display()
+        );
+    }
+}
+
+fn print_apply(r: &publish::ApplyReport) {
+    for l in &r.lines {
+        println!("{}", printable(l));
+    }
+    if !r.records.is_empty() {
+        println!("commit these records:");
+        for p in &r.records {
+            println!("  {}", p.display());
+        }
+    }
+}
+
+/// Print the calls an agent must make, then, as the last line, the work
+/// order's folder as a JSON object.
+fn print_agent(dir: &Path, calls: &[sitesync_sdk::protocol::Call]) {
+    println!("An agent must make these tool calls exactly as written, save each raw output with");
+    println!("`sitesync result ORDER N FILE` (add --failed for a call that failed), then run");
+    println!("`sitesync resume ORDER`.");
+    for (n, c) in calls.iter().enumerate() {
+        println!(
+            "call {}: {} {}",
+            n + 1,
+            printable(&c.tool),
+            printable(&json::to_string(&c.args))
+        );
+    }
+    let mut o = BTreeMap::new();
+    o.insert("order".to_string(), Value::Str(dir.display().to_string()));
+    println!("{}", printable(&json::to_string(&Value::Obj(o))));
+}
+
+fn stopped<T>(r: Result<T, Stop>) -> Result<Result<T, Done>, String> {
+    match r {
+        Ok(t) => Ok(Ok(t)),
+        Err(Stop::Failed(e)) => Err(e),
+        Err(Stop::Agent { dir, calls }) => {
+            print_agent(&dir, &calls);
+            Ok(Err(Done::Agent))
+        }
+    }
+}
+
+struct PullArgs {
+    dir: PathBuf,
+    copy: String,
+    collection: Option<String>,
+    file: Option<PathBuf>,
+    complete: bool,
+    allow_removal: bool,
+    default_branch: Option<String>,
+}
+
+fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
+    let s = Site::open(&a.dir)?;
+    if let Some(file) = &a.file {
+        let git = git_for(&a.dir, None);
+        let r = site::pull(
+            &s,
+            &PullFrom {
+                host: &a.copy,
+                collection: a.collection.as_deref(),
+                file,
+                complete: a.complete,
+                allow_removal: a.allow_removal,
+                git: &git,
+                default_branch: a.default_branch.as_deref(),
+            },
+        )?;
+        print_pull(&r);
+        return Ok(Done::Ok);
+    }
+    if a.complete {
+        return Err("--complete applies to a rows file; an adapter says itself whether its read is complete".into());
+    }
+    // The default branch is refused before any adapter starts.
+    sitesync_sdk::git::refuse_default_branch(
+        &git_for(&a.dir, None),
+        a.default_branch.as_deref(),
+        "pull",
+    )?;
+    let adapters = load_adapters(&a.dir, opts)?;
+    let git = git_for(&a.dir, Some(&adapters));
+    let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
+    let r = sync::pull(
+        &mut ctx,
+        &git,
+        &AdapterPull {
+            copy: &a.copy,
+            collection: a.collection.as_deref(),
+            allow_removal: a.allow_removal,
+            default_branch: a.default_branch.as_deref(),
+        },
+        None,
+    );
+    Ok(match stopped(r)? {
+        Ok(r) => {
+            print_adapter_pull(&r);
+            Done::Ok
+        }
+        Err(d) => d,
+    })
+}
+
+fn plan(
+    dir: &Path,
+    out: Option<PathBuf>,
+    detailed: bool,
+    opts: &AdapterOpts,
+) -> Result<Done, String> {
+    let s = Site::open(dir)?;
+    let adapters = load_adapters(dir, opts)?;
+    let git = git_for(dir, Some(&adapters));
+    let out = match out {
+        Some(o) => o,
+        None => publish::default_plan_path(&s)?,
+    };
+    let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
+    Ok(match stopped(publish::plan(&mut ctx, &git, &out, None))? {
+        Ok((p, out)) => {
+            print_plan(&p, &out);
+            if detailed && !p.steps.is_empty() {
+                Done::Steps
+            } else {
+                Done::Ok
+            }
+        }
+        Err(d) => d,
+    })
+}
+
+fn apply(
+    dir: &Path,
+    plan_file: &Path,
+    default_branch: Option<&str>,
+    opts: &AdapterOpts,
+) -> Result<Done, String> {
+    let s = Site::open(dir)?;
+    let adapters = load_adapters(dir, opts)?;
+    let git = git_for(dir, Some(&adapters));
+    let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
+    Ok(
+        match stopped(publish::apply(
+            &mut ctx,
+            &git,
+            plan_file,
+            default_branch,
+            None,
+        ))? {
+            Ok(r) => {
+                print_apply(&r);
+                Done::Ok
+            }
+            Err(d) => d,
+        },
+    )
+}
+
+fn result(order: &Path, n: &str, file: Option<&Path>, failed: bool) -> Result<Done, String> {
+    let n: usize = n
+        .parse()
+        .map_err(|_| format!("{}: not a call number", quoted(n)))?;
+    let s = Site::open(&sync::order_site(order)?)?;
+    let cap = sitesync_sdk::protocol::MAX_RESULT as u64 + 1;
+    let mut bytes = Vec::new();
+    match file {
+        Some(f) => {
+            std::fs::File::open(f)
+                .and_then(|h| h.take(cap).read_to_end(&mut bytes))
+                .map_err(|e| format!("{}: {e}", f.display()))?;
+        }
+        None => {
+            std::io::stdin()
+                .take(cap)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("standard input: {e}"))?;
+        }
+    }
+    let p = agent::save_result(&s, order, n, &bytes, failed)?;
+    println!("saved {}", p.display());
+    Ok(Done::Ok)
+}
+
+fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Result<Done, String> {
+    let dir = sync::order_site(order)?;
+    let s = Site::open(&dir)?;
+    let adapters = load_adapters(&dir, opts)?;
+    let git = git_for(&dir, Some(&adapters));
+    let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
+    Ok(
+        match stopped(sync::resume(&mut ctx, &git, order, default_branch))? {
+            Ok(ResumeDone::Plan(p, out)) => {
+                print_plan(&p, &out);
+                Done::Ok
+            }
+            Ok(ResumeDone::Apply(r)) => {
+                print_apply(&r);
+                Done::Ok
+            }
+            Ok(ResumeDone::Pull(r)) => {
+                print_adapter_pull(&r);
+                Done::Ok
+            }
+            Err(d) => d,
+        },
+    )
 }
 
 enum Run {
     Help(&'static str),
-    Check(PathBuf),
-    Pull {
-        dir: PathBuf,
-        host: String,
-        collection: Option<String>,
-        file: PathBuf,
-        complete: bool,
-        allow_removal: bool,
-    },
+    Check(PathBuf, Option<AdapterOpts>),
+    Pull(PullArgs, AdapterOpts),
+    Plan(PathBuf, Option<PathBuf>, bool, AdapterOpts),
+    Apply(PathBuf, PathBuf, Option<String>, AdapterOpts),
+    Result(PathBuf, String, Option<PathBuf>, bool),
+    Resume(PathBuf, Option<String>, AdapterOpts),
+}
+
+fn topic(c: &str) -> Option<&'static str> {
+    match c {
+        "check" => Some(CHECK_HELP),
+        "pull" => Some(PULL_HELP),
+        "plan" => Some(PLAN_HELP),
+        "apply" => Some(APPLY_HELP),
+        "result" => Some(RESULT_HELP),
+        "resume" => Some(RESUME_HELP),
+        _ => None,
+    }
 }
 
 fn parse(args: Vec<String>) -> Result<Run, String> {
@@ -155,11 +567,6 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
     let cmd = match it.next() {
         None => return Ok(Run::Help(HELP)),
         Some(c) => c,
-    };
-    let topic = |c: &str| match c {
-        "check" => Some(CHECK_HELP),
-        "pull" => Some(PULL_HELP),
-        _ => None,
     };
     match cmd.as_str() {
         "-h" | "--help" => return Ok(Run::Help(HELP)),
@@ -171,54 +578,130 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
                     .ok_or(format!("no command {}", quoted(&c))),
             };
         }
-        "check" | "pull" => {}
+        c if topic(c).is_some() => {}
         other => return Err(format!("no command {}\n\n{HELP}", quoted(other))),
     }
     let usage = topic(&cmd).unwrap_or(HELP);
-    let (mut positional, mut host, mut collection) = (Vec::new(), None, None);
-    let (mut complete, mut allow_removal) = (false, false);
+    let c = cmd.as_str();
+    let mut positional: Vec<PathBuf> = Vec::new();
+    let (mut host, mut collection, mut out, mut branch, mut adapters, mut timeout) =
+        (None, None, None, None, None, None);
+    let (mut complete, mut allow_removal, mut detailed, mut failed) = (false, false, false, false);
+    let mut used_adapters = false;
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or(format!("{a} needs a value"));
+        let adapter_cmd = matches!(c, "check" | "pull" | "plan" | "apply" | "resume");
         match a.as_str() {
             "-h" | "--help" => return Ok(Run::Help(usage)),
-            "--from" if cmd == "pull" => host = Some(val()?),
-            "--collection" if cmd == "pull" => collection = Some(val()?),
-            "--complete" if cmd == "pull" => complete = true,
-            "--allow-removal" if cmd == "pull" => allow_removal = true,
+            "--from" if c == "pull" => host = Some(val()?),
+            "--collection" if c == "pull" => collection = Some(val()?),
+            "--complete" if c == "pull" => complete = true,
+            "--allow-removal" if c == "pull" => allow_removal = true,
+            "--default-branch" if matches!(c, "pull" | "apply" | "resume") => branch = Some(val()?),
+            "--out" if c == "plan" => out = Some(PathBuf::from(val()?)),
+            "--detailed-exitcode" if c == "plan" => detailed = true,
+            "--failed" if c == "result" => failed = true,
+            "--adapters" if adapter_cmd => {
+                adapters = Some(PathBuf::from(val()?));
+                used_adapters = true;
+            }
+            "--adapter-timeout" if adapter_cmd => {
+                let v = val()?;
+                let secs: u64 = v.parse().ok().filter(|s| *s > 0).ok_or(format!(
+                    "--adapter-timeout: {} is not a number of seconds",
+                    quoted(&v)
+                ))?;
+                timeout = Some(Duration::from_secs(secs));
+            }
             s if s.starts_with('-') => {
                 return Err(format!("unknown option {}\n\n{usage}", quoted(s)));
             }
             _ => positional.push(PathBuf::from(a)),
         }
     }
-    if cmd == "check" {
-        return match positional.len() {
-            0 => Ok(Run::Check(PathBuf::from("."))),
-            1 => Ok(Run::Check(positional.remove(0))),
-            _ => Err(format!("check takes one site folder\n\n{usage}")),
-        };
-    }
-    let (dir, file) = match positional.len() {
-        1 => (PathBuf::from("."), positional.remove(0)),
-        2 => {
-            let file = positional.remove(1);
-            (positional.remove(0), file)
-        }
-        _ => {
-            return Err(format!(
-                "pull takes a site folder and one rows file\n\n{usage}"
-            ));
-        }
+    let opts = AdapterOpts {
+        file: adapters,
+        timeout: timeout.unwrap_or(adapter::DEFAULT_TIMEOUT),
     };
-    let host = host.ok_or(format!("pull needs --from HOST\n\n{usage}"))?;
-    Ok(Run::Pull {
-        dir,
-        host,
-        collection,
-        file,
-        complete,
-        allow_removal,
-    })
+    let site_and =
+        |mut p: Vec<PathBuf>, what: &str| -> Result<(PathBuf, Option<PathBuf>), String> {
+            match p.len() {
+                0 => Ok((PathBuf::from("."), None)),
+                1 => Ok((PathBuf::from("."), Some(p.remove(0)))),
+                2 => {
+                    let second = p.remove(1);
+                    Ok((p.remove(0), Some(second)))
+                }
+                _ => Err(format!("{cmd} takes a site folder and {what}\n\n{usage}")),
+            }
+        };
+    match c {
+        "check" => {
+            let dir = match positional.len() {
+                0 => PathBuf::from("."),
+                1 => positional.remove(0),
+                _ => return Err(format!("check takes one site folder\n\n{usage}")),
+            };
+            Ok(Run::Check(dir, used_adapters.then_some(opts)))
+        }
+        "plan" => {
+            let dir = match positional.len() {
+                0 => PathBuf::from("."),
+                1 => positional.remove(0),
+                _ => return Err(format!("plan takes one site folder\n\n{usage}")),
+            };
+            Ok(Run::Plan(dir, out, detailed, opts))
+        }
+        "apply" => match site_and(positional, "one plan file")? {
+            (dir, Some(plan)) => Ok(Run::Apply(dir, plan, branch, opts)),
+            _ => Err(format!("apply needs a plan file\n\n{usage}")),
+        },
+        "result" => {
+            if !(2..=3).contains(&positional.len()) {
+                return Err(format!(
+                    "result takes an order folder, a call number and a file\n\n{usage}"
+                ));
+            }
+            let order = positional.remove(0);
+            let n = positional.remove(0).to_string_lossy().into_owned();
+            Ok(Run::Result(order, n, positional.pop(), failed))
+        }
+        "resume" => match positional.len() {
+            1 => Ok(Run::Resume(positional.remove(0), branch, opts)),
+            _ => Err(format!("resume takes one order folder\n\n{usage}")),
+        },
+        _ => {
+            // pull: [SITE] [ROWS_FILE]. With one argument, a folder is the
+            // site and a file is the rows file.
+            let (dir, file) = match positional.len() {
+                0 => (PathBuf::from("."), None),
+                1 if positional[0].is_dir() => (positional.remove(0), None),
+                1 => (PathBuf::from("."), Some(positional.remove(0))),
+                2 => {
+                    let file = positional.remove(1);
+                    (positional.remove(0), Some(file))
+                }
+                _ => {
+                    return Err(format!(
+                        "pull takes a site folder and at most one rows file\n\n{usage}"
+                    ));
+                }
+            };
+            let copy = host.ok_or(format!("pull needs --from COPY\n\n{usage}"))?;
+            Ok(Run::Pull(
+                PullArgs {
+                    dir,
+                    copy,
+                    collection,
+                    file,
+                    complete,
+                    allow_removal,
+                    default_branch: branch,
+                },
+                opts,
+            ))
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -230,34 +713,26 @@ fn main() -> ExitCode {
     let result = parse(args).and_then(|run| match run {
         Run::Help(text) => {
             println!("{text}");
-            Ok(true)
+            Ok(Done::Ok)
         }
-        Run::Check(dir) => check(&dir),
-        Run::Pull {
-            dir,
-            host,
-            collection,
-            file,
-            complete,
-            allow_removal,
-        } => pull(
-            &dir,
-            &PullFrom {
-                host: &host,
-                collection: collection.as_deref(),
-                file: &file,
-                complete,
-                allow_removal,
-            },
-        )
-        .map(|_| true),
+        Run::Check(dir, opts) => check(&dir, opts.as_ref()),
+        Run::Pull(a, opts) => pull(&a, &opts),
+        Run::Plan(dir, out, detailed, opts) => plan(&dir, out, detailed, &opts),
+        Run::Apply(dir, plan_file, branch, opts) => {
+            apply(&dir, &plan_file, branch.as_deref(), &opts)
+        }
+        Run::Result(order, n, file, failed) => result(&order, &n, file.as_deref(), failed),
+        Run::Resume(order, branch, opts) => resume(&order, branch.as_deref(), &opts),
     });
     match result {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
+        Ok(Done::Ok) => ExitCode::SUCCESS,
+        Ok(Done::Problems) => ExitCode::from(1),
+        Ok(Done::Steps) => ExitCode::from(3),
+        Ok(Done::Agent) => ExitCode::from(4),
         Err(e) => {
-            // Messages quote input through quoted(), which escapes control characters.
-            eprintln!("sitesync: {e}");
+            // Messages quote input through quoted(), and adapter text goes
+            // through printable(), so neither can write raw escape sequences.
+            eprintln!("sitesync: {}", printable(&e));
             ExitCode::from(2)
         }
     }

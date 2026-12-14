@@ -6,7 +6,8 @@ sitesync reads rows that anyone who can open a copy may have written, and writes
 
 - **Malformed or oversized JSON.** The reader refuses duplicate keys, lone surrogates, fractions, comments, nesting deeper than 32, and input over 16 MiB, before reading further.
 - **Names shaped like paths.** Site, copy, collection and field names use lowercase letters, digits, `-` and `_`. Every path sitesync writes is built from names that passed that rule, so a collection named `../../etc/passwd` names no file.
-- **Symbolic links** where the data folder or a rows file belongs.
+- **Symbolic links** where the data folder, a rows file, a records folder or a build file belongs.
+- **Writing rows on the default branch.** Every `pull` refuses to run there, so rows reach the default branch only through a pull request.
 - **Rows that claim another host.** The core stamps the origin itself.
 - **Undeclared fields, values outside their rules, and control characters,** including terminal escape sequences, so a row cannot change what the person running `pull` sees.
 - **A read that would erase a host's rows.** See the removal guard in [Rows in git](rows.md#how-pull-merges).
@@ -24,7 +25,9 @@ CI enforces the rule: `mise run deps:check` fails when `cargo metadata` lists an
 
 ## No network and no credentials
 
-The core opens no network connection, reads no credential, and never reads the clock. Network code and host credentials will live in host adapters: separate programs that the core starts and treats as untrusted. Adapters are not built yet.
+The core opens no network connection, reads no credential, and never reads the clock. The one timer it reads is a monotonic time limit that stops an adapter that runs too long; nothing the core writes depends on it.
+
+Network code and host credentials live in host adapters: separate programs that the core starts and whose answers it treats as hostile. The user chooses each adapter, and the environment it sees, in an adapters file outside the repository, so a pull request can change what is published but never which program runs. An adapter still runs as the user, so treat it as trusted code. [Adapters](adapters.md) lists what the core refuses from one.
 
 ## Personal data
 

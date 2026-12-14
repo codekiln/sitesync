@@ -1,0 +1,63 @@
+# Spec Delta
+
+## Purpose
+
+Each copy of a site has a record in git and a build folder with a digest, so the core can say exactly which copies are out of date, publish only those, and show that a second run has nothing to do.
+
+## ADDED Requirements
+
+### Requirement: Copy records
+
+A copy's record SHALL hold only the keys `v`, `site`, `copy`, `address`, `host_id`, `digest` and `commit`, and `check` SHALL fail a record with any other key.
+
+#### Scenario: A record with an extra key
+
+- **WHEN** `records/claude.json` holds a `token` key
+- **THEN** `sitesync check` reports it and exits 1
+
+### Requirement: Build digest
+
+The digest of a build folder SHALL depend only on the paths and bytes of its regular files, and the core SHALL refuse a build folder that holds a symbolic link or any other non-regular file.
+
+#### Scenario: Same files, same digest
+
+- **WHEN** the same build folder is digested twice, or copied elsewhere and digested
+- **THEN** both digests are equal
+
+#### Scenario: A link in the build
+
+- **WHEN** `dist/pages/notes.txt` is a symbolic link to a file outside the build
+- **THEN** `plan` refuses the build and names the link
+
+### Requirement: Plan
+
+`sitesync plan` SHALL list a publish step for each copy whose live digest differs from its build's digest, SHALL write nothing to any host, and with `--detailed-exitcode` SHALL exit 0 when there is no step and 3 when there is at least one.
+
+#### Scenario: Nothing to do
+
+- **WHEN** every copy's adapter reports the digest of its build
+- **THEN** `plan` prints nothing and exits 0
+
+### Requirement: Apply
+
+`sitesync apply` SHALL refuse a plan whose commit is not HEAD, a checkout with changes outside `records/` and `.sitesync/`, a branch that is not the default branch, and a build whose digest differs from the plan's. It SHALL skip a step whose copy already shows the planned digest, and SHALL write a copy's record only after the copy's status shows the planned digest.
+
+#### Scenario: Apply twice
+
+- **WHEN** a plan is applied, then applied again
+- **THEN** the second run publishes nothing and changes no record
+
+#### Scenario: Stale plan
+
+- **WHEN** a commit lands after `plan` ran
+- **THEN** `apply` refuses the plan and exits 2
+
+#### Scenario: Build changed after the plan
+
+- **WHEN** a file in `dist/claude/` changes after `plan`
+- **THEN** `apply` refuses that step and exits 2
+
+#### Scenario: Crash after a publish, before the record
+
+- **WHEN** `apply` stops after the host accepted a publish and before the record was written, and `plan` and `apply` run again
+- **THEN** the new plan holds a `record` step for that copy, and `apply` writes the record and publishes nothing

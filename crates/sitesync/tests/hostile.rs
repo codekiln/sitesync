@@ -39,6 +39,25 @@ impl Site {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("data")).unwrap();
         fs::write(dir.join("sitesync.json"), MANIFEST).unwrap();
+        // pull refuses the default branch, so each site is its own
+        // repository on a branch "work" whose default branch is "main".
+        for args in [
+            &["init", "--quiet", "--initial-branch=work"][..],
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(&dir)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
         Site { dir }
     }
     fn input(&self, name: &str, body: &[u8]) -> PathBuf {

@@ -1,0 +1,309 @@
+//! The adapter protocol's reader, the printable-text filter and the pull
+//! row mapping. Each test name says what an answer tries and what must
+//! happen. `crates/sitesync/tests/adapters.rs` drives the same answers
+//! through the fake adapter.
+
+use sitesync_sdk::json;
+use sitesync_sdk::manifest;
+use sitesync_sdk::merge::{self, Pull};
+use sitesync_sdk::protocol::{
+    Answer, Call, Op, read_answer, row_to_input, valid_address, valid_host_id,
+};
+use sitesync_sdk::record::Record;
+use sitesync_sdk::text::printable;
+
+fn d() -> String {
+    format!("sha256:{}", "a".repeat(64))
+}
+
+fn read(op: Op, lines: &[&str]) -> Result<Answer, String> {
+    let mut s = lines.join("\n");
+    s.push('\n');
+    read_answer(op, s.as_bytes())
+}
+
+#[test]
+fn each_answer_shape_is_read() {
+    let a = read(
+        Op::Describe,
+        &[
+            r#"{"ok":true,"versions":[1,2],"publish":"files","access":["write","form"],"agent":false,"limits":{"bytes":20971520}}"#,
+        ],
+    )
+    .unwrap();
+    let Answer::Describe(desc) = a else { panic!() };
+    assert_eq!(desc.version(), Some(1));
+    assert_eq!(desc.limit_bytes, Some(20971520));
+
+    let line = format!(
+        r#"{{"ok":true,"live":"{}","address":"https://example.test/reading-list","host_id":"site:1"}}"#,
+        d()
+    );
+    let Answer::Status(Some(live)) = read(Op::Status, &[&line]).unwrap() else {
+        panic!()
+    };
+    assert_eq!(live.host_id, "site:1");
+    assert_eq!(
+        read(Op::Status, &[r#"{"ok":true,"live":null}"#]).unwrap(),
+        Answer::Status(None)
+    );
+    assert_eq!(
+        read(
+            Op::Publish,
+            &[r#"{"ok":true,"address":"https://example.test/a","host_id":"a1"}"#]
+        )
+        .unwrap(),
+        Answer::Published {
+            address: "https://example.test/a".into(),
+            host_id: "a1".into()
+        }
+    );
+    let Answer::Page(p) = read(
+        Op::Pull,
+        &[
+            r#"{"row":{"id":"c1","at":"2026-12-14T15:04:05Z","author":{"id":"u1","name":"Sam"},"fields":{"book":"dune"}}}"#,
+            r#"{"ok":true,"cursor":"next"}"#,
+        ],
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        (p.rows.len(), p.cursor.as_deref(), p.complete),
+        (1, Some("next"), false)
+    );
+    let Answer::Page(p) =
+        read(Op::Pull, &[r#"{"ok":true,"cursor":null,"complete":true}"#]).unwrap()
+    else {
+        panic!()
+    };
+    assert!(p.complete && p.cursor.is_none());
+    assert_eq!(
+        read(
+            Op::Status,
+            &[r#"{"ok":true,"needs":[{"tool":"get_artifact","args":{"slug":"a"}}]}"#]
+        )
+        .unwrap(),
+        Answer::Needs(vec![Call {
+            tool: "get_artifact".into(),
+            args: json::parse(r#"{"slug":"a"}"#, json::LIMITS).unwrap()
+        }])
+    );
+    assert_eq!(
+        read(Op::Pull, &[r#"{"ok":false,"error":"host down"}"#]).unwrap(),
+        Answer::Failed("host down".into())
+    );
+}
+
+#[test]
+fn malformed_or_hostile_answers_are_refused() {
+    let deep = format!(
+        r#"{{"ok":true,"live":null,"x":{}{}}}"#,
+        "[".repeat(33),
+        "]".repeat(33)
+    );
+    let long_error = format!(r#"{{"ok":false,"error":"{}"}}"#, "e".repeat(5000));
+    let cases: Vec<(&str, Op, Vec<String>)> = vec![
+        (
+            "unknown key",
+            Op::Publish,
+            vec![r#"{"ok":true,"address":"https://example.test","host_id":"a1","token":"x"}"#.into()],
+        ),
+        ("depth over 32", Op::Status, vec![deep]),
+        ("no ok line", Op::Pull, vec![r#"{"row":{"id":"1"}}"#.into()]),
+        (
+            "two ok lines",
+            Op::Status,
+            vec![r#"{"ok":true,"live":null}"#.into(), r#"{"ok":true,"live":null}"#.into()],
+        ),
+        (
+            "output after ok",
+            Op::Pull,
+            vec![r#"{"ok":true,"cursor":null,"complete":true}"#.into(), r#"{"row":{"id":"1"}}"#.into()],
+        ),
+        (
+            "signed URL in address",
+            Op::Publish,
+            vec![r#"{"ok":true,"address":"https://example.test/a?X-Amz-Signature=abc","host_id":"a1"}"#.into()],
+        ),
+        (
+            "fragment in address",
+            Op::Publish,
+            vec![r#"{"ok":true,"address":"https://example.test/a#token=abc","host_id":"a1"}"#.into()],
+        ),
+        (
+            "space in address",
+            Op::Publish,
+            vec![r#"{"ok":true,"address":"https://example.test/a b","host_id":"a1"}"#.into()],
+        ),
+        (
+            "host_id outside its pattern",
+            Op::Publish,
+            vec![r#"{"ok":true,"address":"https://example.test/a","host_id":"a/../b"}"#.into()],
+        ),
+        (
+            "complete with a cursor",
+            Op::Pull,
+            vec![r#"{"ok":true,"cursor":"c","complete":true}"#.into()],
+        ),
+        (
+            "last page that does not say whether it is complete",
+            Op::Pull,
+            vec![r#"{"ok":true,"cursor":null}"#.into()],
+        ),
+        (
+            "row with an unknown key",
+            Op::Pull,
+            vec![r#"{"row":{"id":"1","host":"claude"}}"#.into(), r#"{"ok":true,"cursor":null,"complete":true}"#.into()],
+        ),
+        (
+            "row in a publish answer",
+            Op::Publish,
+            vec![r#"{"row":{"id":"1"}}"#.into(), r#"{"ok":true,"address":"https://example.test","host_id":"a1"}"#.into()],
+        ),
+        (
+            "needs in a describe answer",
+            Op::Describe,
+            vec![r#"{"ok":true,"needs":[{"tool":"a","args":{}}]}"#.into()],
+        ),
+        (
+            "more than 20 calls",
+            Op::Status,
+            vec![format!(
+                r#"{{"ok":true,"needs":[{}]}}"#,
+                vec![r#"{"tool":"a","args":{}}"#; 21].join(",")
+            )],
+        ),
+        ("error over 4 KiB", Op::Status, vec![long_error]),
+        ("a blank line", Op::Status, vec![String::new(), r#"{"ok":true,"live":null}"#.into()]),
+    ];
+    for (what, op, lines) in cases {
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        assert!(read(op, &refs).is_err(), "{what} was accepted");
+    }
+    let big = format!(
+        r#"{{"ok":true,"live":null,"x":"{}"}}"#,
+        "a".repeat(16 << 20)
+    );
+    assert!(
+        read_answer(Op::Status, big.as_bytes()).is_err(),
+        "a line over 16 MiB was accepted"
+    );
+    assert!(
+        read_answer(Op::Status, b"").is_err(),
+        "an empty answer was accepted"
+    );
+}
+
+#[test]
+fn addresses_and_host_ids_that_could_carry_a_token_are_refused() {
+    for good in [
+        "https://example.test",
+        "https://example.test/a/b.html",
+        "https://example.test:8443/x",
+    ] {
+        assert!(valid_address(good), "{good}");
+    }
+    for bad in [
+        "http://example.test",
+        "https://",
+        "https://user:pw@example.test",
+        "https://example.test/?a=1",
+        "https://example.test/#a",
+        "https://example.test/a\u{7f}",
+        "javascript:alert(1)",
+    ] {
+        assert!(!valid_address(bad), "{bad}");
+    }
+    assert!(!valid_address(&format!(
+        "https://example.test/{}",
+        "a".repeat(2048)
+    )));
+    assert!(valid_host_id("abc-1.2_3:x"));
+    for bad in ["", "a b", "a/b", "ä", &"a".repeat(201)] {
+        assert!(!valid_host_id(bad), "{bad}");
+    }
+}
+
+#[test]
+fn printable_removes_escape_sequences() {
+    assert_eq!(printable("a\u{1b}[31mred\u{1b}[0m"), "ared");
+    assert_eq!(printable("a\u{1b}]0;title\u{7}b"), "ab");
+    assert_eq!(
+        printable("a\u{1b}]8;;https://x\u{1b}\\link\u{1b}]8;;\u{1b}\\b"),
+        "alinkb"
+    );
+    assert_eq!(printable("a\u{1b}cb"), "ab");
+}
+
+#[test]
+fn printable_removes_c0_controls_but_keeps_tab_and_newline() {
+    assert_eq!(printable("a\u{0}\u{7}\u{8}\rb\tc\nd\u{7f}"), "ab\tc\nd");
+}
+
+#[test]
+fn printable_removes_c1_controls() {
+    assert_eq!(printable("a\u{9b}2Jb\u{85}c"), "a2Jbc");
+}
+
+#[test]
+fn printable_removes_bidirectional_overrides() {
+    assert_eq!(printable("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
+    assert_eq!(printable("a\u{2066}b\u{2069}c\u{200f}d\u{061c}"), "abcd");
+}
+
+#[test]
+fn a_pull_row_maps_to_the_same_row_as_the_file_fed_input() {
+    let m = manifest::parse(
+        &json::parse(
+            r#"{"site":"reading-list","copies":["claude"],"collections":{"comments":{"kind":"append","reach":"git","fields":{"book":{"type":"text"},"text":{"type":"text"}},"on":{"claude":"write"}}}}"#,
+            json::LIMITS,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let col = &m.collections["comments"];
+    let row = json::parse(
+        r#"{"id":"c1","at":"2026-12-14T15:04:05Z","author":{"id":"u1","name":"Sam"},"fields":{"book":"dune","text":"Good.","created_at":"1999-01-01T00:00:00Z","host":"chatgpt","extra":"x"}}"#,
+        json::LIMITS,
+    )
+    .unwrap();
+    let file = json::parse(
+        r#"{"id":"c1","created_at":"2026-12-14T15:04:05Z","author_id":"u1","author_name":"Sam","book":"dune","text":"Good."}"#,
+        json::LIMITS,
+    )
+    .unwrap();
+    assert_eq!(row_to_input(&row, col), file);
+    let pull = Pull {
+        col,
+        host: "claude",
+        complete: false,
+        allow_removal: false,
+    };
+    let a = merge::merge(Vec::new(), &[row_to_input(&row, col)], &pull).unwrap();
+    let b = merge::merge(Vec::new(), &[file], &pull).unwrap();
+    assert_eq!(merge::write_rows(&a.rows), merge::write_rows(&b.rows));
+    assert!(merge::write_rows(&a.rows).contains(r#""host":"claude""#));
+}
+
+#[test]
+fn a_record_with_an_unknown_key_or_a_bad_value_is_refused() {
+    let good = format!(
+        r#"{{"v":1,"site":"reading-list","copy":"claude","address":"https://example.test/a","host_id":"a1","digest":"{}","commit":"{}"}}"#,
+        d(),
+        "b".repeat(40)
+    );
+    let v = json::parse(&good, json::LIMITS).unwrap();
+    let r = Record::from_value(&v).unwrap();
+    assert_eq!(Record::from_value(&r.to_value()).unwrap(), r);
+    for bad in [
+        good.replace(r#""v":1"#, r#""v":1,"token":"x""#),
+        good.replace("https://example.test/a", "https://example.test/a?sig=1"),
+        good.replace(&"b".repeat(40), "HEAD"),
+        good.replace(&d(), "md5:abc"),
+        good.replace(r#""host_id":"a1","#, ""),
+    ] {
+        let v = json::parse(&bad, json::LIMITS).unwrap();
+        assert!(Record::from_value(&v).is_err(), "{bad}");
+    }
+}

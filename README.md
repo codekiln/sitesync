@@ -6,7 +6,7 @@ sitesync is a lightweight agent-neutral web application utility: a small command
 
 It is for people who publish a small interactive site in more than one place and want the readers' comments, scores or votes from every published copy kept in a repository they control. Each site declares its rules in one file, the manifest. sitesync checks a site against its manifest and merges rows that readers wrote on a host into the site's files; you commit them on a branch and merge them through a pull request.
 
-**Status:** early. `check` works today, and so does `pull` from a rows file you save yourself. Publishing to hosts and reading rows from them are planned; see [What works and what does not](#what-works-and-what-does-not).
+**Status:** early. `check` works today, and so does `pull` from a rows file you save yourself. The commands that publish and read rows through an adapter work with a test adapter, and adapters for real hosts are planned; see [What works and what does not](#what-works-and-what-does-not).
 
 [See the demo site](https://codekiln.github.io/sitesync/): a chat app, a game and a document editor, each built as a sitesync site.
 
@@ -25,16 +25,17 @@ cargo build --release --locked
 
 To check your own site, pass its folder: a folder with `sitesync.json`, and `data/` once it holds rows. [The manifest](docs/manifest.md) lists every key `sitesync.json` may hold.
 
-`pull` merges one host's rows of one collection from a JSON file into the site's `data/` folder. Until sitesync can read rows from a host, you save that file yourself in the format [Rows in git](docs/rows.md#how-pull-merges) describes:
+`pull` merges one host's rows of one collection from a JSON file into the site's `data/` folder. Until an adapter for the host exists, you save that file yourself in the format [Rows in git](docs/rows.md#how-pull-merges) describes:
 
 ```sh
 cat > rows.json <<'JSON'
 [{"id": "c-201", "channel": "git:general", "text": "Hello from a pulled row.", "author_name": "Sam", "created_at": "2026-12-14T10:00:00Z"}]
 JSON
+git switch -c try-pull
 ./target/release/sitesync pull site/chat --from chatgpt --collection messages rows.json
 ```
 
-Each row needs an `id`; a row without one is skipped.
+Each row needs an `id`; a row without one is skipped. The example switches to a branch first because `pull` refuses to run on the default branch: rows reach it only through a pull request.
 
 Run `sitesync help pull` for the options.
 
@@ -49,10 +50,11 @@ Each site has one manifest, `sitesync.json`. It lists the site's copies and each
 
 Rows live in git as `data/<collection>.jsonl`, one row per line, each keyed by the host it came from and its id there. Only a pull from a host can add or change that host's rows, so `pull` never has to choose between two hosts' versions of one row.
 
-sitesync will reach each host through an adapter: a separate program that publishes to and reads from one host and holds that host's credentials. The library and CLI open no network connection and hold no credential, and adding a host means adding an adapter, not changing them.
+sitesync reaches each host through an adapter: a separate program that publishes to and reads from one host and holds that host's credentials. The library and CLI open no network connection and hold no credential, and adding a host means adding an adapter, not changing them. The protocol and the `plan`, `apply` and `pull --from COPY` commands that use it are built and tested with a fake adapter; no adapter for a real host exists yet.
 
 - [The manifest](docs/manifest.md): every key a manifest may hold.
 - [Rows in git](docs/rows.md): the row format and how `pull` merges.
+- [Adapters](docs/adapters.md): set up an adapter, or write one.
 - [Security](docs/security.md): what sitesync refuses, and why it uses no third-party Rust packages.
 - [Make your own copy](docs/make-your-own-copy.md): publish the demos under your own accounts.
 
@@ -63,7 +65,8 @@ sitesync will reach each host through an adapter: a separate program that publis
 | Manifest checks and `sitesync check` | Works |
 | `sitesync pull` from a saved rows file | Works |
 | Demo site on GitHub Pages | Works; GitHub's Pages actions deploy it after `check` passes |
-| Adapters, and the planned `plan` and `apply` commands that publish through them, starting with GitHub Pages | Not built ([#4](https://github.com/codekiln/sitesync/issues/4)) |
+| The adapter protocol, and `plan`, `apply` and `pull --from COPY`, which publish and read rows through adapters | Works with the test adapter; see [Adapters](docs/adapters.md) |
+| GitHub Pages adapter | Not built ([#37](https://github.com/codekiln/sitesync/issues/37)) |
 | Claude artifact adapter | Not built ([#5](https://github.com/codekiln/sitesync/issues/5)) |
 | ChatGPT Sites adapter | Not built ([#6](https://github.com/codekiln/sitesync/issues/6)) |
 | Uploaded files and restore | Not built ([#7](https://github.com/codekiln/sitesync/issues/7)) |

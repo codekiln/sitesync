@@ -25,17 +25,19 @@ The writer escapes `<`, `>`, `&`, U+2028 and U+2029, so a rows file can be place
 
 ## How `pull` merges
 
-`sitesync pull` reads one host's rows of one collection from a file and merges them:
+`sitesync pull --from COPY` reads one host's rows and merges them. With a rows file it reads one collection from that file. Without one it reads, through the copy's [adapter](adapters.md), every collection kept in git whose access on that copy is `write` or `form`, and writes all the rows files together after every collection was read and checked.
+
+The merge works the same way for both:
 
 - The core stamps every row with the host given by `--from`, whatever the row says. A host can only add or change its own rows.
 - `append`: rows git lacks are added. A row already in git is left alone, so pulling twice adds nothing.
-- `state`: the host's rows in git are replaced by the rows given, but only when the read says it is complete (`--complete`, or `"complete": true` in the file). Otherwise nothing changes.
+- `state`: the host's rows in git are replaced by the rows given, but only when the read says it is complete (`--complete`, or `"complete": true` in the file, or an adapter's last page with `complete: true`). Otherwise nothing changes.
 - Removal guard: a complete read that is empty, while git holds rows from that host, stops. So does a read that would remove more than one row and more than half of the host's rows. `--allow-removal` accepts the read.
 - Only declared fields are kept. A row that breaks a field's type, length or pattern, or holds a control character, is skipped with the reason. Email addresses in text become `[email removed]`, and an author name that holds one is dropped.
 
 A rows file is a JSON list of rows, or an object `{"rows": [...], "complete": true}`. Each row has `id` and the fields; it may have the author, time and source keys.
 
-`pull` writes only `data/<collection>.jsonl`, through a temporary file and a rename. Commit the result on a branch and merge it through a pull request, so a person or CI reviews every row before it reaches the default branch.
+`pull` writes only `data/<collection>.jsonl`, through a temporary file and a rename. It refuses to run on the default branch: commit the result on a branch and merge it through a pull request, so a person or CI reviews every row before it reaches the default branch. sitesync finds the default branch from `--default-branch NAME`, or else from `refs/remotes/origin/HEAD`, and refuses when it has neither.
 
 ## Rows written in git
 

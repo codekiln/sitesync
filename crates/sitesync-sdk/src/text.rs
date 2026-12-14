@@ -432,3 +432,67 @@ pub fn timestamp_shape(s: &str) -> bool {
         _ => false,
     }
 }
+
+/// A bidirectional formatting character, which can make printed text read
+/// in a different order from its bytes.
+pub fn bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Text an adapter supplied, made safe to print on a terminal: escape
+/// sequences (ESC and what follows it), C0 controls other than tab and
+/// newline, DEL, C1 controls and bidirectional formatting characters are
+/// removed. Every piece of adapter text the core prints goes through here.
+pub fn printable(s: &str) -> String {
+    let cs: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        if c == '\u{1b}' {
+            i += 1;
+            match cs.get(i) {
+                // CSI: parameters and intermediates, then one final byte.
+                Some('[') => {
+                    i += 1;
+                    while i < cs.len() && ('\u{20}'..='\u{3f}').contains(&cs[i]) {
+                        i += 1;
+                    }
+                    if i < cs.len() && ('\u{40}'..='\u{7e}').contains(&cs[i]) {
+                        i += 1;
+                    }
+                }
+                // OSC, DCS, SOS, PM, APC: a string ended by BEL or ESC \.
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    i += 1;
+                    while i < cs.len() {
+                        if cs[i] == '\u{7}' {
+                            i += 1;
+                            break;
+                        }
+                        if cs[i] == '\u{1b}' && cs.get(i + 1) == Some(&'\\') {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                // Any other escape: ESC and one more character.
+                Some(_) => i += 1,
+                None => {}
+            }
+            continue;
+        }
+        let drop = (c < ' ' && c != '\t' && c != '\n')
+            || ('\u{7f}'..='\u{9f}').contains(&c)
+            || bidi_control(c);
+        if !drop {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
