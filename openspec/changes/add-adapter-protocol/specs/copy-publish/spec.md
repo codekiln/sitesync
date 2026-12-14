@@ -8,7 +8,7 @@ Each copy of a site has a record in git and a build folder with a digest, so the
 
 ### Requirement: Copy records
 
-A copy's record SHALL hold only the keys `v`, `copy`, `address`, `host_id`, `digest` and `commit`, and `check` SHALL fail a record with any other key.
+A copy's record SHALL hold only the keys `v`, `site`, `copy`, `address`, `host_id`, `digest` and `commit`, and `check` SHALL fail a record with any other key.
 
 #### Scenario: A record with an extra key
 
@@ -59,5 +59,5 @@ The digest of a build folder SHALL depend only on the paths and bytes of its reg
 
 #### Scenario: Crash after a publish, before the record
 
-- **WHEN** `apply` stops after the host accepted a publish and before the record was written, and `apply` runs again
-- **THEN** the second run finds the copy through `status`, writes the record, and publishes nothing
+- **WHEN** `apply` stops after the host accepted a publish and before the record was written, and `plan` and `apply` run again
+- **THEN** the new plan holds a `record` step for that copy, and `apply` writes the record and publishes nothing

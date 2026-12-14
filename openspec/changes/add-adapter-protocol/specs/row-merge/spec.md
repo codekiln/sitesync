@@ -4,7 +4,7 @@
 
 ### Requirement: Pull through an adapter
 
-`sitesync pull --from COPY` without a rows file SHALL read each collection the manifest lets reach git and lets readers use on that copy, through the copy's adapter, gathering every page before merging once, and SHALL treat a read as complete only when the last answer has no cursor and says it is complete. It SHALL check every collection before changing any row file.
+`sitesync pull --from COPY` without a rows file SHALL read each collection the manifest lets reach git and gives `write` or `form` access on that copy, through the copy's adapter, gathering every page before merging once, and SHALL treat a read as complete only when the last answer has no cursor and says it is complete. It SHALL check every collection before changing any row file.
 
 #### Scenario: Same rows by both routes
 
@@ -29,3 +29,8 @@ Every `pull` SHALL refuse to run when the checkout is on the default branch.
 
 - **WHEN** an adapter returns the same cursor twice in one collection's pull
 - **THEN** `pull` stops, changes no row file, and exits 2
+
+#### Scenario: A copy that only links
+
+- **WHEN** `ratings` gives `pages` a link to `chatgpt`, and `pull --from pages` runs
+- **THEN** the `pages` adapter is never asked for `ratings`
