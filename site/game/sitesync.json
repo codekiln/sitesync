@@ -1,0 +1,32 @@
+{
+  "site": "game",
+  "copies": ["claude", "chatgpt", "pages"],
+  "collections": {
+    "scores": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {
+        "player": {"type": "text", "required": true, "max": 24},
+        "score": {"type": "int", "required": true, "min": 0, "max": 99999},
+        "level": {"type": "int", "min": 1, "max": 99}
+      },
+      "on": {
+        "claude": "write",
+        "chatgpt": "write",
+        "pages": {"none": true, "reason": "A score typed into an issue form cannot be checked against a played game, so this copy does not save scores."}
+      }
+    },
+    "tips": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {
+        "text": {"type": "text", "required": true, "max": 280}
+      },
+      "on": {
+        "claude": "write",
+        "chatgpt": "write",
+        "pages": {"form": "game-tip"}
+      }
+    }
+  }
+}

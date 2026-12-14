@@ -1,0 +1,23 @@
+name: "Document editor: comment on a block"
+description: Comment on one block of the document editor demo. A pull brings the row into the demo's data, and the next publish shows it.
+title: "[docs] comment"
+labels: ["sitesync row"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is a row for the document editor demo, not a work item. After a pull brings it into git, the next publish of the demo shows the comment beside its block.
+  - type: input
+    id: block
+    attributes:
+      label: block
+      description: The block the comment is about, such as b5.
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: text
+      description: The comment.
+    validations:
+      required: true

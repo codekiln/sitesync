@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="sitesync-copy" content="pages">
+  <meta name="sitesync-forms" content="https://github.com/codekiln/sitesync/issues/new">
+  <title>Document editor - sitesync demo</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../shared/site.css">
+  <link rel="stylesheet" href="docs.css">
+</head>
+<body>
+  <header class="site-head">
+    <a class="home" href="../">sitesync</a>
+    <span class="sitesync-muted">Document editor demo</span>
+    <a href="https://github.com/codekiln/sitesync">Source on GitHub</a>
+  </header>
+  <main>
+    <section class="card">
+      <h1>A shared document, edited by suggestion</h1>
+      <p>The document's starting text is written in git. Readers suggest edits one block at a time: replace a block's text, insert a block after it, or remove it. The page applies every suggested edit in the order it was made and shows who made it and on which copy.</p>
+      <p class="sitesync-muted">Select a block's text, or its Edit button, to change it in place.</p>
+      <fieldset class="doc-view">
+        <legend>Show</legend>
+        <label><input type="radio" name="view" value="edited" checked> Edited text</label>
+        <label><input type="radio" name="view" value="changes"> Edited text with changes marked</label>
+        <label><input type="radio" name="view" value="original"> Original text</label>
+      </fieldset>
+    </section>
+
+    <p id="status" role="status" class="sitesync-muted">Loading the document...</p>
+    <div id="doc" class="card doc" aria-label="Document"></div>
+    <section id="skipped" class="card" hidden>
+      <h2>Edits that could not be applied</h2>
+      <ul id="skipped-list"></ul>
+    </section>
+    <section id="orphans" class="card" hidden>
+      <h2>Comments on blocks not shown</h2>
+      <ul id="orphan-list" class="doc-comments"></ul>
+    </section>
+
+    <section class="card">
+      <h2>Who else is editing</h2>
+      <div id="cursors"></div>
+    </section>
+
+    <details class="card model">
+      <summary>How this demo uses sitesync</summary>
+      <p>Each kind of row is a collection in <code>sitesync.json</code>. sitesync never lets two copies edit the same row, so a shared document is a list of suggested edits that only grows, applied in time order on top of the starting text.</p>
+      <ul>
+        <li><strong>blocks</strong>: the starting text, one row per heading, paragraph or list item, written in git.</li>
+        <li><strong>edits</strong>: one row per suggested change to a block.</li>
+        <li><strong>comments</strong>: notes shown beside a block.</li>
+        <li><strong>cursors</strong>: who is looking at which block right now; kept on the copy that holds the connection, never in git.</li>
+      </ul>
+      <div id="model"></div>
+    </details>
+  </main>
+  <script type="module" src="docs.js"></script>
+</body>
+</html>
