@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#MISE description="Fail when the dependency tree holds any package outside this workspace"
+set -euo pipefail
+# Every crate is a decision that needs a written reason, so the allowed set
+# is the workspace itself. Adding a crate means changing this list in the
+# same pull request, next to its reason.
+allowed='["sitesync","sitesync-sdk"]'
+actual=$(cargo metadata --format-version 1 --locked | jq -c '[.packages[].name] | sort')
+if [[ "$actual" != "$allowed" ]]; then
+  echo "The dependency tree changed." >&2
+  echo "  allowed: $allowed" >&2
+  echo "  actual:  $actual" >&2
+  exit 1
+fi
+echo "Dependencies: $actual"

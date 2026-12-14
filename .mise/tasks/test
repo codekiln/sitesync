@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Run the workspace tests"
+set -euo pipefail
+cargo test --locked --workspace --all-targets

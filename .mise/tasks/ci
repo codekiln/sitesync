@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Run every check that CI runs"
+#MISE depends=["format", "lint", "test", "deps:check", "docs:lint"]
+set -euo pipefail
+echo "All checks passed."

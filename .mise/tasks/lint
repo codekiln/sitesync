@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Run Clippy with warnings denied"
+set -euo pipefail
+cargo clippy --locked --workspace --all-targets -- -D warnings

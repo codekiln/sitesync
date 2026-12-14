@@ -1,0 +1,25 @@
+# Fast checks before each commit; CI runs the full set with `mise run ci`.
+#
+# identity-guard runs the maintainer's own `secrets:scan` mise task, which
+# keeps its patterns outside this repository. Where that task is not
+# installed, the guard is skipped.
+pre-commit:
+  parallel: true
+  commands:
+    identity-guard:
+      run: mise run secrets:scan {staged_files}
+      skip:
+        - run: "! mise tasks info secrets:scan >/dev/null 2>&1"
+    format:
+      glob: "*.rs"
+      run: cargo fmt --all -- --check
+    markdown:
+      glob: "*.md"
+      run: rumdl check {staged_files}
+
+commit-msg:
+  commands:
+    identity-guard:
+      run: mise run secrets:scan {1}
+      skip:
+        - run: "! mise tasks info secrets:scan >/dev/null 2>&1"

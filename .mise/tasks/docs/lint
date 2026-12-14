@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Lint the repository's Markdown with rumdl"
+set -euo pipefail
+rumdl check .
