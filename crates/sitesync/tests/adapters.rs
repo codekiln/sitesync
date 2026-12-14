@@ -1,0 +1,1702 @@
+//! The adapter protocol, plan, apply, pull and the agent step, driven
+//! through the scripted fake adapter. Each test name says what an adapter,
+//! a checkout or an agent tries and what must happen.
+
+use sitesync_sdk::digest::digest_folder;
+use sitesync_sdk::json::{self, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::Instant;
+
+const MANIFEST: &str = r#"{
+  "site": "reading-list",
+  "copies": ["claude", "chatgpt", "pages"],
+  "collections": {
+    "comments": {
+      "kind": "append", "reach": "git", "target": "book",
+      "fields": {"book": {"type": "text", "required": true, "pattern": "[a-z0-9-]{1,40}"},
+                 "text": {"type": "text", "required": true, "max": 200}},
+      "on": {"claude": "write", "chatgpt": "write", "pages": {"form": "comment"}}
+    },
+    "ratings": {
+      "kind": "state", "reach": "git", "target": "book",
+      "fields": {"book": {"type": "text", "required": true}, "stars": {"type": "int", "min": 1, "max": 5}},
+      "on": {"claude": "write", "chatgpt": "write", "pages": {"link": "chatgpt", "reason": "A form cannot change a row."}}
+    },
+    "secrets": {
+      "kind": "append", "reach": "host",
+      "fields": {"k": {"type": "text"}},
+      "on": {"claude": "write", "chatgpt": {"link": "claude", "reason": "Kept on Claude."}, "pages": {"link": "claude", "reason": "Kept on Claude."}}
+    }
+  }
+}"#;
+
+const DESCRIBE: &str = r#"{"ok":true,"versions":[1],"publish":"files","access":["write","form"],"agent":true,"limits":{"bytes":20971520}}"#;
+const COPIES: [&str; 3] = ["claude", "chatgpt", "pages"];
+/// The fake adapter, by its real path: the core refuses a program path
+/// that passes through a symbolic link, and a target folder may be one.
+fn fake() -> String {
+    fs::canonicalize(env!("CARGO_BIN_EXE_sitesync-fake-adapter"))
+        .unwrap()
+        .display()
+        .to_string()
+}
+
+fn parse(s: &str) -> Value {
+    json::parse(s, json::LIMITS).unwrap()
+}
+
+fn set(mut v: Value, k: &str, x: Value) -> Value {
+    if let Value::Obj(o) = &mut v {
+        o.insert(k.into(), x);
+    }
+    v
+}
+
+/// A rule of the fake adapter's script.
+fn rule(when: &str, lines: &[&str]) -> Value {
+    let v = parse(r#"{}"#);
+    let v = set(v, "when", parse(when));
+    set(
+        v,
+        "lines",
+        Value::Arr(lines.iter().map(|l| Value::Str(l.to_string())).collect()),
+    )
+}
+
+fn live(d: &str, copy: &str) -> String {
+    format!(
+        r#"{{"ok":true,"live":"{d}","address":"https://example.test/{copy}","host_id":"{copy}-1"}}"#
+    )
+}
+
+fn private(p: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+struct T {
+    repo: PathBuf,
+    site: PathBuf,
+    cfg: PathBuf,
+}
+
+impl T {
+    /// A repository with the site in `site/`, one commit on `main`, and a
+    /// folder outside the repository for the adapters file and the fake
+    /// adapter's script, log and state.
+    fn new(name: &str) -> T {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("adapters")
+            .join(name);
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        // The real path: a target folder may sit behind a symbolic link.
+        let root = fs::canonicalize(&root).unwrap();
+        let (repo, cfg) = (root.join("repo"), root.join("cfg"));
+        let site = repo.join("site");
+        fs::create_dir_all(site.join("data")).unwrap();
+        fs::create_dir_all(&cfg).unwrap();
+        private(&cfg, 0o755);
+        fs::write(site.join("sitesync.json"), MANIFEST).unwrap();
+        fs::write(repo.join(".gitignore"), "dist/\n").unwrap();
+        let t = T { repo, site, cfg };
+        t.git(&["init", "--quiet", "--initial-branch=main"]);
+        t.commit("start");
+        t.adapters(None);
+        t.script(vec![]);
+        t
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .current_dir(&self.repo)
+            .args([
+                "-c",
+                "user.name=sitesync-test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    fn commit(&self, msg: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "--quiet", "--allow-empty", "-m", msg]);
+    }
+
+    fn adapters_path(&self) -> PathBuf {
+        self.cfg.join("adapters.json")
+    }
+
+    /// Write the adapters file: every copy runs the fake adapter, unless
+    /// `raw` gives the whole file.
+    fn adapters(&self, raw: Option<&str>) {
+        let env = format!(
+            r#"{{"PATH": "/usr/bin:/bin", "SITESYNC_FAKE_SCRIPT": "{0}/script.json", "SITESYNC_FAKE_LOG": "{0}/log.jsonl", "SITESYNC_FAKE_STATE": "{0}/state"}}"#,
+            self.cfg.display()
+        );
+        let fake = fake();
+        let entry = format!(
+            r#"{{"program": "{fake}", "env": {env}, "tools": {{"read": ["get_artifact", "db_list"], "write": ["publish_files"]}}}}"#
+        );
+        let body = raw.map(str::to_string).unwrap_or_else(|| {
+            format!(
+                r#"{{"v": 1, "adapters": {{"claude": {entry}, "chatgpt": {entry}, "pages": {entry}}}}}"#
+            )
+        });
+        let p = self.adapters_path();
+        fs::write(&p, body).unwrap();
+        private(&p, 0o644);
+    }
+
+    fn fake_env(&self) -> String {
+        format!(
+            r#"{{"PATH": "/usr/bin:/bin", "SITESYNC_FAKE_SCRIPT": "{0}/script.json", "SITESYNC_FAKE_LOG": "{0}/log.jsonl", "SITESYNC_FAKE_STATE": "{0}/state"}}"#,
+            self.cfg.display()
+        )
+    }
+
+    /// Write the script. A describe rule is added at the end.
+    fn script(&self, mut rules: Vec<Value>) {
+        rules.push(rule(r#"{"op":"describe"}"#, &[DESCRIBE]));
+        let v = set(parse("{}"), "rules", Value::Arr(rules));
+        fs::write(self.cfg.join("script.json"), json::to_string(&v)).unwrap();
+    }
+
+    fn set_state(&self, s: &str) {
+        fs::write(self.cfg.join("state"), s).unwrap();
+    }
+
+    /// The requests the fake adapter received, describe left out.
+    fn requests(&self) -> Vec<Value> {
+        fs::read_to_string(self.cfg.join("log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| match parse(l) {
+                Value::Obj(mut o) => o.remove("request").unwrap(),
+                _ => panic!(),
+            })
+            .filter(|r| get(r, "op") != "describe")
+            .collect()
+    }
+
+    fn log_lines(&self) -> Vec<Value> {
+        fs::read_to_string(self.cfg.join("log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(parse)
+            .collect()
+    }
+
+    fn clear_log(&self) {
+        let _ = fs::remove_file(self.cfg.join("log.jsonl"));
+    }
+
+    /// Write a copy's build and return its digest.
+    fn dist(&self, copy: &str, body: &str) -> String {
+        let d = self.site.join("dist").join(copy);
+        fs::create_dir_all(d.join("assets")).unwrap();
+        fs::write(d.join("index.html"), format!("<p>{body}</p>")).unwrap();
+        fs::write(d.join("assets").join("app.js"), "console.log(1)").unwrap();
+        digest_folder(&d).unwrap().digest
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_sitesync"))
+            .current_dir(&self.site)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    /// Run a command with this test's adapters file.
+    fn with(&self, args: &[&str]) -> Output {
+        let a = self.adapters_path();
+        let mut v: Vec<&str> = args.to_vec();
+        v.extend(["--adapters", a.to_str().unwrap()]);
+        self.run(&v)
+    }
+
+    fn rows(&self, c: &str) -> String {
+        fs::read_to_string(self.site.join("data").join(format!("{c}.jsonl"))).unwrap_or_default()
+    }
+
+    fn record(&self, copy: &str) -> Option<String> {
+        fs::read_to_string(self.site.join("records").join(format!("{copy}.json"))).ok()
+    }
+
+    fn plan_file(&self) -> PathBuf {
+        self.site.join(".sitesync").join("plan.json")
+    }
+}
+
+fn get(v: &Value, k: &str) -> String {
+    match v {
+        Value::Obj(o) => match o.get(k) {
+            Some(Value::Str(s)) => s.clone(),
+            Some(x) => json::to_string(x),
+            None => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+fn code(o: &Output) -> i32 {
+    o.status.code().unwrap_or(-1)
+}
+
+fn out(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+/// The order folder named on the last line of an exit-4 run.
+fn order_of(o: &Output) -> String {
+    assert_eq!(code(o), 4, "{}", out(o));
+    let text = String::from_utf8_lossy(&o.stdout);
+    let last = text.lines().last().unwrap();
+    get(&parse(last), "order")
+}
+
+/// Every copy shows `digests[i]`.
+fn status_rules(digests: &[(&str, &str)]) -> Vec<Value> {
+    digests
+        .iter()
+        .map(|(copy, d)| {
+            let line = if d.is_empty() {
+                r#"{"ok":true,"live":null}"#.to_string()
+            } else {
+                live(d, copy)
+            };
+            rule(&format!(r#"{{"op":"status","copy":"{copy}"}}"#), &[&line])
+        })
+        .collect()
+}
+
+// ---------- 2.1, 2.2: answers through the fake adapter ----------
+
+#[test]
+fn every_request_goes_through_the_fake_adapter_with_site_copy_and_record() {
+    let t = T::new("every-request");
+    let d = t.dist("claude", "a");
+    for c in ["chatgpt", "pages"] {
+        t.dist(c, "a");
+    }
+    let mut rules = vec![rule(
+        r#"{"op":"publish"}"#,
+        &[r#"{"ok":true,"address":"https://example.test/claude","host_id":"claude-1"}"#],
+    )];
+    rules[0] = set(
+        rules[0].clone(),
+        "then_state",
+        Value::Str("published".into()),
+    );
+    let mut after = rule(r#"{"op":"status","copy":"claude"}"#, &[&live(&d, "claude")]);
+    after = set(after, "if_state", Value::Str("published".into()));
+    rules.push(after);
+    rules.push(rule(
+        r#"{"op":"status","copy":"claude"}"#,
+        &[r#"{"ok":true,"live":null}"#],
+    ));
+    rules.extend(status_rules(&[("chatgpt", &d), ("pages", &d)]));
+    // chatgpt and pages show another digest than their builds? They show
+    // `d`, and their builds are the same files, so they have the same digest.
+    rules.push(rule(
+        r#"{"op":"pull"}"#,
+        &[r#"{"ok":true,"cursor":null,"complete":true}"#],
+    ));
+    t.script(rules);
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let o = t.with(&[
+        "apply",
+        t.plan_file().to_str().unwrap(),
+        "--default-branch",
+        "main",
+    ]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    t.git(&["switch", "--quiet", "-c", "rows"]);
+    let o = t.with(&["pull", "--from", "claude", "--default-branch", "main"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let all: Vec<Value> = t.log_lines();
+    let ops: Vec<String> = all
+        .iter()
+        .map(|l| match l {
+            Value::Obj(o) => get(&o["request"], "op"),
+            _ => panic!(),
+        })
+        .collect();
+    for op in ["describe", "status", "publish", "pull"] {
+        assert!(ops.iter().any(|o| o == op), "no {op} request in {ops:?}");
+    }
+    for r in t.requests() {
+        assert_eq!(get(&r, "site"), "reading-list");
+        assert!(COPIES.contains(&get(&r, "copy").as_str()));
+        let Value::Obj(o) = &r else { panic!() };
+        assert!(
+            o.contains_key("record"),
+            "a request without record: {}",
+            json::to_string(&r)
+        );
+    }
+    let publish = t
+        .requests()
+        .into_iter()
+        .find(|r| get(r, "op") == "publish")
+        .unwrap();
+    assert_eq!(get(&publish, "digest"), d);
+    assert_eq!(get(&publish, "from"), "null");
+    assert!(get(&publish, "dir").ends_with(".sitesync/stage/claude"));
+}
+
+fn plan_with_status(name: &str, lines: &[&str]) -> (T, Output) {
+    let t = T::new(name);
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    let mut rules = vec![rule(r#"{"op":"status","copy":"claude"}"#, lines)];
+    let d = digest_folder(&t.site.join("dist/chatgpt")).unwrap().digest;
+    rules.extend(status_rules(&[("chatgpt", &d), ("pages", &d)]));
+    t.script(rules);
+    let o = t.with(&["plan"]);
+    (t, o)
+}
+
+#[test]
+fn hostile_answers_are_refused_whole() {
+    let d = format!("sha256:{}", "a".repeat(64));
+    let deep = format!(
+        r#"{{"ok":true,"live":null,"x":{}1{}}}"#,
+        "[".repeat(40),
+        "]".repeat(40)
+    );
+    let cases: Vec<(&str, Vec<String>)> = vec![
+        (
+            "unknown key",
+            vec![format!(
+                r#"{{"ok":true,"live":"{d}","address":"https://example.test/a","host_id":"a1","token":"x"}}"#
+            )],
+        ),
+        ("nesting over 32", vec![deep]),
+        ("no ok line", vec![]),
+        (
+            "two ok lines",
+            vec![
+                r#"{"ok":true,"live":null}"#.into(),
+                r#"{"ok":true,"live":null}"#.into(),
+            ],
+        ),
+        (
+            "output after ok",
+            vec![r#"{"ok":true,"live":null}"#.into(), "hello".into()],
+        ),
+        ("not JSON", vec!["live: none".into()]),
+        (
+            "signed URL in address",
+            vec![format!(
+                r#"{{"ok":true,"live":"{d}","address":"https://example.test/a?sig=abc","host_id":"a1"}}"#
+            )],
+        ),
+        (
+            "fragment in address",
+            vec![format!(
+                r#"{{"ok":true,"live":"{d}","address":"https://example.test/a#t=1","host_id":"a1"}}"#
+            )],
+        ),
+        (
+            "user in address",
+            vec![format!(
+                r#"{{"ok":true,"live":"{d}","address":"https://me:pw@example.test/a","host_id":"a1"}}"#
+            )],
+        ),
+        (
+            "plain http address",
+            vec![format!(
+                r#"{{"ok":true,"live":"{d}","address":"http://example.test/a","host_id":"a1"}}"#
+            )],
+        ),
+        (
+            "host id with a slash",
+            vec![format!(
+                r#"{{"ok":true,"live":"{d}","address":"https://example.test/a","host_id":"../a"}}"#
+            )],
+        ),
+        (
+            "row in a status answer",
+            vec![
+                r#"{"row":{"id":"1"}}"#.into(),
+                r#"{"ok":true,"live":null}"#.into(),
+            ],
+        ),
+    ];
+    for (n, (what, lines)) in cases.iter().enumerate() {
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let (t, o) = plan_with_status(&format!("hostile-{n}"), &refs);
+        assert_eq!(code(&o), 2, "{what}: {}", out(&o));
+        assert!(!t.plan_file().exists(), "{what}: a plan was written");
+    }
+}
+
+#[test]
+fn unknown_key_in_a_publish_answer_is_reported_and_no_record_is_written() {
+    let t = T::new("publish-token");
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    let d = digest_folder(&t.site.join("dist/claude")).unwrap().digest;
+    let mut rules = vec![rule(
+        r#"{"op":"publish"}"#,
+        &[r#"{"ok":true,"address":"https://example.test","host_id":"a1","token":"x"}"#],
+    )];
+    rules.extend(status_rules(&[
+        ("claude", ""),
+        ("chatgpt", &d),
+        ("pages", &d),
+    ]));
+    t.script(rules);
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let o = t.with(&[
+        "apply",
+        t.plan_file().to_str().unwrap(),
+        "--default-branch",
+        "main",
+    ]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("token"), "{}", out(&o));
+    assert!(t.record("claude").is_none());
+}
+
+#[test]
+fn an_answer_line_over_16_mib_is_refused() {
+    let t = T::new("long-line");
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    let r = set(
+        parse(r#"{"when":{"op":"status"}}"#),
+        "long_line",
+        Value::Int(17 << 20),
+    );
+    t.script(vec![r]);
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("over"), "{}", out(&o));
+}
+
+#[test]
+fn an_adapter_that_never_answers_is_stopped_after_the_time_limit() {
+    let t = T::new("hang");
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    let r = set(
+        parse(r#"{"when":{"op":"status"}}"#),
+        "hang",
+        Value::Bool(true),
+    );
+    t.script(vec![r]);
+    let start = Instant::now();
+    let o = t.with(&["plan", "--adapter-timeout", "1"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(start.elapsed().as_secs() < 30, "took {:?}", start.elapsed());
+    assert!(
+        out(&o).contains("no answer within 1 seconds"),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn an_adapter_that_exits_non_zero_fails_and_its_escape_sequences_are_not_printed() {
+    let t = T::new("non-zero");
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    let mut r = rule(r#"{"op":"status"}"#, &[r#"{"ok":true,"live":null}"#]);
+    r = set(r, "exit", Value::Int(3));
+    r = set(
+        r,
+        "stderr",
+        Value::Str("bad\u{1b}]0;owned\u{7}\u{1b}[31m red \u{202e}gnp.exe\u{9b}2J".into()),
+    );
+    t.script(vec![r]);
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    let text = out(&o);
+    assert!(text.contains("exited with 3"), "{text}");
+    assert!(text.contains("bad"), "{text}");
+    for bad in ['\u{1b}', '\u{7}', '\u{202e}', '\u{9b}'] {
+        assert!(
+            !text.contains(bad),
+            "{bad:?} reached the terminal: {text:?}"
+        );
+    }
+}
+
+#[test]
+fn an_error_answer_is_printed_without_escape_sequences() {
+    let (_, o) = plan_with_status(
+        "error-answer",
+        &["{\"ok\":false,\"error\":\"host down \\u001b[2J\\u202eevil\"}"],
+    );
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    let text = out(&o);
+    assert!(text.contains("host down"), "{text}");
+    assert!(
+        !text.contains('\u{1b}') && !text.contains('\u{202e}'),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn an_adapter_with_no_version_in_common_is_refused() {
+    let t = T::new("versions");
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    t.script(vec![rule(
+        r#"{"op":"describe"}"#,
+        &[r#"{"ok":true,"versions":[7],"publish":"files","access":[],"agent":false}"#],
+    )]);
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("versions"), "{}", out(&o));
+}
+
+// ---------- 3.1: which program runs ----------
+
+#[test]
+fn the_adapter_sees_only_its_entrys_environment_and_starts_outside_the_checkout() {
+    let t = T::new("environment");
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    t.script(status_rules(&[
+        ("claude", ""),
+        ("chatgpt", ""),
+        ("pages", ""),
+    ]));
+    let a = t.adapters_path();
+    let o = Command::new(env!("CARGO_BIN_EXE_sitesync"))
+        .current_dir(&t.site)
+        .env("GH_TOKEN", "secret-token-value")
+        .env("GIT_DIR", "/nowhere")
+        .args(["plan", "--adapters", a.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let want = parse(&t.fake_env());
+    for line in t.log_lines() {
+        let Value::Obj(l) = line else { panic!() };
+        assert_eq!(l["env"], want, "the adapter's environment");
+        assert_eq!(get(&Value::Obj(l.clone()), "cwd"), "/");
+    }
+}
+
+fn refused_adapters(t: &T, args: &[&str]) -> String {
+    let o = t.run(args);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(t.log_lines().is_empty(), "an adapter ran");
+    out(&o)
+}
+
+#[test]
+fn an_adapters_file_inside_the_working_tree_is_refused() {
+    let t = T::new("file-in-tree");
+    let inside = t.repo.join("adapters.json");
+    fs::copy(t.adapters_path(), &inside).unwrap();
+    let e = refused_adapters(&t, &["plan", "--adapters", inside.to_str().unwrap()]);
+    assert!(e.contains("inside the working tree"), "{e}");
+}
+
+#[test]
+fn an_adapters_file_behind_a_symbolic_link_is_refused() {
+    let t = T::new("file-link");
+    let link = t.cfg.join("link.json");
+    std::os::unix::fs::symlink(t.adapters_path(), &link).unwrap();
+    let e = refused_adapters(&t, &["plan", "--adapters", link.to_str().unwrap()]);
+    assert!(e.contains("symbolic link"), "{e}");
+}
+
+#[test]
+fn an_adapters_file_others_can_write_is_refused() {
+    let t = T::new("file-writable");
+    private(&t.adapters_path(), 0o666);
+    let e = refused_adapters(
+        &t,
+        &["plan", "--adapters", t.adapters_path().to_str().unwrap()],
+    );
+    assert!(e.contains("other than its owner"), "{e}");
+}
+
+#[test]
+fn an_adapters_file_given_as_a_relative_path_is_refused() {
+    let t = T::new("file-relative");
+    let e = refused_adapters(&t, &["plan", "--adapters", "../../cfg/adapters.json"]);
+    assert!(e.contains("not an absolute path"), "{e}");
+}
+
+fn with_program(t: &T, program: &str) -> String {
+    let env = t.fake_env();
+    t.adapters(Some(&format!(
+        r#"{{"v": 1, "adapters": {{"claude": {{"program": "{program}", "env": {env}}}}}}}"#
+    )));
+    refused_adapters(
+        t,
+        &["plan", "--adapters", t.adapters_path().to_str().unwrap()],
+    )
+}
+
+#[test]
+fn an_adapter_program_inside_the_working_tree_is_refused() {
+    let t = T::new("program-in-tree");
+    let p = t.repo.join("adapter");
+    fs::copy(fake(), &p).unwrap();
+    let e = with_program(&t, p.to_str().unwrap());
+    assert!(e.contains("inside the working tree"), "{e}");
+}
+
+#[test]
+fn an_adapter_program_behind_a_symbolic_link_is_refused() {
+    let t = T::new("program-link");
+    let p = t.cfg.join("adapter");
+    std::os::unix::fs::symlink(fake(), &p).unwrap();
+    let e = with_program(&t, p.to_str().unwrap());
+    assert!(e.contains("symbolic link"), "{e}");
+}
+
+#[test]
+fn an_adapter_program_given_as_a_relative_path_or_a_command_name_is_refused() {
+    let t = T::new("program-relative");
+    let e = with_program(&t, "sitesync-fake-adapter");
+    assert!(e.contains("not an absolute path"), "{e}");
+}
+
+#[test]
+fn an_adapter_program_others_can_write_is_refused() {
+    let t = T::new("program-writable");
+    let p = t.cfg.join("adapter");
+    fs::copy(fake(), &p).unwrap();
+    private(&p, 0o777);
+    let e = with_program(&t, p.to_str().unwrap());
+    assert!(e.contains("other than its owner"), "{e}");
+}
+
+#[test]
+fn a_site_folder_entry_overrides_the_copy_entry_and_a_manifest_cannot_choose_a_program() {
+    let t = T::new("override");
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    // The manifest cannot hold a program key at all.
+    let mut m = MANIFEST.replace(
+        r#""site": "reading-list","#,
+        r#""site": "reading-list", "adapters": {"claude": "/bin/sh"},"#,
+    );
+    fs::write(t.site.join("sitesync.json"), &m).unwrap();
+    let o = t.with(&["check"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    m = MANIFEST.to_string();
+    fs::write(t.site.join("sitesync.json"), &m).unwrap();
+    t.commit("manifest");
+    let env = t.fake_env();
+    let fake = fake();
+    let other = env.replace("/state\"", "/state\", \"WHICH\": \"site\"");
+    let site = fs::canonicalize(&t.site).unwrap();
+    t.adapters(Some(&format!(
+        r#"{{"v": 1, "adapters": {{
+            "claude": {{"program": "{fake}", "env": {env}}},
+            "chatgpt": {{"program": "{fake}", "env": {env}}},
+            "pages": {{"program": "{fake}", "env": {env}}},
+            "{}#claude": {{"program": "{fake}", "env": {other}}}
+        }}}}"#,
+        site.display()
+    )));
+    t.script(status_rules(&[
+        ("claude", ""),
+        ("chatgpt", ""),
+        ("pages", ""),
+    ]));
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    for line in t.log_lines() {
+        let Value::Obj(l) = &line else { panic!() };
+        let copy = get(&l["request"], "copy");
+        let which = get(&l["env"], "WHICH");
+        if copy == "claude" {
+            assert_eq!(which, "site");
+        } else if !copy.is_empty() {
+            assert_eq!(which, "");
+        }
+    }
+}
+
+// ---------- 5.1: records and check ----------
+
+#[test]
+fn check_fails_a_record_with_an_unknown_key() {
+    let t = T::new("record-token");
+    fs::create_dir_all(t.site.join("records")).unwrap();
+    let r = format!(
+        r#"{{"v":1,"site":"reading-list","copy":"claude","address":"https://example.test/a","host_id":"a1","digest":"sha256:{}","commit":"{}","token":"x"}}"#,
+        "a".repeat(64),
+        "b".repeat(40)
+    );
+    fs::write(t.site.join("records/claude.json"), r).unwrap();
+    let o = t.run(&["check"]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(out(&o).contains("unknown key \"token\""), "{}", out(&o));
+}
+
+#[test]
+fn check_passes_a_site_with_no_records_and_starts_no_adapter_without_the_flag() {
+    let t = T::new("check-offline");
+    // An adapters file where check would find it, if it looked.
+    let xdg = t.cfg.join("xdg");
+    fs::create_dir_all(xdg.join("sitesync")).unwrap();
+    fs::copy(t.adapters_path(), xdg.join("sitesync/adapters.json")).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_sitesync"))
+        .current_dir(&t.site)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .arg("check")
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(t.log_lines().is_empty(), "check started an adapter");
+}
+
+#[test]
+fn check_with_adapters_compares_the_manifest_with_what_each_adapter_supports() {
+    let t = T::new("check-adapters");
+    t.script(vec![rule(
+        r#"{"op":"describe"}"#,
+        &[r#"{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":false}"#],
+    )]);
+    let o = t.with(&["check"]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(
+        out(&o).contains("comments: the manifest gives pages form access"),
+        "{}",
+        out(&o)
+    );
+}
+
+// ---------- 6.1: plan ----------
+
+#[test]
+fn plan_with_nothing_to_do_prints_nothing_and_exits_0() {
+    let t = T::new("plan-nothing");
+    let d = t.dist("claude", "a");
+    for c in ["chatgpt", "pages"] {
+        t.dist(c, "a");
+    }
+    t.script(status_rules(&[
+        ("claude", &d),
+        ("chatgpt", &d),
+        ("pages", &d),
+    ]));
+    for c in COPIES {
+        fs::create_dir_all(t.site.join("records")).unwrap();
+        let r = format!(
+            r#"{{"address":"https://example.test/{c}","commit":"{}","copy":"{c}","digest":"{d}","host_id":"{c}-1","site":"reading-list","v":1}}"#,
+            "b".repeat(40)
+        );
+        fs::write(t.site.join(format!("records/{c}.json")), r + "\n").unwrap();
+    }
+    t.commit("records");
+    let o = t.with(&["plan", "--detailed-exitcode"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(o.stdout.is_empty(), "{}", out(&o));
+    let plan = parse(fs::read_to_string(t.plan_file()).unwrap().trim());
+    assert_eq!(get(&plan, "steps"), "[]");
+    // Nothing was published.
+    assert!(t.requests().iter().all(|r| get(r, "op") == "status"));
+}
+
+#[test]
+fn plan_lists_a_changed_copy_and_a_missing_copy_and_exits_3_only_when_asked() {
+    let t = T::new("plan-steps");
+    let old = format!("sha256:{}", "c".repeat(64));
+    let d = t.dist("claude", "a");
+    for c in ["chatgpt", "pages"] {
+        t.dist(c, "a");
+    }
+    t.script(status_rules(&[
+        ("claude", &old),
+        ("chatgpt", ""),
+        ("pages", &d),
+    ]));
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let o = t.with(&["plan", "--detailed-exitcode"]);
+    assert_eq!(code(&o), 3, "{}", out(&o));
+    let text = out(&o);
+    assert!(
+        text.contains(&format!("claude: publish {old} -> {d}")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("chatgpt: publish (no copy) -> {d}")),
+        "{text}"
+    );
+    assert!(text.contains(&format!("pages: record {d}")), "{text}");
+    assert!(
+        text.contains(&fake()),
+        "plan prints each adapter's path: {text}"
+    );
+    let plan = parse(fs::read_to_string(t.plan_file()).unwrap().trim());
+    let pulls = get(&plan, "pulls");
+    assert!(
+        pulls.contains(r#"{"collections":["comments"],"copy":"pages"}"#),
+        "{pulls}"
+    );
+}
+
+#[test]
+fn plan_stops_on_a_host_it_cannot_reach() {
+    let (t, o) = plan_with_status(
+        "plan-unreachable",
+        &[r#"{"ok":false,"error":"cannot reach the host"}"#],
+    );
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("cannot reach the host"));
+    assert!(!t.plan_file().exists());
+}
+
+#[test]
+fn plan_refuses_uncommitted_changes() {
+    let t = T::new("plan-dirty");
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    fs::write(t.site.join("data/comments.jsonl"), "").unwrap();
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("uncommitted changes"), "{}", out(&o));
+}
+
+#[test]
+fn plan_refuses_a_build_that_holds_a_symbolic_link_and_names_it() {
+    let t = T::new("plan-link");
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    std::os::unix::fs::symlink("/etc/hosts", t.site.join("dist/pages/notes.txt")).unwrap();
+    t.script(status_rules(&[
+        ("claude", ""),
+        ("chatgpt", ""),
+        ("pages", ""),
+    ]));
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("notes.txt"), "{}", out(&o));
+}
+
+// ---------- 6.2: apply ----------
+
+/// A site where claude needs a publish and the other copies show their
+/// build with fresh records. The fake publishes by moving its state to
+/// "published", after which claude's status shows the build.
+fn publishable(name: &str) -> (T, String) {
+    let t = T::new(name);
+    let d = t.dist("claude", "a");
+    for c in ["chatgpt", "pages"] {
+        t.dist(c, "a");
+        fs::create_dir_all(t.site.join("records")).unwrap();
+        let r = format!(
+            r#"{{"address":"https://example.test/{c}","commit":"{}","copy":"{c}","digest":"{d}","host_id":"{c}-1","site":"reading-list","v":1}}"#,
+            "b".repeat(40)
+        );
+        fs::write(t.site.join(format!("records/{c}.json")), r + "\n").unwrap();
+    }
+    t.commit("records");
+    t.script(publish_rules(&d, false));
+    (t, d)
+}
+
+fn publish_rules(d: &str, fail_after: bool) -> Vec<Value> {
+    let mut rules = Vec::new();
+    let mut p = rule(
+        r#"{"op":"publish"}"#,
+        &[r#"{"ok":true,"address":"https://example.test/claude","host_id":"claude-1"}"#],
+    );
+    p = set(p, "then_state", Value::Str("published".into()));
+    rules.push(p);
+    let after = if fail_after {
+        set(
+            rule(
+                r#"{"op":"status","copy":"claude"}"#,
+                &[r#"{"ok":false,"error":"timed out"}"#],
+            ),
+            "if_state",
+            Value::Str("published".into()),
+        )
+    } else {
+        set(
+            rule(r#"{"op":"status","copy":"claude"}"#, &[&live(d, "claude")]),
+            "if_state",
+            Value::Str("published".into()),
+        )
+    };
+    rules.push(after);
+    rules.push(set(
+        rule(r#"{"op":"status","copy":"claude"}"#, &[&live(d, "claude")]),
+        "if_state",
+        Value::Str("recovered".into()),
+    ));
+    rules.push(rule(
+        r#"{"op":"status","copy":"claude"}"#,
+        &[r#"{"ok":true,"live":null}"#],
+    ));
+    rules.extend(status_rules(&[("chatgpt", d), ("pages", d)]));
+    rules
+}
+
+fn apply(t: &T) -> Output {
+    t.with(&[
+        "apply",
+        t.plan_file().to_str().unwrap(),
+        "--default-branch",
+        "main",
+    ])
+}
+
+fn publishes(t: &T) -> usize {
+    t.requests()
+        .iter()
+        .filter(|r| get(r, "op") == "publish")
+        .count()
+}
+
+#[test]
+fn apply_publishes_writes_the_record_and_a_second_apply_publishes_nothing() {
+    let (t, d) = publishable("apply-twice");
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let o = apply(&t);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains("records/claude.json"), "{}", out(&o));
+    let rec = t.record("claude").unwrap();
+    assert!(rec.contains(&d) && rec.contains("claude-1"), "{rec}");
+    assert_eq!(publishes(&t), 1);
+    let o = apply(&t);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(publishes(&t), 1, "the second apply published again");
+    assert_eq!(t.record("claude").unwrap(), rec);
+    // The record is left for the caller to commit.
+    assert!(
+        t.git(&["status", "--porcelain"])
+            .contains("site/records/claude.json")
+    );
+}
+
+#[test]
+fn apply_refuses_a_plan_made_before_the_latest_commit() {
+    let (t, _) = publishable("apply-stale");
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    fs::write(t.site.join("notes.txt"), "later").unwrap();
+    t.commit("later");
+    let o = apply(&t);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("run plan again"), "{}", out(&o));
+    assert_eq!(publishes(&t), 0);
+}
+
+#[test]
+fn apply_refuses_a_build_that_changed_after_the_plan() {
+    let (t, _) = publishable("apply-build-changed");
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    fs::write(t.site.join("dist/claude/index.html"), "<p>changed</p>").unwrap();
+    let o = apply(&t);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("changed after the plan"), "{}", out(&o));
+    assert_eq!(publishes(&t), 0);
+}
+
+#[test]
+fn apply_refuses_uncommitted_changes_other_than_its_records() {
+    let (t, _) = publishable("apply-dirty");
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    fs::write(t.site.join("data/comments.jsonl"), "").unwrap();
+    let o = apply(&t);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("uncommitted changes"), "{}", out(&o));
+}
+
+#[test]
+fn apply_refuses_a_head_that_is_not_the_default_branchs_tip() {
+    let (t, _) = publishable("apply-branch");
+    t.git(&["switch", "--quiet", "-c", "feature"]);
+    fs::write(t.site.join("notes.txt"), "feature").unwrap();
+    t.commit("feature");
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let o = apply(&t);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("default branch"), "{}", out(&o));
+    // With no --default-branch and no origin/HEAD, apply refuses too.
+    let o = t.with(&["apply", t.plan_file().to_str().unwrap()]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("--default-branch"), "{}", out(&o));
+    assert_eq!(publishes(&t), 0);
+}
+
+#[test]
+fn apply_on_a_detached_head_at_the_default_branchs_tip_goes_through() {
+    let (t, _) = publishable("apply-detached");
+    let head = t.git(&["rev-parse", "HEAD"]);
+    t.git(&["update-ref", "refs/remotes/origin/main", &head]);
+    t.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    t.git(&["switch", "--quiet", "--detach", &head]);
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let o = t.with(&["apply", t.plan_file().to_str().unwrap()]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(t.record("claude").is_some());
+}
+
+#[test]
+fn a_crash_after_the_publish_and_before_the_record_is_finished_by_the_next_plan_and_apply() {
+    let (t, d) = publishable("apply-crash");
+    t.script(publish_rules(&d, true));
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let o = apply(&t);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        t.record("claude").is_none(),
+        "a record was written without the host showing the build"
+    );
+    assert_eq!(publishes(&t), 1);
+    // The host comes back and shows the build.
+    t.set_state("recovered");
+    let o = t.with(&["plan", "--detailed-exitcode"]);
+    assert_eq!(code(&o), 3, "{}", out(&o));
+    assert!(
+        out(&o).contains(&format!("claude: record {d}")),
+        "{}",
+        out(&o)
+    );
+    let o = apply(&t);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(t.record("claude").unwrap().contains(&d));
+    assert_eq!(publishes(&t), 1, "the record step published again");
+}
+
+#[test]
+fn apply_stopped_at_each_step_reaches_the_planned_state_on_a_rerun() {
+    // Stop at the first status, at the publish, and at the status after it.
+    for (n, broken) in ["status", "publish", "after"].iter().enumerate() {
+        let (t, d) = publishable(&format!("apply-stop-{n}"));
+        let mut rules = Vec::new();
+        match *broken {
+            "status" => rules.push(set(
+                rule(
+                    r#"{"op":"status","copy":"claude"}"#,
+                    &[r#"{"ok":false,"error":"down"}"#],
+                ),
+                "if_state",
+                Value::Str("broken".into()),
+            )),
+            "publish" => rules.push(set(
+                rule(r#"{"op":"publish"}"#, &[r#"{"ok":false,"error":"down"}"#]),
+                "if_state",
+                Value::Str("broken".into()),
+            )),
+            _ => {}
+        }
+        rules.extend(publish_rules(&d, *broken == "after"));
+        t.script(rules);
+        assert_eq!(code(&t.with(&["plan"])), 0);
+        t.set_state("broken");
+        let o = apply(&t);
+        assert_eq!(code(&o), 2, "{broken}: {}", out(&o));
+        assert!(t.record("claude").is_none(), "{broken}");
+        t.set_state(if *broken == "after" {
+            "recovered"
+        } else {
+            "up"
+        });
+        // With the state "up" the broken rules no longer match.
+        let o = t.with(&["plan"]);
+        assert_eq!(code(&o), 0, "{broken}: {}", out(&o));
+        let o = apply(&t);
+        assert_eq!(code(&o), 0, "{broken}: {}", out(&o));
+        assert!(t.record("claude").unwrap().contains(&d), "{broken}");
+        assert_eq!(
+            publishes(&t),
+            if *broken == "status" {
+                1
+            } else if *broken == "publish" {
+                2
+            } else {
+                1
+            },
+            "{broken}"
+        );
+    }
+}
+
+// ---------- 7: pull through an adapter ----------
+
+fn pull_rules(collection: &str, pages: &[(&str, &[&str], &str)]) -> Vec<Value> {
+    // pages: (cursor sent, rows, last line)
+    pages
+        .iter()
+        .map(|(cursor, rows, last)| {
+            let mut lines: Vec<String> = rows.iter().map(|r| format!(r#"{{"row":{r}}}"#)).collect();
+            lines.push(last.to_string());
+            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            rule(
+                &format!(r#"{{"op":"pull","collection":"{collection}","cursor":{cursor}}}"#),
+                &refs,
+            )
+        })
+        .collect()
+}
+
+fn on_branch(name: &str) -> T {
+    let t = T::new(name);
+    t.git(&["switch", "--quiet", "-c", "rows"]);
+    t.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    t
+}
+
+#[test]
+fn rows_pulled_through_the_adapter_match_a_file_fed_pull_byte_for_byte() {
+    let a = on_branch("pull-same-adapter");
+    let mut rules = pull_rules(
+        "comments",
+        &[
+            (
+                "null",
+                &[
+                    r#"{"id":"c1","at":"2026-12-14T15:04:05Z","author":{"id":"u1","name":"Sam"},"fields":{"book":"dune","text":"Good."}}"#,
+                ],
+                r#"{"ok":true,"cursor":"p2"}"#,
+            ),
+            (
+                "\"p2\"",
+                &[r#"{"id":"c2","fields":{"book":"emma","text":"Long."}}"#],
+                r#"{"ok":true,"cursor":null,"complete":true}"#,
+            ),
+        ],
+    );
+    rules.extend(pull_rules(
+        "ratings",
+        &[(
+            "null",
+            &[r#"{"id":"r1","author":{"id":"u1"},"fields":{"book":"dune","stars":4}}"#],
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        )],
+    ));
+    a.script(rules);
+    let o = a.with(&["pull", "--from", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let b = on_branch("pull-same-file");
+    let file = b.cfg.join("comments.json");
+    fs::write(&file, r#"[{"id":"c1","created_at":"2026-12-14T15:04:05Z","author_id":"u1","author_name":"Sam","book":"dune","text":"Good."},{"id":"c2","book":"emma","text":"Long."}]"#).unwrap();
+    let o = b.run(&[
+        "pull",
+        "--from",
+        "claude",
+        "--collection",
+        "comments",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    fs::write(
+        &file,
+        r#"{"rows":[{"id":"r1","author_id":"u1","book":"dune","stars":4}],"complete":true}"#,
+    )
+    .unwrap();
+    let o = b.run(&[
+        "pull",
+        "--from",
+        "claude",
+        "--collection",
+        "ratings",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    for c in ["comments", "ratings"] {
+        assert!(!a.rows(c).is_empty());
+        assert_eq!(a.rows(c), b.rows(c), "{c}");
+    }
+}
+
+#[test]
+fn a_row_that_claims_another_host_is_stamped_with_the_adapters_copy() {
+    let t = on_branch("pull-claims");
+    let mut rules = pull_rules(
+        "comments",
+        &[(
+            "null",
+            &[r#"{"id":"claude:42","fields":{"book":"dune","text":"Hi."}}"#],
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        )],
+    );
+    rules.extend(pull_rules(
+        "ratings",
+        &[("null", &[], r#"{"ok":true,"cursor":null,"complete":true}"#)],
+    ));
+    t.script(rules);
+    let o = t.with(&["pull", "--from", "chatgpt"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let rows = t.rows("comments");
+    assert!(
+        rows.contains(r#""host":"chatgpt""#) && rows.contains(r#""id":"chatgpt:claude:42""#),
+        "{rows}"
+    );
+}
+
+#[test]
+fn a_copy_that_only_links_is_never_asked_for_that_collection() {
+    let t = on_branch("pull-link");
+    t.script(pull_rules(
+        "comments",
+        &[("null", &[], r#"{"ok":true,"cursor":null,"complete":true}"#)],
+    ));
+    let o = t.with(&["pull", "--from", "pages"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let asked: Vec<String> = t.requests().iter().map(|r| get(r, "collection")).collect();
+    assert_eq!(asked, vec!["comments"]);
+    let o = t.with(&["pull", "--from", "pages", "--collection", "ratings"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("links to chatgpt"), "{}", out(&o));
+}
+
+#[test]
+fn a_state_read_that_is_not_complete_changes_nothing_and_says_so() {
+    let t = on_branch("pull-incomplete");
+    let mut rules = pull_rules(
+        "comments",
+        &[(
+            "null",
+            &[r#"{"id":"c1","fields":{"book":"dune","text":"Hi."}}"#],
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        )],
+    );
+    rules.extend(pull_rules(
+        "ratings",
+        &[(
+            "null",
+            &[r#"{"id":"r1","fields":{"book":"dune","stars":4}}"#],
+            r#"{"ok":true,"cursor":null,"complete":false}"#,
+        )],
+    ));
+    t.script(rules);
+    let o = t.with(&["pull", "--from", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains("ratings: unchanged"), "{}", out(&o));
+    assert!(t.rows("ratings").is_empty());
+    assert!(!t.rows("comments").is_empty());
+}
+
+#[test]
+fn a_repeated_cursor_stops_the_pull_and_changes_no_rows_file() {
+    let t = on_branch("pull-loop");
+    let mut rules = pull_rules(
+        "comments",
+        &[(
+            "null",
+            &[r#"{"id":"c1","fields":{"book":"dune","text":"Hi."}}"#],
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        )],
+    );
+    rules.extend(pull_rules(
+        "ratings",
+        &[
+            (
+                "null",
+                &[r#"{"id":"r1","fields":{"book":"dune","stars":4}}"#],
+                r#"{"ok":true,"cursor":"a"}"#,
+            ),
+            ("\"a\"", &[], r#"{"ok":true,"cursor":"b"}"#),
+            ("\"b\"", &[], r#"{"ok":true,"cursor":"a"}"#),
+        ],
+    ));
+    t.script(rules);
+    let o = t.with(&["pull", "--from", "claude"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("same cursor twice"), "{}", out(&o));
+    assert!(t.rows("comments").is_empty(), "a rows file changed");
+}
+
+#[test]
+fn a_last_page_that_says_complete_but_has_a_cursor_is_refused() {
+    let t = on_branch("pull-contradiction");
+    t.script(pull_rules(
+        "comments",
+        &[("null", &[], r#"{"ok":true,"cursor":"x","complete":true}"#)],
+    ));
+    let o = t.with(&["pull", "--from", "pages"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("still has a cursor"), "{}", out(&o));
+}
+
+#[test]
+fn a_row_with_an_unknown_key_refuses_the_whole_page() {
+    let t = on_branch("pull-row-key");
+    t.script(pull_rules(
+        "comments",
+        &[(
+            "null",
+            &[r#"{"id":"c1","host":"claude","fields":{"book":"dune","text":"Hi."}}"#],
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        )],
+    ));
+    let o = t.with(&["pull", "--from", "pages"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(t.rows("comments").is_empty());
+}
+
+#[test]
+fn every_pull_refuses_the_default_branch_and_writes_nothing() {
+    let t = T::new("pull-main");
+    t.script(pull_rules(
+        "comments",
+        &[(
+            "null",
+            &[r#"{"id":"c1","fields":{"book":"dune","text":"Hi."}}"#],
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        )],
+    ));
+    let o = t.with(&["pull", "--from", "pages", "--default-branch", "main"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("create a branch"), "{}", out(&o));
+    assert!(t.log_lines().is_empty(), "an adapter ran");
+    let file = t.cfg.join("rows.json");
+    fs::write(&file, r#"[{"id":"c1","book":"dune","text":"Hi."}]"#).unwrap();
+    let o = t.run(&[
+        "pull",
+        "--from",
+        "pages",
+        "--collection",
+        "comments",
+        "--default-branch",
+        "main",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    // With origin/HEAD naming main, no flag is needed to find it.
+    t.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    let o = t.run(&[
+        "pull",
+        "--from",
+        "pages",
+        "--collection",
+        "comments",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(t.rows("comments").is_empty());
+    assert_eq!(t.git(&["status", "--porcelain"]), "");
+}
+
+// ---------- 4: the agent step ----------
+
+const NEEDS_READ: &str =
+    r#"{"ok":true,"needs":[{"tool":"get_artifact","args":{"slug":"reading-list"}}]}"#;
+
+#[test]
+fn a_tool_outside_the_allowlist_is_refused_and_no_order_is_written() {
+    let (t, o) = plan_with_status(
+        "agent-tool",
+        &[r#"{"ok":true,"needs":[{"tool":"send_message","args":{"to":"x"}}]}"#],
+    );
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("send_message"), "{}", out(&o));
+    assert!(
+        !t.site.join(".sitesync/work").exists()
+            || fs::read_dir(t.site.join(".sitesync/work")).unwrap().count() == 0
+    );
+}
+
+#[test]
+fn a_status_round_that_asks_for_a_write_tool_is_refused() {
+    let (t, o) = plan_with_status(
+        "agent-write-in-status",
+        &[r#"{"ok":true,"needs":[{"tool":"publish_files","args":{"files":["index.html"]}}]}"#],
+    );
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("write tool"), "{}", out(&o));
+    assert!(
+        !t.site.join(".sitesync/work").exists()
+            || fs::read_dir(t.site.join(".sitesync/work")).unwrap().count() == 0
+    );
+}
+
+fn save(t: &T, order: &str, n: usize, body: &str) -> Output {
+    let f = t.cfg.join(format!("result-{n}.txt"));
+    fs::write(&f, body).unwrap();
+    t.run(&["result", order, &n.to_string(), f.to_str().unwrap()])
+}
+
+#[test]
+fn an_agent_finishes_a_publish_and_resume_writes_the_record() {
+    let (t, d) = publishable("agent-publish");
+    let mut rules = vec![rule(
+        r#"{"op":"publish"}"#,
+        &[r#"{"ok":true,"needs":[{"tool":"publish_files","args":{"dir":"stage"}}]}"#],
+    )];
+    rules[0] = set(rules[0].clone(), "round", Value::Int(0));
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let o = apply(&t);
+    let order = order_of(&o);
+    assert!(out(&o).contains("call 1: publish_files"), "{}", out(&o));
+    assert!(t.record("claude").is_none());
+    let o = save(&t, &order, 1, "{\"slug\":\"abc\"}");
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    // A result is saved once.
+    let o = save(&t, &order, 1, "again");
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    let o = t.with(&["resume", &order, "--default-branch", "main"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(t.record("claude").unwrap().contains(&d));
+    let last = t
+        .requests()
+        .into_iter()
+        .rfind(|r| get(r, "op") == "publish")
+        .unwrap();
+    assert!(
+        get(&last, "rounds").contains(r#"\"slug\":\"abc\""#),
+        "{}",
+        get(&last, "rounds")
+    );
+    // The order is finished and cannot be resumed again.
+    let o = t.with(&["resume", &order, "--default-branch", "main"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+}
+
+#[test]
+fn a_changed_work_order_is_refused() {
+    let (t, d) = publishable("agent-edited");
+    let mut rules = vec![set(
+        rule(
+            r#"{"op":"publish"}"#,
+            &[r#"{"ok":true,"needs":[{"tool":"get_artifact","args":{"slug":"a"}}]}"#],
+        ),
+        "round",
+        Value::Int(0),
+    )];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let order = order_of(&apply(&t));
+    let p = Path::new(&order).join("order.json");
+    let text = fs::read_to_string(&p)
+        .unwrap()
+        .replace("get_artifact", "db_list");
+    fs::write(&p, text).unwrap();
+    assert_eq!(code(&save(&t, &order, 1, "x")), 2);
+    let o = t.with(&["resume", &order, "--default-branch", "main"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("changed after sitesync wrote it"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(publishes(&t), 1);
+}
+
+#[test]
+fn a_result_over_16_mib_is_refused() {
+    let (t, d) = publishable("agent-oversized");
+    let mut rules = vec![set(
+        rule(r#"{"op":"publish"}"#, &[NEEDS_READ]),
+        "round",
+        Value::Int(0),
+    )];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let order = order_of(&apply(&t));
+    let o = save(&t, &order, 1, &"a".repeat((16 << 20) + 1));
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("larger than"), "{}", out(&o));
+}
+
+#[test]
+fn a_half_finished_order_lists_the_missing_calls() {
+    let (t, d) = publishable("agent-half");
+    let two = r#"{"ok":true,"needs":[{"tool":"get_artifact","args":{"slug":"a"}},{"tool":"db_list","args":{}}]}"#;
+    let mut rules = vec![set(
+        rule(r#"{"op":"publish"}"#, &[two]),
+        "round",
+        Value::Int(0),
+    )];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let order = order_of(&apply(&t));
+    assert_eq!(code(&save(&t, &order, 1, "one")), 0);
+    let o = t.with(&["resume", &order, "--default-branch", "main"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("calls 2 have no saved result"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(code(&save(&t, &order, 2, "two")), 0);
+    let o = t.with(&["resume", &order, "--default-branch", "main"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(t.record("claude").is_some());
+}
+
+#[test]
+fn a_write_call_without_a_result_is_not_repeated_blindly_resume_asks_for_status_first() {
+    let (t, d) = publishable("agent-write-missing");
+    let mut rules = vec![set(
+        rule(
+            r#"{"op":"publish"}"#,
+            &[r#"{"ok":true,"needs":[{"tool":"publish_files","args":{"dir":"stage"}}]}"#],
+        ),
+        "round",
+        Value::Int(0),
+    )];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let order = order_of(&apply(&t));
+    // The agent made the write call, the host took it, and the agent
+    // stopped before saving the result.
+    t.set_state("published");
+    t.clear_log();
+    let o = t.with(&["resume", &order, "--default-branch", "main"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let ops: Vec<String> = t.requests().iter().map(|r| get(r, "op")).collect();
+    assert_eq!(
+        ops,
+        vec!["status"],
+        "resume must ask for status, not publish again"
+    );
+    assert!(t.record("claude").unwrap().contains(&d));
+}
+
+#[test]
+fn an_adapter_that_keeps_asking_is_stopped_after_ten_rounds() {
+    let t = T::new("agent-rounds");
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    t.script(vec![rule(r#"{"op":"status"}"#, &[NEEDS_READ])]);
+    let mut o = t.with(&["plan"]);
+    for round in 1..=10 {
+        let order = order_of(&o);
+        assert_eq!(code(&save(&t, &order, 1, "x")), 0, "round {round}");
+        o = t.with(&["resume", &order]);
+    }
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("more than 10 agent rounds"), "{}", out(&o));
+}
+
+#[test]
+fn a_pull_that_needs_the_agent_on_its_first_page_still_merges_every_page_once() {
+    let t = on_branch("agent-pull");
+    let mut first = rule(
+        r#"{"op":"pull","collection":"comments","cursor":null}"#,
+        &[NEEDS_READ],
+    );
+    first = set(first, "round", Value::Int(0));
+    let mut rules = vec![first];
+    rules.extend(pull_rules(
+        "comments",
+        &[
+            (
+                "null",
+                &[r#"{"id":"c1","fields":{"book":"dune","text":"One."}}"#],
+                r#"{"ok":true,"cursor":"p2"}"#,
+            ),
+            (
+                "\"p2\"",
+                &[r#"{"id":"c2","fields":{"book":"dune","text":"Two."}}"#],
+                r#"{"ok":true,"cursor":null,"complete":true}"#,
+            ),
+        ],
+    ));
+    rules.extend(pull_rules(
+        "ratings",
+        &[(
+            "null",
+            &[r#"{"id":"r1","fields":{"book":"dune","stars":5}}"#],
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        )],
+    ));
+    t.script(rules);
+    let o = t.with(&["pull", "--from", "claude"]);
+    let order = order_of(&o);
+    assert!(
+        t.rows("comments").is_empty(),
+        "rows were written before the read finished"
+    );
+    assert_eq!(code(&save(&t, &order, 1, "page one")), 0);
+    let o = t.with(&["resume", &order]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let comments = t.rows("comments");
+    assert_eq!(comments.lines().count(), 2, "{comments}");
+    assert_eq!(t.rows("ratings").lines().count(), 1);
+    assert_eq!(
+        out(&o).matches("pull reading-list comments").count(),
+        1,
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn a_pull_order_whose_saved_pages_were_changed_is_refused() {
+    let t = on_branch("agent-pull-pages");
+    let mut rules = pull_rules(
+        "comments",
+        &[(
+            "null",
+            &[r#"{"id":"c1","fields":{"book":"dune","text":"One."}}"#],
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        )],
+    );
+    rules.push(set(
+        rule(r#"{"op":"pull","collection":"ratings"}"#, &[NEEDS_READ]),
+        "round",
+        Value::Int(0),
+    ));
+    rules.extend(pull_rules(
+        "ratings",
+        &[("null", &[], r#"{"ok":true,"cursor":null,"complete":true}"#)],
+    ));
+    t.script(rules);
+    let order = order_of(&t.with(&["pull", "--from", "claude"]));
+    let p = Path::new(&order).join("rows-comments.jsonl");
+    fs::write(
+        &p,
+        r#"{"id":"c9","fields":{"book":"dune","text":"Forged."}}"#.to_string() + "\n",
+    )
+    .unwrap();
+    assert_eq!(code(&save(&t, &order, 1, "x")), 0);
+    let o = t.with(&["resume", &order]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(t.rows("comments").is_empty());
+}

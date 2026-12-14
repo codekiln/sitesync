@@ -11,6 +11,12 @@ repository.workspace = true
 name = "sitesync"
 path = "src/main.rs"
 
+# A scripted adapter that sitesync's own tests drive; it serves no host.
+[[bin]]
+name = "sitesync-fake-adapter"
+path = "src/bin/sitesync-fake-adapter.rs"
+test = false
+
 [dependencies]
 # The library this CLI wraps; it adds nothing to the dependency tree.
 sitesync-sdk = { path = "../sitesync-sdk", version = "0.0.0" }
