@@ -1,0 +1,130 @@
+# Architecture
+
+sitesync has two parts. The core is a Rust library and a command-line program that read and write files in git. Adapters are separate programs, one per host, that talk to GitHub Pages, a Claude artifact or a ChatGPT Site. The core never talks to a host, so it holds no credential and opens no network connection; everything host-specific lives in an adapter.
+
+This page is a map for someone reading or changing the code. To use sitesync, start with the [README](../README.md). The design report linked from the README explains why the design is this way.
+
+## The pieces
+
+```mermaid
+flowchart TB
+  CLI["sitesync, the command-line program<br/>crates/sitesync"]
+  SDK["sitesync-sdk, the library<br/>crates/sitesync-sdk"]
+  Git["The site in git<br/>sitesync.json, data/, records/"]
+  Build["The site's own build<br/>writes dist/&lt;copy&gt;/"]
+  Adapters["Adapters, one program per host<br/>chosen in the user's adapters file"]
+  Agent["An AI agent's session<br/>for hosts only its tools can reach"]
+  Hosts["GitHub Pages, Claude artifact, ChatGPT Site"]
+  CLI --> SDK
+  SDK --> Git
+  Build --> SDK
+  SDK --> Adapters
+  Adapters --> Hosts
+  Adapters -. "tool calls in a work order" .-> Agent
+  Agent --> Hosts
+```
+
+- **`crates/sitesync`** parses arguments, calls the library and prints. It holds no logic of its own. `src/bin/sitesync-fake-adapter.rs` is an adapter driven by a script file, used only by tests.
+- **`crates/sitesync-sdk`** does everything else, with the Rust standard library alone.
+- **`site/`** is the demo site. Each folder in it is a sitesync site, and `site/shared/sitesync.js` is the browser module a page uses to read rows and show each collection's fallback.
+
+## Library modules
+
+The modules form layers, and each uses the layers below it. The one exception is `record`, which borrows `protocol`'s checks for an address, a host id and a digest, because a record holds the same values an adapter's answer does.
+
+```mermaid
+flowchart TB
+  subgraph Commands["Commands"]
+    publish["publish: plan and apply"]
+    sync["sync: pull through an adapter, check with adapters, resume"]
+  end
+  subgraph Hosts["Talking to adapters"]
+    agent["agent: one request, and the agent step"]
+    adapter["adapter: the adapters file, starting a program"]
+    protocol["protocol: requests and answers"]
+  end
+  subgraph Site["A site on disk"]
+    site["site: check, file-fed pull"]
+    record["record: a copy's record"]
+    git["git: commit, branch, changes"]
+    merge["merge: rows files and the merge"]
+    manifest["manifest: sitesync.json"]
+  end
+  subgraph Base["Foundations"]
+    json["json: strict reader and writer"]
+    text["text: patterns, trimming, email mask"]
+    digest["digest: SHA-256, build digest"]
+  end
+  Commands --> Hosts --> Site --> Base
+```
+
+| Module | What it owns |
+| --- | --- |
+| `json` | The only JSON reader and writer. It refuses fractions, duplicate keys, deep nesting and oversized input, and writes sorted keys with `<`, `>` and `&` escaped. |
+| `text` | Field patterns, a small regular-expression subset matched in linear time; whitespace trimming; the email mask; and cleaning adapter text before it is printed. |
+| `digest` | SHA-256, and the digest of a build folder. |
+| `manifest` | Parsing `sitesync.json` into types where a contradiction cannot be represented, such as a link with no reason. |
+| `merge` | The format of `data/<collection>.jsonl`, and merging one host's rows of one collection into it, with the removal guard. |
+| `git` | The few questions the core asks `git`, run with an argument list and a cleared environment. |
+| `record` | A copy's record, `records/<copy>.json`: the fixed keys and their checks. |
+| `site` | A site on disk: `check`, and `pull` from a rows file. |
+| `protocol` | The messages between the core and an adapter, and the checks on every answer. |
+| `adapter` | Finding the adapters file, refusing unsafe ones, and running one request with a time limit. |
+| `agent` | Sending a request and, when the adapter needs an agent, writing the work order and continuing it with `resume`. |
+| `publish` | `plan` and `apply`. |
+| `sync` | `pull --from COPY` through an adapter, `check --adapters`, and continuing a command after an agent step. |
+
+## How the commands flow
+
+### check
+
+`check` reads the manifest, every rows file and every record, and reports each problem. It starts no adapter unless given `--adapters`, so it runs offline in a pre-commit hook.
+
+### pull
+
+`pull` brings rows that readers wrote on one copy into `data/`, on a branch, never the default branch.
+
+```mermaid
+flowchart TB
+  A["sitesync pull --from COPY"]
+  B["Ask the adapter for every page of each collection<br/>the copy can write or collect through a form"]
+  C["Check every row against the manifest<br/>and stamp the copy as its origin"]
+  D["Merge each collection<br/>append adds, state replaces after a complete read"]
+  E["Write every rows file together"]
+  A --> B --> C --> D --> E
+```
+
+With a rows file instead of `--from COPY`, `pull` skips the adapter and merges the file, the same way.
+
+### plan and apply
+
+`plan` compares what each host shows with what the build wrote. `apply` publishes exactly what the plan names, and refuses when anything changed in between.
+
+```mermaid
+flowchart TB
+  P["sitesync plan"]
+  S["Ask each adapter for status:<br/>the digest the host shows"]
+  D["Digest each dist/&lt;copy&gt;/"]
+  F["Plan file: publish or record steps"]
+  A["sitesync apply PLAN"]
+  R["Refuse if the commit, branch, build<br/>or the host changed since the plan"]
+  U["Stage the build, publish it,<br/>ask for status again"]
+  W["Write records/&lt;copy&gt;.json"]
+  P --> S --> D --> F --> A --> R --> U --> W
+```
+
+A rerun after a crash is safe: `plan` sees a host that already shows the new build and only writes its missing record.
+
+### The agent step
+
+Claude artifacts and ChatGPT Sites publish only through tools in an AI agent's session. An adapter for one of them answers a request with the exact tool calls it needs. The core checks each call against the tools the user allowed for that adapter, writes a work order, and exits with code 4. The agent makes the calls, saves each raw result with `sitesync result`, and runs `sitesync resume`, which repeats the checks and continues the command. The agent never interprets instructions; it makes listed calls and saves what they return. [Adapters](adapters.md) describes the work order.
+
+## Where the rules are enforced
+
+- **No third-party crates:** `mise run deps:check` in CI.
+- **No unsafe code:** `unsafe_code = "forbid"` for the whole workspace in `Cargo.toml`.
+- **Which program runs:** only the user's adapters file, outside the repository, in `adapter`.
+- **Hostile input:** every row, manifest, record and adapter answer is checked in `json`, `manifest`, `merge`, `record` and `protocol`, with a test named for each attack in `crates/*/tests/`.
+- **Requirements:** each capability's requirements and scenarios are in `openspec/specs/`.
+
+[Security](security.md) covers the threats these rules answer.

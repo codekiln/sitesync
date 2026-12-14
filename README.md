@@ -56,6 +56,7 @@ sitesync reaches each host through an adapter: a separate program that publishes
 - [Rows in git](docs/rows.md): the row format and how `pull` merges.
 - [Adapters](docs/adapters.md): set up an adapter, or write one.
 - [Security](docs/security.md): what sitesync refuses, and why it uses no third-party Rust packages.
+- [Architecture](docs/architecture.md): the crates and library modules, and how each command flows through them, for reading or changing the code.
 - [Make your own copy](docs/make-your-own-copy.md): publish the demos under your own accounts.
 
 ## What works and what does not
