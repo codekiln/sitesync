@@ -8,7 +8,9 @@
 
 use crate::git::{Git, refuse_default_branch};
 use crate::json::{self, Value};
-use crate::manifest::{self, Access, Collection, GIT_ORIGIN, Kind, Manifest, Reach, valid_name};
+use crate::manifest::{
+    self, Ability, Access, Collection, Entry, GIT_ORIGIN, Kind, Manifest, Reach, valid_name,
+};
 use crate::merge::{self, Pull, Row};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -127,6 +129,75 @@ pub fn access_text(a: &Access) -> String {
     }
 }
 
+/// What a reader gets from a feature on one copy, in a word or two, with
+/// the same words `access_text` uses for `link` and `none`.
+pub fn entry_text(e: &Entry) -> String {
+    match e {
+        Entry::Use => "use".into(),
+        Entry::Link { to, .. } => format!("link to {to}"),
+        Entry::None { .. } => "none".into(),
+    }
+}
+
+/// The largest instructions file of an `ai` feature.
+pub const MAX_INSTRUCTIONS: u64 = 16 << 10;
+
+/// The instructions file of an `ai` feature: `ai/<feature>.md`.
+pub fn instructions_path(site: &Site, feature: &str) -> Result<PathBuf, String> {
+    if !valid_name(feature) {
+        return Err(format!("{}: not a feature name", quoted(feature)));
+    }
+    Ok(site.dir.join("ai").join(format!("{feature}.md")))
+}
+
+/// Check an `ai` feature's instructions: a regular file of at most 16 KiB
+/// of UTF-8 text, not reached through a symbolic link.
+fn check_instructions(site: &Site, feature: &str) -> Option<String> {
+    let path = match instructions_path(site, feature) {
+        Ok(p) => p,
+        Err(e) => return Some(e),
+    };
+    let dir = site.dir.join("ai");
+    if fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Some(format!("{}: is a symbolic link; refusing", dir.display()));
+    }
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(_) => {
+            return Some(format!(
+                "{feature}: needs ai, but its instructions {} do not exist",
+                path.display()
+            ));
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Some(format!(
+            "{feature}: {} is not a regular file",
+            path.display()
+        ));
+    }
+    if meta.len() > MAX_INSTRUCTIONS {
+        return Some(format!(
+            "{feature}: {} is over {MAX_INSTRUCTIONS} bytes",
+            path.display()
+        ));
+    }
+    match fs::read(&path) {
+        Ok(b) if std::str::from_utf8(&b).is_ok() => None,
+        Ok(_) => Some(format!("{feature}: {} is not UTF-8 text", path.display())),
+        Err(e) => Some(format!("{}: {e}", path.display())),
+    }
+}
+
+/// One feature's line in a check report.
+pub struct FeatureSummary {
+    pub name: String,
+    pub ability: Ability,
+    /// For `connectors`, the server and its tools.
+    pub connector: Option<(String, Vec<String>)>,
+    pub on: Vec<(String, String)>,
+}
+
 /// One collection's line in a check report.
 pub struct CollectionSummary {
     pub name: String,
@@ -142,6 +213,7 @@ pub struct CheckReport {
     pub site: String,
     pub copies: Vec<String>,
     pub collections: Vec<CollectionSummary>,
+    pub features: Vec<FeatureSummary>,
     pub problems: Vec<String>,
 }
 
@@ -204,11 +276,32 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
             }
         }
     }
+    let mut features = Vec::new();
+    for (name, f) in &m.features {
+        if f.ability() == Ability::Ai
+            && let Some(p) = check_instructions(site, name)
+        {
+            problems.push(p);
+        }
+        features.push(FeatureSummary {
+            name: name.clone(),
+            ability: f.ability(),
+            connector: f
+                .connector()
+                .map(|c| (c.server().to_string(), c.tools().to_vec())),
+            on: f
+                .on()
+                .iter()
+                .map(|(c, e)| (c.clone(), entry_text(e)))
+                .collect(),
+        });
+    }
     problems.extend(crate::record::check(site)?);
     Ok(CheckReport {
         site: m.site.clone(),
         copies: m.copies.clone(),
         collections,
+        features,
         problems,
     })
 }

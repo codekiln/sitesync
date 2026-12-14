@@ -134,6 +134,10 @@ struct Host {
     calls: Vec<String>,
     /// Lets a test change a result before it is saved.
     tamper: Option<fn(&str, String) -> String>,
+    /// Every call's tool and arguments, as JSON.
+    args: Vec<(String, String)>,
+    /// Fail every declare_capabilities call.
+    fail_declare: bool,
 }
 
 impl Host {
@@ -151,6 +155,7 @@ impl Host {
 
     fn call(&mut self, tool: &str, args: &Value) -> (bool, String) {
         self.calls.push(tool.to_string());
+        self.args.push((tool.to_string(), json::to_string(args)));
         let slug = field(args, "slug").and_then(|v| match v {
             Value::Str(s) => Some(s.clone()),
             _ => None,
@@ -276,6 +281,9 @@ impl Host {
                 .split_once('\n')
                 .map(|(_, j)| j.to_string())
                 .unwrap()
+            }
+            "declare_capabilities" if self.fail_declare => {
+                return (false, "The declaration could not be saved.".into());
             }
             "declare_capabilities" => {
                 let a = self.arts.get_mut(&slug.unwrap()).unwrap();
@@ -584,10 +592,14 @@ fn a_copy_someone_changed_after_the_plan_is_not_overwritten() {
     let a = w.host.arts.get_mut(&slug).unwrap();
     a.files.insert("extra.html".into(), "a".repeat(64));
     a.version += 1;
+    w.host.calls.clear();
     let o = w.apply();
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("changed after the plan"), "{}", text(&o));
     assert!(w.host.arts[&slug].files.contains_key("extra.html"));
+    for c in ["declare_capabilities", "publish_files"] {
+        assert!(!w.host.calls.contains(&c.to_string()), "{:?}", w.host.calls);
+    }
 }
 
 #[test]
@@ -866,11 +878,11 @@ fn a_republish_declares_the_database_only_when_the_page_declares_none_and_keeps_
     let mut w = World::new("declare-missing");
     w.publish();
     let slug = Host::slug(1);
-    w.host.arts.get_mut(&slug).unwrap().caps = json::parse(r#"{"room":{}}"#, json::LIMITS).unwrap();
+    w.host.arts.get_mut(&slug).unwrap().caps = json::parse(r#"{"ui":{}}"#, json::LIMITS).unwrap();
     fs::write(w.site.join("dist/claude/index.html"), "<p>v2</p>").unwrap();
     w.publish();
     let caps = json::to_string(&w.host.arts[&slug].caps);
-    assert!(caps.contains(r#""room":{}"#), "{caps}");
+    assert!(caps.contains(r#""ui":{}"#), "{caps}");
     assert!(caps.contains("readers/{self}"), "{caps}");
 
     // A page that declares its own database keeps it.
@@ -883,4 +895,132 @@ fn a_republish_declares_the_database_only_when_the_page_declares_none_and_keeps_
     fs::write(w.site.join("dist/claude/index.html"), "<p>v3</p>").unwrap();
     w.publish();
     assert_eq!(w.host.arts[&slug].caps, own);
+}
+
+/// The manifest with an `ai` feature the claude copy uses.
+const AI_MANIFEST: &str = r#"{
+  "site": "reading-list",
+  "copies": ["claude"],
+  "collections": {
+    "comments": {
+      "kind": "append", "reach": "git",
+      "fields": {"text": {"type": "text", "required": true, "max": 300}},
+      "on": {"claude": "write"}
+    }
+  },
+  "features": {
+    "helper": {"needs": "ai", "on": {"claude": "use"}}
+  }
+}"#;
+
+fn add_ai_feature(w: &World) {
+    fs::write(w.site.join("sitesync.json"), AI_MANIFEST).unwrap();
+    fs::create_dir_all(w.site.join("ai")).unwrap();
+    fs::write(
+        w.site.join("ai/helper.md"),
+        "Answer questions about books.\n",
+    )
+    .unwrap();
+    fs::write(w.site.join("dist/claude/sitesync.json"), AI_MANIFEST).unwrap();
+    git(&w.repo, &["add", "-A"]);
+    git(&w.repo, &["commit", "--quiet", "-m", "ai feature"]);
+}
+
+#[test]
+fn an_existing_artifact_that_gains_ai_is_declared_before_its_files_are_published() {
+    let mut w = World::new("gains-ai");
+    w.publish();
+    let slug = Host::slug(1);
+    add_ai_feature(&w);
+    w.host.args.clear();
+    w.publish();
+    let writes: Vec<&(String, String)> = w
+        .host
+        .args
+        .iter()
+        .filter(|(t, _)| t == "declare_capabilities" || t == "publish_files")
+        .collect();
+    assert_eq!(
+        writes.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+        ["declare_capabilities", "publish_files"]
+    );
+    let declare = json::parse(&writes[0].1, json::LIMITS).unwrap();
+    let caps = json::to_string(field(&declare, "capabilities").unwrap());
+    assert!(
+        caps.contains(r#""sample":{}"#) && caps.contains("readers/{self}"),
+        "{caps}"
+    );
+    // The publish is conditional on the version the declare returned.
+    let publish = json::parse(&writes[1].1, json::LIMITS).unwrap();
+    let art = &w.host.arts[&slug];
+    assert_eq!(
+        text_of(&publish, "base_version"),
+        format!("{}-ab", 1000 + art.version - 1)
+    );
+    // Removing the feature revokes the capability at the next publish.
+    fs::write(w.site.join("sitesync.json"), MANIFEST).unwrap();
+    fs::remove_file(w.site.join("dist/claude/sitesync.json")).unwrap();
+    git(&w.repo, &["add", "-A"]);
+    git(&w.repo, &["commit", "--quiet", "-m", "no ai"]);
+    w.publish();
+    let caps = json::to_string(&w.host.arts[&slug].caps);
+    assert!(!caps.contains("sample"), "{caps}");
+    assert!(caps.contains("readers/{self}"), "{caps}");
+}
+
+#[test]
+fn a_capability_added_by_hand_makes_plan_publish_and_is_removed() {
+    let mut w = World::new("hand-sample");
+    w.publish();
+    let slug = Host::slug(1);
+    let a = w.host.arts.get_mut(&slug).unwrap();
+    let Value::Obj(c) = &mut a.caps else { panic!() };
+    c.insert("sample".into(), Value::Obj(BTreeMap::new()));
+    a.version += 1;
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(
+        w.steps(),
+        1,
+        "the declaration differs, so the copy is listed"
+    );
+    let a = w.apply();
+    assert_eq!(a.status.code(), Some(0), "{}", text(&a));
+    let caps = json::to_string(&w.host.arts[&slug].caps);
+    assert!(!caps.contains("sample"), "{caps}");
+}
+
+#[test]
+fn a_first_publish_stopped_before_its_declaration_is_listed_again() {
+    let mut w = World::new("stopped");
+    add_ai_feature(&w);
+    w.host.fail_declare = true;
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    let a = w.apply();
+    // The files were written, the declaration was not, so the host does not
+    // show the build and no record is written.
+    assert_eq!(a.status.code(), Some(2), "{}", text(&a));
+    assert!(text(&a).contains("no record was written"), "{}", text(&a));
+    let slug = Host::slug(1);
+    let art = &w.host.arts[&slug];
+    assert!(!json::to_string(&art.caps).contains("sample"));
+    // The next status asks with ai and answers a digest no build has, so
+    // plan lists a publish.
+    w.host.fail_declare = false;
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 1, "{}", text(&p));
+    // The artifact holds the build's files, yet the step is a publish from
+    // another digest, because its declaration lacks sample.
+    let plan = json::parse(
+        &fs::read_to_string(w.site.join(".sitesync/plan.json")).unwrap(),
+        json::LIMITS,
+    )
+    .unwrap();
+    let Some(Value::Arr(steps)) = field(&plan, "steps") else {
+        panic!()
+    };
+    assert_eq!(text_of(&steps[0], "op"), "publish");
+    assert_ne!(text_of(&steps[0], "from"), text_of(&steps[0], "to"));
 }
