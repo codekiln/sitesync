@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#MISE description="Fail when a tracked file holds an id with the shape of a real artifact slug, ChatGPT id or Site host"
+# Shapes are in .mise/lib/live-ids.sh. A value is allowed when it says it is
+# fake or when .mise/lib/fake-ids.txt lists it; that file's `path:` lines
+# name files to skip. Prints the file and line of each hit, never the id.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source-path=SCRIPTDIR source=../../lib/live-ids.sh
+source "$here/../../lib/live-ids.sh"
+
+cd "$(git rev-parse --show-toplevel)"
+allow=.mise/lib/fake-ids.txt
+paths=()
+while IFS= read -r p; do paths+=("$p"); done < <(fake_paths_read "$allow")
+fakes=$(fake_ids_read "$allow")
+
+prefilter='[A-Za-z0-9]{22}|claude\.ai/artifact/|appg[a-z]{3}_|chatgpt\.site'
+hits=0
+while IFS= read -r -d '' f; do
+  for p in "${paths[@]}"; do
+    # shellcheck disable=SC2053
+    [[ $f == $p ]] && continue 2
+  done
+  [[ -f $f ]] || continue
+  while IFS= read -r line; do
+    n=${line%%:*}
+    while IFS= read -r id; do
+      [[ -n $id ]] || continue
+      grep -qxF -- "$id" <<<"$fakes" && continue
+      is_fake "$id" && continue
+      echo "$f:$n: holds an id shaped like a real one; use an obviously fake id or add it to $allow." >&2
+      hits=$((hits + 1))
+    done < <(printf '%s\n' "${line#*:}" | real_id_shapes)
+  done < <(grep -InE "$prefilter" -- "$f" || true)
+done < <(git ls-files -z)
+
+if [[ $hits -gt 0 ]]; then
+  echo "live-ids:scan: $hits real-shaped ids in tracked files." >&2
+  exit 1
+fi
+echo "live-ids:scan: no real-shaped ids in tracked files."

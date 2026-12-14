@@ -1,0 +1,14 @@
+# Fake ids that may appear in tracked files although they have the shape of a
+# real one. `mise run live-ids:scan` reads this file. An id that holds `fake`
+# or an `example` host label needs no entry.
+#
+# `path:` lines name files the scan skips: generated lock files whose
+# integrity hashes look like slugs.
+path: .mise/locks/*
+path: Cargo.lock
+path: mise.lock
+
+# Made-up hosts in the ChatGPT adapter's tests.
+reading-list.chatgpt.site
+a.chatgpt.site
+x.chatgpt.site

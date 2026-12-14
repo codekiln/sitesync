@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+#MISE description="Turn a recorded tool result into a fixture by replacing every live or real-shaped id with a stable fake"
+# Usage: mise run fixtures:redact IN OUT
+# Replaces every id on the live-id list and every value with a real-id shape
+# (see .mise/lib/live-ids.sh) with a fake id that depends only on the
+# original. Writes OUT only when no listed id and no real-shaped id remains.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source-path=SCRIPTDIR source=../../lib/live-ids.sh
+source "$here/../../lib/live-ids.sh"
+
+if [[ $# -ne 2 ]]; then
+  echo "usage: mise run fixtures:redact IN OUT" >&2
+  exit 2
+fi
+cwd=${MISE_ORIGINAL_CWD:-$PWD}
+in=$1 out=$2
+[[ $in == /* ]] || in="$cwd/$in"
+[[ $out == /* ]] || out="$cwd/$out"
+[[ -f $in ]] || { echo "fixtures:redact: no such file: $1" >&2; exit 2; }
+allow="$here/../../lib/fake-ids.txt"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+: >"$work/pats"
+list=$(live_ids_file)
+if [[ -f $list ]]; then
+  live_ids_read "$list" >"$work/pats"
+else
+  echo "fixtures:redact: no list at $list; replacing real-shaped ids only." >&2
+fi
+
+{
+  [[ -s $work/pats ]] && { grep -aoiF -f "$work/pats" "$in" || true; }
+  real_id_shapes <"$in"
+} | sort -u >"$work/ids"
+
+: >"$work/map"
+while IFS= read -r id; do
+  [[ -n $id ]] || continue
+  is_fake "$id" "$allow" && continue
+  printf '%s\t%s\n' "$id" "$(fake_for "$id")" >>"$work/map"
+done <"$work/ids"
+
+# One pass, longest id first, so a fake is never rewritten.
+perl -e '
+  open my $m, "<", $ARGV[0] or die; my %to;
+  while (<$m>) { chomp; my ($a, $b) = split /\t/; $to{$a} = $b; }
+  my $re = join "|", map { quotemeta } sort { length($b) <=> length($a) } keys %to;
+  local $/; open my $i, "<", $ARGV[1] or die; my $t = <$i>;
+  $t =~ s/($re)/$to{$1}/g if length $re;
+  print $t;
+' "$work/map" "$in" >"$work/out"
+
+if [[ -s $work/pats ]] && grep -qiF -f "$work/pats" "$work/out"; then
+  echo "fixtures:redact: an id from the live-id list survives redaction; wrote nothing." >&2
+  exit 1
+fi
+left=0
+while IFS= read -r id; do
+  is_fake "$id" "$allow" || left=$((left + 1))
+done < <(real_id_shapes <"$work/out")
+if [[ $left -gt 0 ]]; then
+  echo "fixtures:redact: $left real-shaped ids survive redaction; wrote nothing." >&2
+  exit 1
+fi
+mkdir -p "$(dirname "$out")"
+cp "$work/out" "$out"
+echo "fixtures:redact: replaced $(wc -l <"$work/map" | tr -d ' ') ids; wrote $2."

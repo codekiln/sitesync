@@ -3,6 +3,10 @@
 # identity-guard runs the maintainer's own `secrets:scan` mise task, which
 # keeps its patterns outside this repository. Where that task is not
 # installed, the guard is skipped.
+#
+# live-ids refuses text that holds an id from the person's own live-id list,
+# kept outside every repository. Where the list does not exist, it says so and
+# lets the commit continue. See docs/security.md.
 pre-commit:
   parallel: true
   commands:
@@ -10,6 +14,8 @@ pre-commit:
       run: mise run secrets:scan {staged_files}
       skip:
         - run: "! mise tasks info secrets:scan >/dev/null 2>&1"
+    live-ids:
+      run: mise run live-ids:staged
     format:
       glob: "*.rs"
       run: cargo fmt --all -- --check
@@ -23,3 +29,5 @@ commit-msg:
       run: mise run secrets:scan {1}
       skip:
         - run: "! mise tasks info secrets:scan >/dev/null 2>&1"
+    live-ids:
+      run: mise run live-ids:check {1}
