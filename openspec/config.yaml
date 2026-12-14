@@ -1,0 +1,29 @@
+schema: spec-driven
+skillsScope: project
+
+context: |
+  This repository is public. Artifacts use made-up sample data and name no employer, client, private repository or private person.
+  The SDK and CLI use the Rust standard library alone; a design that needs a crate must give the reason.
+  Mermaid diagrams flow top to bottom.
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing

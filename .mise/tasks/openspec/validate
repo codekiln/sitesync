@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Validate every OpenSpec change and spec strictly"
+set -euo pipefail
+openspec validate --all --strict
