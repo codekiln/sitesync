@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Run the browser module's and the reference route's tests with node --test, which needs no JavaScript package"
+set -euo pipefail
+node --test "tests/js/*.test.mjs"

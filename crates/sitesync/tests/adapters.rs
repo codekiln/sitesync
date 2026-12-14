@@ -1752,3 +1752,289 @@ fn plan_copy_with_a_name_that_is_not_a_copy_starts_no_adapter() {
     assert!(out(&o).contains("web"), "{}", out(&o));
     assert!(t.log_lines().is_empty(), "no adapter ran");
 }
+
+// ---------- host abilities: features in check, plan and apply ----------
+
+/// The reading list with three features: `coach` (ai) and `read-aloud`
+/// (speech) used on claude, `calendar` (connectors) used on claude.
+const FEATURES: &str = r#"{
+  "site": "reading-list",
+  "copies": ["claude", "chatgpt", "pages"],
+  "collections": {
+    "comments": {
+      "kind": "append", "reach": "git",
+      "fields": {"text": {"type": "text", "required": true, "max": 200}},
+      "on": {"claude": "write", "chatgpt": "write", "pages": {"form": "comment"}}
+    }
+  },
+  "features": {
+    "coach": {"needs": "ai", "on": {"claude": "use",
+      "chatgpt": {"link": "claude", "reason": "This Site holds no model key."},
+      "pages": {"link": "claude", "reason": "A static page has no model to ask."}}},
+    "read-aloud": {"needs": "speech", "on": {"claude": "use",
+      "chatgpt": {"none": true, "reason": "No speech here."},
+      "pages": {"none": true, "reason": "No speech here."}}},
+    "calendar": {"needs": "connectors", "connector": {"server": "Calendar", "tools": ["list_events"]},
+      "on": {"claude": "use",
+      "chatgpt": {"none": true, "reason": "No connectors here."},
+      "pages": {"none": true, "reason": "No connectors here."}}}
+  }
+}"#;
+
+const DESCRIBE_ALL: &str = r#"{"ok":true,"versions":[1],"publish":"files","access":["write","form"],"agent":true,"abilities":["ai","presence","speech","dictation","upload","connectors"]}"#;
+
+impl T {
+    /// Replace the manifest, write the coach's instructions, and commit.
+    fn features(&self, manifest: &str) {
+        fs::write(self.site.join("sitesync.json"), manifest).unwrap();
+        fs::create_dir_all(self.site.join("ai")).unwrap();
+        fs::write(self.site.join("ai/coach.md"), "You are a seller.\n").unwrap();
+        self.commit("features");
+    }
+
+    /// Builds for every copy; each build ships the manifest.
+    fn dist_all(&self) -> String {
+        let mut d = String::new();
+        for c in COPIES {
+            self.dist(c, "a");
+            fs::copy(
+                self.site.join("sitesync.json"),
+                self.site.join("dist").join(c).join("sitesync.json"),
+            )
+            .unwrap();
+            d = digest_folder(&self.site.join("dist").join(c))
+                .unwrap()
+                .digest;
+        }
+        d
+    }
+
+    /// Every copy's adapter answers `describe` with `describe`, except the
+    /// copies in `old`, which answer without `abilities`.
+    fn describes(&self, describe: &str, old: &[&str], rules: Vec<Value>) {
+        let each: Vec<(&str, &str)> = COPIES
+            .iter()
+            .map(|c| (*c, if old.contains(c) { DESCRIBE } else { describe }))
+            .collect();
+        self.describe_each(&each, rules);
+    }
+
+    /// Each copy's adapter answers `describe` with its own line, and the
+    /// other requests with `rules`.
+    fn describe_each(&self, each: &[(&str, &str)], rules: Vec<Value>) {
+        let fake = fake();
+        let mut entries = Vec::new();
+        for (c, describe) in each {
+            let script = self.cfg.join(format!("script-{c}.json"));
+            let mut all = rules.clone();
+            all.insert(0, rule(r#"{"op":"describe"}"#, &[describe]));
+            let v = set(parse("{}"), "rules", Value::Arr(all));
+            fs::write(&script, json::to_string(&v)).unwrap();
+            entries.push(format!(
+                r#""{c}": {{"program": "{fake}", "env": {{"PATH": "/usr/bin:/bin", "SITESYNC_FAKE_SCRIPT": "{}", "SITESYNC_FAKE_LOG": "{1}/log.jsonl", "SITESYNC_FAKE_STATE": "{1}/state"}}, "tools": {{"read": ["get_artifact"], "write": ["publish_files"]}}}}"#,
+                script.display(),
+                self.cfg.display()
+            ));
+        }
+        self.adapters(Some(&format!(
+            r#"{{"v": 1, "adapters": {{{}}}}}"#,
+            entries.join(", ")
+        )));
+    }
+}
+
+#[test]
+fn check_prints_each_feature_with_its_ability_and_each_copys_answer() {
+    let t = T::new("check-features");
+    t.features(FEATURES);
+    let o = t.run(&["check"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let text = out(&o);
+    assert!(
+        text.contains(
+            "  coach (feature, needs ai): chatgpt link to claude; claude use; pages link to claude"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("  calendar (feature, needs connectors: Calendar (list_events)): chatgpt none; claude use; pages none"),
+        "{text}"
+    );
+    assert!(text.ends_with("check reading-list: ok\n"), "{text}");
+}
+
+#[test]
+fn check_reports_an_ai_feature_without_its_instructions() {
+    let t = T::new("check-no-instructions");
+    t.features(FEATURES);
+    fs::remove_file(t.site.join("ai/coach.md")).unwrap();
+    let o = t.run(&["check"]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(out(&o).contains("ai/coach.md"), "{}", out(&o));
+    // An oversized file is reported too.
+    fs::write(t.site.join("ai/coach.md"), "a".repeat(16 * 1024 + 1)).unwrap();
+    let o = t.run(&["check"]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(out(&o).contains("over 16384 bytes"), "{}", out(&o));
+}
+
+#[test]
+fn instructions_behind_a_symbolic_link_are_refused() {
+    let t = T::new("check-linked-instructions");
+    t.features(FEATURES);
+    fs::remove_file(t.site.join("ai/coach.md")).unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", t.site.join("ai/coach.md")).unwrap();
+    let o = t.run(&["check"]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(out(&o).contains("not a regular file"), "{}", out(&o));
+}
+
+/// FEATURES with the coach's pages entry turned to `use`.
+fn model_on_pages() -> String {
+    FEATURES.replace(
+        r#""pages": {"link": "claude", "reason": "A static page has no model to ask."}"#,
+        r#""pages": "use""#,
+    )
+}
+
+#[test]
+fn a_model_on_github_pages_stops_check_and_plan() {
+    let t = T::new("model-on-pages");
+    t.features(&model_on_pages());
+    let d = t.dist_all();
+    // Pages lists no abilities.
+    let pages_describe = DESCRIBE_ALL.replace(
+        r#""abilities":["ai","presence","speech","dictation","upload","connectors"]"#,
+        r#""abilities":[]"#,
+    );
+    t.describe_each(
+        &[
+            ("claude", DESCRIBE_ALL),
+            ("chatgpt", DESCRIBE_ALL),
+            ("pages", &pages_describe),
+        ],
+        status_rules(&[("claude", &d), ("chatgpt", &d), ("pages", &d)]),
+    );
+    let o = t.with(&["check"]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    let text = out(&o);
+    assert!(
+        text.contains("coach: the manifest gives pages use of ai, but its adapter serves none"),
+        "{text}"
+    );
+    assert_eq!(text.matches("problem:").count(), 1, "{text}");
+    let o = t.with(&["plan", "--copy", "pages"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("coach"), "{}", out(&o));
+    assert!(!t.plan_file().exists(), "no plan is written");
+    assert!(t.requests().iter().all(|r| get(r, "op") != "status"));
+}
+
+#[test]
+fn every_use_served_gives_no_feature_problem() {
+    let t = T::new("all-served");
+    t.features(FEATURES);
+    t.describes(DESCRIBE_ALL, &["chatgpt", "pages"], vec![]);
+    let o = t.with(&["check"]);
+    // The old adapters on chatgpt and pages list no abilities, and no
+    // feature uses them.
+    assert!(!out(&o).contains("serves"), "{}", out(&o));
+}
+
+#[test]
+fn apply_refuses_a_publish_whose_adapter_no_longer_serves_the_feature() {
+    let t = T::new("apply-unserved");
+    t.features(FEATURES);
+    let d = t.dist_all();
+    let mut rules = publish_rules(&d, false);
+    rules.retain(|r| get(r, "when") != r#"{"op":"describe"}"#);
+    t.describes(DESCRIBE_ALL, &["chatgpt", "pages"], rules.clone());
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    // The claude adapter is replaced by one that predates abilities.
+    t.describes(DESCRIBE_ALL, &["claude", "chatgpt", "pages"], rules);
+    let o = apply(&t);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("coach: the manifest gives claude use of ai"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(publishes(&t), 0);
+}
+
+#[test]
+fn status_and_publish_carry_the_abilities_each_copy_uses_and_old_adapters_get_none() {
+    let t = T::new("abilities-requests");
+    t.features(FEATURES);
+    let d = t.dist_all();
+    let rules = publish_rules(&d, false);
+    // claude and chatgpt list abilities; pages predates them.
+    t.describes(DESCRIBE_ALL, &["pages"], rules);
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let o = apply(&t);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let reqs = t.requests();
+    let want_claude = r#"{"ai":{},"connectors":{"servers":[{"server":"Calendar","tools":["list_events"]}]},"speech":{}}"#;
+    let mut seen = 0;
+    for r in &reqs {
+        let (op, copy) = (get(r, "op"), get(r, "copy"));
+        let Value::Obj(o) = r else { panic!() };
+        match copy.as_str() {
+            "claude" => {
+                assert_eq!(get(r, "abilities"), want_claude, "{op}");
+                seen += 1;
+            }
+            "chatgpt" => assert_eq!(get(r, "abilities"), "{}", "{op}"),
+            _ => assert!(!o.contains_key("abilities"), "{}", json::to_string(r)),
+        }
+    }
+    assert!(seen >= 3, "status, publish and status after");
+    assert!(
+        reqs.iter()
+            .any(|r| get(r, "op") == "publish" && get(r, "abilities") == want_claude)
+    );
+}
+
+#[test]
+fn plan_prints_every_grant_of_a_publish_with_an_added_connector_tool() {
+    let t = T::new("plan-grants");
+    t.features(&FEATURES.replace(
+        r#""tools": ["list_events"]"#,
+        r#""tools": ["list_events", "create_event"]"#,
+    ));
+    let d = t.dist_all();
+    t.describes(
+        DESCRIBE_ALL,
+        &[],
+        status_rules(&[("claude", ""), ("chatgpt", &d), ("pages", &d)]),
+    );
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(
+        out(&o).contains("  grants: ai, speech, connectors: Calendar (create_event, list_events)"),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn plan_refuses_a_build_that_uses_features_without_the_manifest() {
+    let t = T::new("plan-no-manifest");
+    t.features(FEATURES);
+    let d = t.dist_all();
+    fs::remove_file(t.site.join("dist/claude/sitesync.json")).unwrap();
+    t.describes(
+        DESCRIBE_ALL,
+        &[],
+        status_rules(&[("claude", &d), ("chatgpt", &d), ("pages", &d)]),
+    );
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("dist/claude/sitesync.json"), "{}", out(&o));
+    // A manifest that differs is refused the same way.
+    fs::write(t.site.join("dist/claude/sitesync.json"), "{}").unwrap();
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+}

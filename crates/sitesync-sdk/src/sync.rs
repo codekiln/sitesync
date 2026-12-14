@@ -317,7 +317,8 @@ pub fn pull(
 }
 
 /// `check --adapters`: ask each copy's adapter to describe itself and
-/// compare what it supports with the access the manifest declares.
+/// compare what it supports with the access the manifest declares, and the
+/// abilities it serves with every feature the manifest gives it as `use`.
 pub fn check_adapters(ctx: &mut Ctx) -> Vec<String> {
     let m = &ctx.site.manifest;
     let mut problems = Vec::new();
@@ -345,6 +346,11 @@ pub fn check_adapters(ctx: &mut Ctx) -> Vec<String> {
                     }
                 ));
             }
+        }
+    }
+    for copy in &m.copies {
+        if let Ok(d) = ctx.describe(copy) {
+            problems.extend(publish::feature_problems(ctx.site, copy, &d));
         }
     }
     problems
@@ -403,11 +409,18 @@ pub fn resume(
             quoted(c)
         ))),
     };
-    match &out {
-        Ok(_) | Err(Stop::Agent { .. }) => loaded.finish(site)?,
-        Err(Stop::Failed(_)) => {}
+    match out {
+        Ok(_) | Err(Stop::Agent { .. }) => {
+            loaded.finish(site)?;
+            out
+        }
+        // The order stays, and the error names its folder, so a person can
+        // find it again, or delete it when an adapter says it holds a secret.
+        Err(Stop::Failed(e)) => Err(Stop::Failed(format!(
+            "{e}\nthe work order stays in {}",
+            loaded.dir.display()
+        ))),
     }
-    out
 }
 
 /// The site folder a work order belongs to.

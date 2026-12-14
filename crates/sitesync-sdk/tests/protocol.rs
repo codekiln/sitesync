@@ -307,3 +307,40 @@ fn a_record_with_an_unknown_key_or_a_bad_value_is_refused() {
         assert!(Record::from_value(&v).is_err(), "{bad}");
     }
 }
+
+// ---------- abilities in a describe answer ----------
+
+fn describe_with(extra: &str) -> Result<Answer, String> {
+    let line = format!(
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":false{extra}}}"#
+    );
+    read(Op::Describe, &[&line])
+}
+
+#[test]
+fn an_old_adapter_without_abilities_serves_none() {
+    let Answer::Describe(d) = describe_with("").unwrap() else {
+        panic!()
+    };
+    assert_eq!(d.abilities, None);
+    assert!(!d.serves(manifest::Ability::Ai));
+    let Answer::Describe(d) = describe_with(r#","abilities":["ai","speech"]"#).unwrap() else {
+        panic!()
+    };
+    assert!(d.serves(manifest::Ability::Ai) && d.serves(manifest::Ability::Speech));
+    assert!(!d.serves(manifest::Ability::Upload));
+}
+
+#[test]
+fn an_unknown_ability_in_a_describe_answer_is_refused_and_named() {
+    let e = describe_with(r#","abilities":["ai","mind-reading"]"#).unwrap_err();
+    assert!(e.contains("mind-reading"), "{e}");
+}
+
+#[test]
+fn a_repeated_ability_in_a_describe_answer_is_refused() {
+    let e = describe_with(r#","abilities":["ai","ai"]"#).unwrap_err();
+    assert!(e.contains("twice"), "{e}");
+    assert!(describe_with(r#","abilities":"ai""#).is_err());
+    assert!(describe_with(r#","abilities":[1]"#).is_err());
+}

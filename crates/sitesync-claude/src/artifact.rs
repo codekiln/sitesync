@@ -8,6 +8,7 @@ use crate::results::first_object;
 use crate::session::{Flow, Session, call, cut};
 use sitesync_sdk::digest::{Sha256, digest_folder, hex};
 use sitesync_sdk::json::Value;
+use sitesync_sdk::manifest::{Ability, Uses};
 use sitesync_sdk::protocol::{Call, obj};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -517,22 +518,121 @@ pub fn published(out: &str, want: Option<&str>) -> Result<Published, String> {
     })
 }
 
-/// The call that declares the reader layout's database, keeping every
-/// capability the page already declares. It is asked only when the page
-/// declares no database, so it never replaces the owner's own rules.
-pub fn declare_call(p: &Published, existing: Option<&BTreeMap<String, Value>>) -> Call {
-    let mut caps = existing.cloned().unwrap_or_default();
-    caps.insert("db".to_string(), obj([("rules", reader_rules())]));
-    caps.entry("user".to_string())
-        .or_insert_with(|| Value::Obj(BTreeMap::new()));
+/// The artifact capability each ability needs. The manifest owns these six:
+/// a declaration holds exactly the ones the request's abilities map to.
+pub const ABILITY_CAPS: [(Ability, &str); 6] = [
+    (Ability::Ai, "sample"),
+    (Ability::Presence, "room"),
+    (Ability::Speech, "tts"),
+    (Ability::Dictation, "dictation"),
+    (Ability::Upload, "assets"),
+    (Ability::Connectors, "mcp"),
+];
+
+/// The ability capabilities a request maps to. Each is declared with the
+/// platform's defaults, so uploads stay with Editors and room topics stay
+/// closed; `mcp` names exactly the servers and tools of the request.
+pub fn ability_caps(uses: &Uses) -> BTreeMap<String, Value> {
+    let mut caps = BTreeMap::new();
+    for (a, cap) in ABILITY_CAPS {
+        if !uses.abilities().contains(&a) {
+            continue;
+        }
+        let v = if a == Ability::Connectors {
+            let servers = uses
+                .servers()
+                .iter()
+                .map(|(server, tools)| {
+                    obj([
+                        ("server", s(server)),
+                        ("tools", Value::Arr(tools.iter().map(|t| s(t)).collect())),
+                    ])
+                })
+                .collect();
+            obj([("servers", Value::Arr(servers))])
+        } else {
+            Value::Obj(BTreeMap::new())
+        };
+        caps.insert(cap.to_string(), v);
+    }
+    caps
+}
+
+/// Whether a declaration's six ability capabilities are exactly the ones
+/// the request maps to.
+pub fn abilities_match(caps: &BTreeMap<String, Value>, uses: &Uses) -> bool {
+    let want = ability_caps(uses);
+    ABILITY_CAPS
+        .iter()
+        .all(|(_, cap)| caps.get(*cap) == want.get(*cap))
+}
+
+/// The declaration a publish asks for: every capability the page declares
+/// that is not one of the six ability capabilities, unchanged; the six as
+/// the request maps them; and the reader layout's database when the page
+/// declares none.
+pub fn wanted_caps(
+    existing: Option<&BTreeMap<String, Value>>,
+    uses: &Uses,
+) -> BTreeMap<String, Value> {
+    let mut caps: BTreeMap<String, Value> = existing
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(k, _)| !ABILITY_CAPS.iter().any(|(_, c)| c == k))
+        .collect();
+    caps.extend(ability_caps(uses));
+    if !caps.contains_key("db") {
+        caps.insert("db".to_string(), obj([("rules", reader_rules())]));
+        caps.entry("user".to_string())
+            .or_insert_with(|| Value::Obj(BTreeMap::new()));
+    }
+    caps
+}
+
+/// Whether a publish must declare: the page declares no database, or its
+/// ability capabilities differ from the request's.
+pub fn needs_declare(existing: Option<&BTreeMap<String, Value>>, uses: &Uses) -> bool {
+    match existing {
+        None => true,
+        Some(c) => !c.contains_key("db") || !abilities_match(c, uses),
+    }
+}
+
+/// The digest `status` answers: the files' digest when the declaration's
+/// ability capabilities match the request, and otherwise a digest that no
+/// build has, so `plan` lists a publish that fixes the declaration.
+pub fn shown_digest(shown: &Shown, uses: &Uses) -> String {
+    if abilities_match(&shown.capabilities, uses) {
+        shown.digest.clone()
+    } else {
+        let mut h = Sha256::new();
+        h.update(b"sitesync-claude: the declared capabilities differ from the manifest\n");
+        h.update(shown.digest.as_bytes());
+        format!("sha256:{}", hex(&h.finish()))
+    }
+}
+
+/// The `declare_capabilities` call for an artifact at `version`.
+pub fn declare_call(slug: &str, version: &str, caps: BTreeMap<String, Value>) -> Call {
     call(
         "declare_capabilities",
         [
-            ("slug", s(&p.slug)),
-            ("base_version", s(&p.version)),
+            ("slug", s(slug)),
+            ("base_version", s(version)),
             ("capabilities", Value::Obj(caps)),
         ],
     )
+}
+
+/// Read a `declare_capabilities` result: the artifact's new version.
+pub fn declared_version(out: &str) -> Result<String, String> {
+    let (o, _) = first_object(out).map_err(|e| format!("the declare_capabilities result: {e}"))?;
+    let version = text(&o, "version", "declare_capabilities")?;
+    if !valid_version(version) {
+        return Err("the declare_capabilities result's version is not a version".into());
+    }
+    Ok(version.to_string())
 }
 
 #[cfg(test)]
@@ -635,6 +735,71 @@ mod tests {
                 .unwrap_err()
                 .contains("no database")
         );
+    }
+
+    fn uses(v: &str) -> Uses {
+        Uses::from_value(&sitesync_sdk::json::parse(v, sitesync_sdk::json::LIMITS).unwrap())
+            .unwrap()
+    }
+
+    fn parsed(v: &str) -> BTreeMap<String, Value> {
+        let Value::Obj(o) = sitesync_sdk::json::parse(v, sitesync_sdk::json::LIMITS).unwrap()
+        else {
+            panic!()
+        };
+        o
+    }
+
+    #[test]
+    fn a_removed_feature_revokes_its_capability_and_keeps_the_others() {
+        let c = parsed(r#"{"db":{"rules":[]},"ui":{},"sample":{}}"#);
+        let w = wanted_caps(Some(&c), &uses("{}"));
+        assert_eq!(w.keys().collect::<Vec<_>>(), ["db", "ui"]);
+        assert!(needs_declare(Some(&c), &uses("{}")));
+    }
+
+    #[test]
+    fn connectors_are_declared_exactly() {
+        let c = parsed(
+            r#"{"db":{"rules":[]},"mcp":{"servers":[{"server":"Calendar","tools":["create_event","list_events"]}]}}"#,
+        );
+        let u =
+            uses(r#"{"connectors":{"servers":[{"server":"Calendar","tools":["list_events"]}]}}"#);
+        let w = wanted_caps(Some(&c), &u);
+        assert_eq!(
+            sitesync_sdk::json::to_string(&w["mcp"]),
+            r#"{"servers":[{"server":"Calendar","tools":["list_events"]}]}"#
+        );
+    }
+
+    #[test]
+    fn uploads_and_presence_get_no_wider_grant_than_the_defaults() {
+        let w = wanted_caps(None, &uses(r#"{"upload":{},"presence":{}}"#));
+        assert_eq!(w["assets"], Value::Obj(BTreeMap::new()));
+        assert_eq!(w["room"], Value::Obj(BTreeMap::new()));
+    }
+
+    #[test]
+    fn a_request_with_only_ai_maps_to_sample() {
+        let w = ability_caps(&uses(r#"{"ai":{}}"#));
+        assert_eq!(w.keys().collect::<Vec<_>>(), ["sample"]);
+    }
+
+    #[test]
+    fn a_declaration_that_differs_gives_a_digest_no_build_has() {
+        let shown = Shown {
+            slug: SLUG.into(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+            url: String::new(),
+            version: "1".into(),
+            read: "owner".into(),
+            title: "t".into(),
+            capabilities: parsed(r#"{"db":{}}"#),
+        };
+        assert_eq!(shown_digest(&shown, &uses("{}")), shown.digest);
+        let d = shown_digest(&shown, &uses(r#"{"ai":{}}"#));
+        assert_ne!(d, shown.digest);
+        assert!(sitesync_sdk::protocol::valid_digest(&d));
     }
 
     #[test]

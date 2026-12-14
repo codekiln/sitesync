@@ -22,7 +22,7 @@ pub mod rows;
 pub mod site;
 
 use config::{Config, valid_project_id};
-use sitesync_agent_step::request::{self, kind_of, name_of, opt_text, text};
+use sitesync_agent_step::request::{self, abilities_of, kind_of, name_of, opt_text, text};
 use sitesync_agent_step::session::{self, Flow, Session, call};
 use sitesync_sdk::json::{self, Value};
 use sitesync_sdk::protocol::obj;
@@ -47,7 +47,7 @@ pub const WRITE_TOOLS: [&str; 5] = [
 /// The answer to `describe`.
 pub fn describe() -> String {
     format!(
-        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}}}}"#,
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai"]}}"#,
         publish::MAX_BYTES
     )
 }
@@ -88,6 +88,19 @@ fn answer(
     let o = &req.obj;
     if req.op == "describe" {
         return Ok(vec![describe()]);
+    }
+    // The Site's own server code serves `ai` through a route that holds
+    // the owner's key; no other ability has a ChatGPT backend yet.
+    let uses = abilities_of(o)?;
+    if let Some(other) = uses
+        .abilities()
+        .iter()
+        .find(|a| **a != sitesync_sdk::manifest::Ability::Ai)
+    {
+        return Err(Flow::Fail(format!(
+            "a ChatGPT Site copy serves only ai, but the request asks for {}; give this copy link or none for that feature",
+            other.name()
+        )));
     }
     let site_name = name_of(o, "site")?;
     name_of(o, "copy")?;
@@ -222,6 +235,20 @@ mod tests {
     fn describe_says_agent_and_write() {
         let d = one(r#"{"v":1,"op":"describe"}"#);
         assert!(d.contains(r#""agent":true"#) && d.contains(r#""access":["write"]"#));
+        assert!(d.contains(r#""abilities":["ai"]"#), "{d}");
+    }
+
+    #[test]
+    fn a_publish_that_asks_for_uploads_asks_for_no_call() {
+        let a = one(
+            r#"{"v":1,"op":"publish","site":"chat","copy":"chatgpt","record":null,"dir":"/x","digest":"sha256:0","from":null,"abilities":{"upload":{}}}"#,
+        );
+        assert!(a.contains(r#""ok":false"#) && a.contains("upload"), "{a}");
+        assert!(!a.contains("needs"), "{a}");
+        let a = one(
+            r#"{"v":1,"op":"status","site":"chat","copy":"chatgpt","record":null,"abilities":{"ai":{}}}"#,
+        );
+        assert!(a.contains(r#""needs""#), "{a}");
     }
 
     #[test]

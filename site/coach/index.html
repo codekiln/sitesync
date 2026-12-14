@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="sitesync-copy" content="pages">
+  <meta name="sitesync-forms" content="https://github.com/codekiln/sitesync/issues/new">
+  <link rel="icon" href="data:,">
+  <title>Bike price coach: sitesync AI demo</title>
+  <link rel="stylesheet" href="../shared/site.css">
+  <link rel="stylesheet" href="coach.css">
+</head>
+<body>
+  <header class="site-head">
+    <a class="home" href="../">sitesync</a>
+    <span class="sitesync-muted">AI demo</span>
+    <a href="https://github.com/codekiln/sitesync/tree/main/site/coach">Source on GitHub</a>
+  </header>
+  <main>
+    <h1>Bike price coach</h1>
+    <p>Practice negotiating a price. Rowan, a made-up seller, has listed a 2019 steel touring bike for $480: 56 cm frame, rear rack, new tires last spring, a scratch on the top tube and a slightly worn chain. Try to buy it for less, and see how small, reasoned offers move the price.</p>
+
+    <div class="coach-layout">
+      <section class="card" aria-labelledby="chat-head">
+        <h2 id="chat-head">Talk to the seller</h2>
+        <p id="who" class="who"></p>
+        <div id="chat-box"><p class="sitesync-muted">Loading...</p></div>
+      </section>
+
+      <div class="side">
+        <section class="card" aria-labelledby="tips-head">
+          <h2 id="tips-head">Buyers' tips</h2>
+          <p class="sitesync-muted">Tips other readers sent. On the Claude copy, the seller reads the three newest as advice from other buyers.</p>
+          <ul id="tips" class="tips"><li class="sitesync-muted">Loading tips...</li></ul>
+          <h3>Send a tip</h3>
+          <label for="tip-text">Your tip (up to 280 characters)</label>
+          <textarea id="tip-text" rows="3" maxlength="280"></textarea>
+          <p class="sitesync-muted" id="tip-count">0 / 280</p>
+          <div id="tip-box"></div>
+        </section>
+      </div>
+    </div>
+
+    <section class="card">
+      <details class="model">
+        <summary>How this demo uses sitesync</summary>
+        <p>The page is the same on every copy. Its manifest, <code>sitesync.json</code>, declares three features and one collection:</p>
+        <ul>
+          <li><strong>coach</strong> needs an AI model. The Claude artifact copy uses it: Claude answers as the reader. The GitHub Pages and ChatGPT copies link to the Claude copy, because a static page has no model and the ChatGPT Site holds no model key.</li>
+          <li><strong>read-aloud</strong> needs speech and <strong>speak-reply</strong> needs dictation. Only the Claude copy offers them; elsewhere their buttons do not appear.</li>
+          <li><strong>tips</strong> are rows, kept in git like any other collection. This copy sends a tip through a GitHub issue form.</li>
+        </ul>
+        <p>When a copy cannot use the coach, or the reader turns it down, the page shows a scripted practice instead. The seller, the bike, the prices and the sample tips are made up.</p>
+        <div id="model"></div>
+      </details>
+    </section>
+  </main>
+  <script type="module" src="coach.js"></script>
+</body>
+</html>

@@ -11,8 +11,8 @@ use crate::agent::{Ctx, Pending, Round, Stop, state_sub};
 use crate::digest::{Build, digest_folder, hex, sha256};
 use crate::git::Git;
 use crate::json::{self, Value};
-use crate::manifest::{Access, Reach};
-use crate::protocol::{Answer, Live, obj, valid_digest};
+use crate::manifest::{Access, Entry, Reach};
+use crate::protocol::{Answer, Describe, Live, obj, valid_digest};
 use crate::record::{self, Record, valid_commit};
 use crate::site::{Site, quoted};
 use std::fs;
@@ -27,6 +27,83 @@ pub fn request(op: &str, site: &Site, copy: &str, record: Option<&Record>) -> Va
         ("copy", Value::Str(copy.into())),
         ("record", record.map_or(Value::Null, Record::to_value)),
     ])
+}
+
+/// A `status` or `publish` request for a copy. An adapter whose `describe`
+/// lists `abilities` also gets the abilities the copy uses, `{}` when none;
+/// an adapter that predates abilities gets the request without the key.
+pub fn copy_request(
+    ctx: &mut Ctx,
+    op: &str,
+    copy: &str,
+    record: Option<&Record>,
+) -> Result<Value, String> {
+    let site = ctx.site;
+    let d = ctx.describe(copy)?;
+    let mut r = request(op, site, copy, record);
+    if d.abilities.is_some()
+        && let Value::Obj(o) = &mut r
+    {
+        o.insert("abilities".into(), site.manifest.uses(copy).to_value());
+    }
+    Ok(r)
+}
+
+/// Every feature the manifest gives `copy` as `use` whose ability the
+/// copy's adapter does not list.
+pub fn feature_problems(site: &Site, copy: &str, d: &Describe) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, f) in &site.manifest.features {
+        if f.on().get(copy) != Some(&Entry::Use) || d.serves(f.ability()) {
+            continue;
+        }
+        let served = match &d.abilities {
+            Some(l) if !l.is_empty() => l.iter().map(|a| a.name()).collect::<Vec<_>>().join(", "),
+            _ => "none".to_string(),
+        };
+        problems.push(format!(
+            "{name}: the manifest gives {copy} use of {}, but its adapter serves {served}",
+            f.ability().name()
+        ));
+    }
+    problems
+}
+
+/// Refuse a copy whose adapter cannot serve every feature it uses.
+fn refuse_unserved(ctx: &mut Ctx, copy: &str) -> Result<(), String> {
+    let d = ctx.describe(copy)?;
+    let problems = feature_problems(ctx.site, copy, &d);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{copy}: nothing was planned or published: {}",
+            problems.join("; ")
+        ))
+    }
+}
+
+/// A copy that uses a feature ships the manifest, byte for byte, in its
+/// build, so a change to `features` always changes the build's digest.
+fn refuse_build_without_manifest(site: &Site, copy: &str) -> Result<(), String> {
+    if site.manifest.uses(copy).is_empty() {
+        return Ok(());
+    }
+    let ours = site.dir.join(crate::site::MANIFEST);
+    let theirs = site.dir.join("dist").join(copy).join(crate::site::MANIFEST);
+    let same = match (fs::symlink_metadata(&theirs), fs::read(&ours)) {
+        (Ok(m), Ok(want)) if m.is_file() => fs::read(&theirs).is_ok_and(|b| b == want),
+        _ => false,
+    };
+    if same {
+        Ok(())
+    } else {
+        Err(format!(
+            "{copy} uses a feature, so its build must hold {} byte for byte equal to the site's manifest; {} is missing or differs",
+            crate::site::MANIFEST,
+            theirs.display()
+        ))
+    }
 }
 
 fn with(mut v: Value, pairs: Vec<(&str, Value)>) -> Value {
@@ -351,14 +428,19 @@ pub fn plan(
         .filter(|c| only.is_empty() || only.contains(c))
         .cloned()
         .collect();
+    for copy in copies.iter().skip(index) {
+        refuse_unserved(ctx, copy)?;
+        refuse_build_without_manifest(site, copy)?;
+    }
     for (i, copy) in copies.iter().enumerate().skip(index) {
         let entry = ctx.entry(copy)?;
         let adapter = entry.program.display().to_string();
         let build = build_of(site, copy)?;
         let rec = record::read(site, copy)?;
-        let (req, rounds) = pend
-            .take()
-            .unwrap_or_else(|| (request("status", site, copy, rec.as_ref()), Vec::new()));
+        let (req, rounds) = match pend.take() {
+            Some(p) => p,
+            None => (copy_request(ctx, "status", copy, rec.as_ref())?, Vec::new()),
+        };
         let progress = || {
             obj([
                 ("commit", Value::Str(commit.clone())),
@@ -674,8 +756,12 @@ pub fn apply(
             report.records.push(p);
             Ok(())
         };
+        if step.op == StepOp::Publish {
+            refuse_unserved(ctx, copy)?;
+        }
         if phase == Phase::Status {
-            let (req, rounds) = take(&mut pend, request("status", site, copy, rec.as_ref()));
+            let fresh = copy_request(ctx, "status", copy, rec.as_ref())?;
+            let (req, rounds) = take(&mut pend, fresh);
             let live = status_of(ctx.ask_or_stop(
                 "apply",
                 copy,
@@ -712,7 +798,7 @@ pub fn apply(
         }
         if phase == Phase::Publish {
             let fresh = with(
-                request("publish", site, copy, rec.as_ref()),
+                copy_request(ctx, "publish", copy, rec.as_ref())?,
                 vec![
                     ("dir", Value::Str(dir.display().to_string())),
                     ("digest", Value::Str(step.to.clone())),
@@ -734,7 +820,8 @@ pub fn apply(
             }
             report.lines.push(format!("{copy}: published {}", step.to));
         }
-        let (req, rounds) = take(&mut pend, request("status", site, copy, rec.as_ref()));
+        let fresh = copy_request(ctx, "status", copy, rec.as_ref())?;
+        let (req, rounds) = take(&mut pend, fresh);
         let live = status_of(ctx.ask_or_stop(
             "apply",
             copy,

@@ -40,7 +40,7 @@ sitesync refuses the adapters file, and any program in it, when the path is rela
 
 An adapter runs as you and can read your files. Treat it as code you trust, as you would any program on your `PATH`.
 
-Run `sitesync check SITE --adapters FILE` to check that each adapter supports the access the manifest declares, such as `form` on `pages`. Without `--adapters`, `check` starts no program.
+Run `sitesync check SITE --adapters FILE` to check that each adapter supports the access the manifest declares, such as `form` on `pages`, and serves every ability a copy's features `use`. Without `--adapters`, `check` starts no program.
 
 ## Set up the GitHub Pages adapter
 
@@ -107,6 +107,10 @@ Exactly one template in `.github/ISSUE_TEMPLATE/` on the default branch may appl
 
 Each issue, open or closed, becomes one row: the id is the issue number, the time is when the issue was opened, and the author is the GitHub account. An issue whose body the form could not have written, such as one with an extra `###` heading, gives no row; the adapter notes it and reads the others. To keep an issue out of the next pull, remove its `sitesync row` label.
 
+### Features on Pages
+
+A static page has no host to ask, so the adapter's `describe` lists `"abilities": []`. Give each feature on the Pages copy a `link` to a copy that uses it, or `none`. The adapter refuses a `status` or `publish` request that names an ability, before it reads its settings.
+
 ## Set up the Claude artifact adapter
 
 `sitesync-claude` publishes a site's build to a Claude artifact and reads the rows readers save in the artifact's database. A Claude artifact can be reached only through the claude-artifacts connector in an AI agent's session, such as Claude Code, so the adapter never talks to the host itself: every `plan`, `apply` and `pull` stops with tool calls for the agent to make (see [The agent step](#the-agent-step)).
@@ -152,11 +156,28 @@ Each issue, open or closed, becomes one row: the id is the issue number, the tim
 
 The adapter's record holds the artifact's address and its slug as `host_id`. It never changes who can see the artifact; share it from claude.ai.
 
+### Features on a Claude artifact
+
+The adapter's `describe` lists all six abilities. Each maps to an artifact capability:
+
+| Ability | Capability |
+| --- | --- |
+| `ai` | `sample` |
+| `presence` | `room` |
+| `speech` | `tts` |
+| `dictation` | `dictation` |
+| `upload` | `assets` |
+| `connectors` | `mcp`, with each server and its tools |
+
+The manifest owns these six capabilities. A publish declares exactly the ones the request's `abilities` map to and keeps every other capability the page has, such as `db`, `user` or `ui`. Removing a feature from the manifest removes its capability at the next publish, and a capability added by hand, such as `sample`, is removed too. The adapter never opens uploads to Contributors or declares open room topics.
+
+`status` reads the artifact's declaration and compares it with the request. When they differ, it reports a digest no build has, so `plan` lists a publish. This catches a declaration changed by hand, and a publish that stopped between its two writes.
+
 ### How the adapter knows what the artifact holds
 
 `list_files` gives each file's path and SHA-256, so `status` computes the build digest from them, and no file's content passes through the agent. Before it reports, publishes or reads rows, the adapter checks that the artifact is your own and has the configured title, so a record changed in a pull request cannot point a publish at another artifact.
 
-A publish reads the artifact again and stops when it no longer shows the digest `plan` saw. It then calls `publish_files` with the version it read as `base_version` and `mode: "replace"`, so a change made in between is refused by the host, and files the build no longer holds are removed. Without a record or `SITESYNC_CLAUDE_SLUG`, a publish only creates a new artifact: when one of your artifacts already has the title, it stops and asks for the slug.
+A publish reads the artifact again and stops when it no longer shows the digest `plan` saw, before it writes anything. For an existing artifact, it then declares the capabilities with `declare_capabilities`, and calls `publish_files` with the version the declaration returned as `base_version` and `mode: "replace"`, so a change made in between is refused by the host, and files the build no longer holds are removed. A new artifact is published first and declared after, because a declaration needs an artifact. Without a record or `SITESYNC_CLAUDE_SLUG`, a publish only creates a new artifact: when one of your artifacts already has the title, it stops and asks for the slug.
 
 A page published as one HTML document lists `index.html` without a SHA-256. sitesync counts such a file with a hash of zeros, so the next `plan` publishes the build over it.
 
@@ -232,6 +253,12 @@ readers/<reader id>
 
 The record holds the Site's address and its project id as `host_id`. sitesync supports only addresses under `chatgpt.site`, and only a Site you own. It never changes who can see the Site; share it with the Sites plugin.
 
+### Features on a ChatGPT Site
+
+The adapter's `describe` lists `"abilities": ["ai"]`; it refuses any other ability in a request. A ChatGPT Site has no model of its own: the Site's server code calls a model with an API key that the Site's owner keeps as a Site secret. [Host abilities](abilities.md#the-chatgpt-route) describes the route and the key.
+
+sitesync never sets, reads or holds that key. A publish changes only the two marker variables below and keeps every other variable. If a saved `get_environment_variables` result shows the value of a secret, the adapter stops without repeating the value, and tells you to delete the work order folder, which now holds the value, and to rotate the key. See [Security](security.md#a-secret-in-a-work-order).
+
 ### How the adapter knows which build the Site serves
 
 No Sites tool reports a hash of a Site's files, so a publish leaves a marker in two plain environment variables on the Site: `SITESYNC_DIGEST`, the build's digest, and `SITESYNC_COMMIT`, the source commit the publish pushed. `status` reports the marker only when the Site's latest saved version has that commit, and that version's deployment succeeded with the environment the marker is part of. Otherwise it reports a digest that no build has, so `plan` lists a publish. A version saved through the plugin by hand, or another change to the Site's environment variables, makes the next `plan` publish again.
@@ -286,13 +313,14 @@ Each request is one JSON object on one line. The adapter answers with one JSON o
 
 | Request | Answer |
 | --- | --- |
-| `{"v":1,"op":"describe"}` | `{"ok":true,"versions":[1],"publish":"files","access":["write","form"],"agent":false,"limits":{"bytes":20971520}}` |
-| `{"v":1,"op":"status","site":S,"copy":C,"record":R}` | `{"ok":true,"live":"sha256:…","address":"https://…","host_id":"…"}`, or `{"ok":true,"live":null}` when the host holds no copy |
-| `{"v":1,"op":"publish","site":S,"copy":C,"record":R,"dir":"/…/.sitesync/stage/C","digest":"sha256:…","from":"sha256:…"}` | `{"ok":true,"address":"https://…","host_id":"…"}` |
+| `{"v":1,"op":"describe"}` | `{"ok":true,"versions":[1],"publish":"files","access":["write","form"],"abilities":["ai"],"agent":false,"limits":{"bytes":20971520}}` |
+| `{"v":1,"op":"status","site":S,"copy":C,"record":R,"abilities":A}` | `{"ok":true,"live":"sha256:…","address":"https://…","host_id":"…"}`, or `{"ok":true,"live":null}` when the host holds no copy |
+| `{"v":1,"op":"publish","site":S,"copy":C,"record":R,"dir":"/…/.sitesync/stage/C","digest":"sha256:…","from":"sha256:…","abilities":A}` | `{"ok":true,"address":"https://…","host_id":"…"}` |
 | `{"v":1,"op":"pull","site":S,"copy":C,"record":R,"collection":"comments","kind":"append","cursor":null}` | `{"row":{…}}` lines, then `{"ok":true,"cursor":"…"}` for another page, or `{"ok":true,"cursor":null,"complete":true}` on the last |
 
 - `S` and `C` are the site and copy names from the manifest, so one adapter can serve several sites. `R` is the copy's record (below), or `null` before its first publish.
-- `describe` lists the protocol versions the adapter speaks, how the host takes a build (`publish`), the reader access it supports (`write` for a store the page writes to, `form` for an issue form), whether it needs an agent, and optional limits.
+- `describe` lists the protocol versions the adapter speaks, how the host takes a build (`publish`), the reader access it supports (`write` for a store the page writes to, `form` for an issue form), the abilities its host can serve (optional, from `ai`, `presence`, `speech`, `dictation`, `upload` and `connectors`), whether it needs an agent, and optional limits. An unknown or repeated ability is refused. An adapter without `abilities` serves none, so a copy whose features `use` one is refused in `check --adapters`, `plan` and `apply`, and is never published.
+- `A`, `abilities`, is sent only to an adapter whose `describe` holds `abilities`. It holds the abilities the copy's features `use`, merged, as `{"ai":{},"connectors":{"servers":[{"server":"Calendar","tools":["list_events"]}]}}`, with servers and tools sorted, and `{}` when the copy uses none. The adapter gives the copy exactly these abilities on its host and refuses one it does not serve.
 - `status` with `record: null` must still find a copy the adapter made earlier for this site and copy, so a publish that stopped before its record was written is found, not made twice. Name your copies so you can find them.
 - `live` is the build digest the host shows: SHA-256 over one line per file, `<path>\0<hex sha256 of the file>\n`, sorted by path. Compute it the same way from what the host serves, or keep it beside the copy when you publish.
 - `publish` gives a folder holding exactly the planned files. `from` is the digest `plan` saw (or `null`); a host that can update conditionally should use it, so a copy someone changed after `plan` is refused instead of overwritten.

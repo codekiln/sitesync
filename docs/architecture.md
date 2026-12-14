@@ -30,7 +30,7 @@ flowchart TB
 - **`crates/sitesync-claude`** is the Claude artifact adapter. It talks to no host: it answers with tool calls for an agent and reads the results the agent saves.
 - **`crates/sitesync-chatgpt`** is the ChatGPT Sites adapter. Like the Claude adapter, it answers with tool calls, here for a Codex session with the Sites plugin.
 - **`crates/sitesync-agent-step`** holds what the two agent-step adapters share: reading a request strictly, walking its rounds and checking each round holds the calls the adapter asks for, size limits per tool, and finding the JSON object a saved result starts with.
-- **`site/`** is the demo site. Each folder in it is a sitesync site, and `site/shared/sitesync.js` is the browser module a page uses to read rows and show each collection's fallback.
+- **`site/`** is the demo site. Each folder in it is a sitesync site, and `site/shared/sitesync.js` is the browser module a page uses to read rows, show each collection's fallback, and use a feature through its host.
 
 ## Library modules
 
@@ -67,11 +67,11 @@ flowchart TB
 | `json` | The only JSON reader and writer. It refuses fractions, duplicate keys, deep nesting and oversized input, and writes sorted keys with `<`, `>` and `&` escaped. |
 | `text` | Field patterns, a small regular-expression subset matched in linear time; whitespace trimming; the email mask; and cleaning adapter text before it is printed. |
 | `digest` | SHA-256, and the digest of a build folder. |
-| `manifest` | Parsing `sitesync.json` into types where a contradiction cannot be represented, such as a link with no reason. |
+| `manifest` | Parsing `sitesync.json` into types where a contradiction cannot be represented, such as a link with no reason, including each feature's ability and the merged abilities a copy uses. |
 | `merge` | The format of `data/<collection>.jsonl`, and merging one host's rows of one collection into it, with the removal guard. |
 | `git` | The few questions the core asks `git`, run with an argument list and a cleared environment. |
 | `record` | A copy's record, `records/<copy>.json`: the fixed keys and their checks. |
-| `site` | A site on disk: `check`, and `pull` from a rows file. |
+| `site` | A site on disk: `check`, including each `ai` feature's instructions file, and `pull` from a rows file. |
 | `protocol` | The messages between the core and an adapter, and the checks on every answer. |
 | `adapter` | Finding the adapters file, refusing unsafe ones, and running one request with a time limit. |
 | `agent` | Sending a request and, when the adapter needs an agent, writing the work order and continuing it with `resume`. |
@@ -118,6 +118,23 @@ flowchart TB
 ```
 
 A rerun after a crash is safe: `plan` sees a host that already shows the new build and only writes its missing record.
+
+### Features in plan and apply
+
+A copy whose features `use` an ability needs an adapter that serves it. `plan` checks every copy in scope before it asks any adapter for status, and `apply` checks again before each publish, so skipping `check` skips nothing.
+
+```mermaid
+flowchart TB
+  M["manifest: the abilities each copy uses,<br/>with connector grants merged and bounded"]
+  D["Ask each adapter to describe itself:<br/>the abilities its host serves"]
+  X["Refuse a copy that uses an ability<br/>its adapter does not serve"]
+  B["Refuse a build that uses features<br/>without the same sitesync.json"]
+  S["Send abilities in status and publish requests<br/>to adapters that list abilities"]
+  G["Print each publish's grants in the plan"]
+  M --> D --> X --> B --> S --> G
+```
+
+The adapter turns `abilities` into what its host needs, such as the Claude artifact's capability declaration. [Host abilities](abilities.md) covers what a page does with a feature at run time.
 
 ### The agent step
 

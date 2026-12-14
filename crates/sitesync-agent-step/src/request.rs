@@ -2,7 +2,7 @@
 
 use crate::session::{Flow, MAX_ERROR, cut, needs};
 use sitesync_sdk::json::{self, Limits, Value};
-use sitesync_sdk::manifest::valid_name;
+use sitesync_sdk::manifest::{Uses, valid_name};
 use sitesync_sdk::protocol::obj;
 use std::collections::BTreeMap;
 
@@ -20,6 +20,9 @@ const REQUEST_LIMITS: Limits = Limits {
 pub const COMMON: [&str; 6] = ["v", "op", "site", "copy", "record", "rounds"];
 /// The extra keys of a `publish` request.
 pub const PUBLISH: [&str; 3] = ["dir", "digest", "from"];
+/// The key `status` and `publish` requests carry to an adapter that lists
+/// abilities.
+pub const ABILITIES: &str = "abilities";
 /// The extra keys of a `pull` request.
 pub const PULL: [&str; 3] = ["collection", "kind", "cursor"];
 
@@ -64,6 +67,15 @@ pub fn text<'a>(o: &'a BTreeMap<String, Value>, k: &str) -> Result<&'a str, Stri
     opt_text(o, k)?.ok_or_else(|| format!("the request has no {k}"))
 }
 
+/// The abilities a `status` or `publish` request carries, checked strictly;
+/// none when the key is missing.
+pub fn abilities_of(o: &BTreeMap<String, Value>) -> Result<Uses, String> {
+    match o.get(ABILITIES) {
+        None => Ok(Uses::default()),
+        Some(v) => Uses::from_value(v).map_err(|e| format!("the request's {e}")),
+    }
+}
+
 /// The pull's `kind`: `append` or `state`.
 pub fn kind_of(o: &BTreeMap<String, Value>) -> Result<String, String> {
     match o.get("kind") {
@@ -96,8 +108,8 @@ pub fn parse(line: &str) -> Result<Request, String> {
     };
     match op.as_str() {
         "describe" => keys(&o, &["v", "op"])?,
-        "status" => keys(&o, &COMMON)?,
-        "publish" => keys(&o, &[&COMMON[..], &PUBLISH[..]].concat())?,
+        "status" => keys(&o, &[&COMMON[..], &[ABILITIES]].concat())?,
+        "publish" => keys(&o, &[&COMMON[..], &PUBLISH[..], &[ABILITIES]].concat())?,
         "pull" => keys(&o, &[&COMMON[..], &PULL[..]].concat())?,
         _ => return Err(format!("this adapter does not answer {op:?}")),
     }
@@ -178,6 +190,42 @@ mod tests {
         );
         assert!(
             parse(r#"{"v":1,"op":"status","site":"a","copy":"b","record":null,"token":"x"}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_status_or_publish_request_carries_checked_abilities() {
+        let r = parse(
+            r#"{"v":1,"op":"status","site":"a","copy":"b","record":null,"abilities":{"ai":{},"connectors":{"servers":[{"server":"Calendar","tools":["list_events"]}]}}}"#,
+        )
+        .unwrap();
+        let u = abilities_of(&r.obj).unwrap();
+        assert_eq!(u.text(), "ai, connectors: Calendar (list_events)");
+        let r = parse(r#"{"v":1,"op":"publish","site":"a","copy":"b","record":null,"dir":"/x","digest":"d","from":null,"abilities":{}}"#).unwrap();
+        assert!(abilities_of(&r.obj).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unknown_ability_in_a_request_is_refused() {
+        let r = parse(
+            r#"{"v":1,"op":"status","site":"a","copy":"b","record":null,"abilities":{"mind-reading":{}}}"#,
+        )
+        .unwrap();
+        assert!(abilities_of(&r.obj).unwrap_err().contains("mind-reading"));
+        let r = parse(
+            r#"{"v":1,"op":"status","site":"a","copy":"b","record":null,"abilities":{"ai":{"model":"large"}}}"#,
+        )
+        .unwrap();
+        assert!(abilities_of(&r.obj).unwrap_err().contains("no options"));
+        let r = parse(
+            r#"{"v":1,"op":"status","site":"a","copy":"b","record":null,"abilities":{"connectors":{"servers":[{"server":"Calendar","tools":["../list"]}]}}}"#,
+        )
+        .unwrap();
+        assert!(abilities_of(&r.obj).is_err());
+        // A pull carries no abilities.
+        assert!(
+            parse(r#"{"v":1,"op":"pull","site":"a","copy":"b","record":null,"collection":"c","kind":"append","cursor":null,"abilities":{}}"#)
                 .is_err()
         );
     }

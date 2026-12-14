@@ -331,6 +331,14 @@ mod tests {
         ] {
             parse(f).unwrap();
         }
+        let coach = parse(include_str!(
+            "../../../.github/ISSUE_TEMPLATE/coach-tip.yml"
+        ))
+        .unwrap();
+        for l in ["sitesync row", "site:coach", "collection:tips"] {
+            assert!(coach.labels.contains(&l.to_string()), "{l}");
+        }
+        assert_eq!(coach.elements[0].id, "text");
     }
 
     fn refused(src: &str) -> String {
