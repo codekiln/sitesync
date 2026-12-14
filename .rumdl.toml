@@ -1,0 +1,4 @@
+# Prose stays on one line per paragraph, so the line-length rule is off.
+[global]
+disable = ["MD013"]
+exclude = ["target", ".worktrees", "LICENSE-*"]

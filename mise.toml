@@ -1,0 +1,14 @@
+# Rust comes from rust-toolchain.toml through rustup; mise holds the other tools.
+[settings]
+# Record the exact versions resolved below in mise.lock.
+lockfile = true
+
+[tools]
+lefthook = "latest"
+rumdl = "latest"
+"npm:@fission-ai/openspec" = "latest"
+"npm:rulesync" = "latest"
+
+# Install the git hooks whenever mise enters this checkout.
+[hooks]
+enter = "lefthook install"
