@@ -1,0 +1,16 @@
+# Rust build output
+/target/
+
+# Worktrees for issue branches
+/.worktrees/
+
+# Machine-specific agent settings
+.claude/settings.local.json
+.claude/*.local.json
+.claude/*.local.md
+CLAUDE.local.md
+rulesync.local.jsonc
+
+# Editors and operating systems
+.DS_Store
+*.swp
