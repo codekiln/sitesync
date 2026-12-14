@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/codekiln/sitesync/actions/workflows/ci.yml/badge.svg)](https://github.com/codekiln/sitesync/actions/workflows/ci.yml)
 
-sitesync is a lightweight agent-neutral web application utility: a small command-line tool that works the same whether a person, a CI job or any AI engine runs it. It is designed to publish one web application to several hosts, such as GitHub Pages, Claude artifacts and ChatGPT Sites, and to keep the data its readers write in git.
+sitesync is a lightweight agent-neutral web application utility: a small command-line tool that works the same whether a person, a CI job or any AI agent runs it. It is designed to publish one web application to several hosts, such as GitHub Pages, Claude artifacts and ChatGPT Sites, and to keep the data its readers write in git.
 
 It is for people who publish a small interactive site in more than one place and want the readers' comments, scores or votes from every published copy kept in a repository they control. Each site declares its rules in one file, the manifest. sitesync checks a site against its manifest and merges rows that readers wrote on a host into the site's files; you commit them on a branch and merge them through a pull request.
 
-**Status:** early. `check`, and `pull` from a rows file you save yourself, work today. Publishing to hosts and reading rows from them are planned; see [What works and what does not](#what-works-and-what-does-not).
+**Status:** early. `check` works today, and so does `pull` from a rows file you save yourself. Publishing to hosts and reading rows from them are planned; see [What works and what does not](#what-works-and-what-does-not).
 
 [See the demo site](https://codekiln.github.io/sitesync/): a chat app, a game and a document editor, each built as a sitesync site.
 
@@ -21,15 +21,20 @@ cargo build --release --locked
 ./target/release/sitesync check site/chat
 ```
 
-`check` prints each collection of rows the site declares, what a reader can do with it on each copy, and how many rows git holds from each origin. Its last line is `check chat: ok`, where `chat` is the site's name from its manifest. When rows break the manifest, it prints one `problem:` line for each, ends with `check chat: 2 problems`, and exits with status 1. A file it cannot read at all, such as a rows file with a malformed line, stops it with a `sitesync:` error and status 2.
+`check` prints each collection of rows the site declares, what a reader can do with it on each copy, and how many rows git holds from each host, or from git. Its last line is `check chat: ok`, where `chat` is the site's name from its manifest. When rows break the manifest, it prints one `problem:` line for each, ends with a count such as `check chat: 2 problems`, and exits with status 1. A file it cannot read at all, such as a rows file with a malformed line, stops it with a `sitesync:` error and status 2.
 
-To check your own site, pass its folder: a folder with `sitesync.json` and `data/`.
+To check your own site, pass its folder: a folder with `sitesync.json`, and `data/` once it holds rows. [The manifest](docs/manifest.md) lists every key `sitesync.json` may hold.
 
-`pull` merges one host's rows of one collection from a JSON file into the site's `data/` folder. Until host adapters exist, you save that file yourself in the format [Rows in git](docs/rows.md#how-pull-merges) describes:
+`pull` merges one host's rows of one collection from a JSON file into the site's `data/` folder. Until sitesync can read rows from a host, you save that file yourself in the format [Rows in git](docs/rows.md#how-pull-merges) describes:
 
 ```sh
+cat > rows.json <<'JSON'
+[{"id": "c-201", "channel": "git:general", "text": "Hello from a pulled row.", "author_name": "Sam", "created_at": "2026-12-14T10:00:00Z"}]
+JSON
 ./target/release/sitesync pull site/chat --from chatgpt --collection messages rows.json
 ```
+
+Each row needs an `id`; a row without one is skipped.
 
 Run `sitesync help pull` for the options.
 
@@ -44,7 +49,7 @@ Each site has one manifest, `sitesync.json`. It lists the site's copies and each
 
 Rows live in git as `data/<collection>.jsonl`, one row per line, each keyed by the host it came from and its id there. Only a pull from a host can add or change that host's rows, so `pull` never has to choose between two hosts' versions of one row.
 
-sitesync will reach each host through an adapter: a separate program that publishes to and reads from one host and holds that host's credentials. The core opens no network connection and holds no credential, and adding a host means adding an adapter, not changing the core.
+sitesync will reach each host through an adapter: a separate program that publishes to and reads from one host and holds that host's credentials. The library and CLI open no network connection and hold no credential, and adding a host means adding an adapter, not changing them.
 
 - [The manifest](docs/manifest.md): every key a manifest may hold.
 - [Rows in git](docs/rows.md): the row format and how `pull` merges.
@@ -69,7 +74,7 @@ The design behind the parts in this table is the report [A Rust CLI to publish a
 
 ## Dependencies
 
-The library (`crates/sitesync-sdk`) and the command-line tool (`crates/sitesync`) use the Rust standard library and no third-party packages, which Rust calls crates. [CI](https://github.com/codekiln/sitesync/actions/workflows/ci.yml) fails when the dependency tree holds any other package. [Security](docs/security.md) explains why.
+The library (`crates/sitesync-sdk`) and the command-line tool (`crates/sitesync`) use the Rust standard library and no third-party packages, which Rust calls crates, so no outside code runs when sitesync is built or run. [CI](https://github.com/codekiln/sitesync/actions/workflows/ci.yml) fails when the dependency tree holds any other package. [Security](docs/security.md) explains why.
 
 ## Contributing
 
