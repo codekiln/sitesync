@@ -6,6 +6,7 @@
 //! the manifest parser has already checked, and a symbolic link where a
 //! folder or a rows file belongs is refused.
 
+use crate::git::{Git, refuse_default_branch};
 use crate::json::{self, Value};
 use crate::manifest::{self, Access, Collection, GIT_ORIGIN, Kind, Manifest, Reach, valid_name};
 use crate::merge::{self, Pull, Row};
@@ -203,6 +204,7 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
             }
         }
     }
+    problems.extend(crate::record::check(site)?);
     Ok(CheckReport {
         site: m.site.clone(),
         copies: m.copies.clone(),
@@ -267,6 +269,10 @@ pub struct PullFrom<'a> {
     pub file: &'a Path,
     pub complete: bool,
     pub allow_removal: bool,
+    /// The checkout's git, to refuse the default branch.
+    pub git: &'a Git,
+    /// `--default-branch`; otherwise `refs/remotes/origin/HEAD`.
+    pub default_branch: Option<&'a str>,
 }
 
 /// The result of a pull, after the rows file was written.
@@ -301,26 +307,146 @@ fn collection_of(p: &PullFrom) -> Result<String, String> {
         })
 }
 
-/// Merge one host's rows into `data/<collection>.jsonl`.
-pub fn pull(site: &Site, p: &PullFrom) -> Result<PullReport, String> {
-    let m = &site.manifest;
-    if p.host == GIT_ORIGIN {
+/// Refuse a host that is not one of the site's copies.
+pub fn check_host(m: &Manifest, host: &str) -> Result<(), String> {
+    if host == GIT_ORIGIN {
         return Err("rows written in git are edited in git, not pulled".into());
     }
-    if !m.copies.iter().any(|c| c == p.host) {
+    if !m.copies.iter().any(|c| c == host) {
         return Err(format!(
             "{}: not one of the copies ({})",
-            quoted(p.host),
+            quoted(host),
             m.copies.join(", ")
         ));
     }
-    let collection = collection_of(p)?;
+    Ok(())
+}
+
+/// A merged collection, checked and ready to write.
+pub struct Prepared {
+    pub report: PullReport,
+    text: Option<String>,
+}
+
+/// Merge one host's rows of one collection in memory. Nothing is written.
+pub fn prepare(
+    site: &Site,
+    collection: &str,
+    host: &str,
+    input: &[Value],
+    complete: bool,
+    allow_removal: bool,
+) -> Result<Prepared, String> {
+    let m = &site.manifest;
     let col = m
         .collections
-        .get(&collection)
-        .ok_or_else(|| format!("{}: not a collection in the manifest", quoted(&collection)))?;
+        .get(collection)
+        .ok_or_else(|| format!("{}: not a collection in the manifest", quoted(collection)))?;
+    let path = site.rows_path(collection)?;
+    let (existing, old_text) = site.load_rows(collection)?;
+    let out = merge::merge(
+        existing,
+        input,
+        &Pull {
+            col,
+            host,
+            complete,
+            allow_removal,
+        },
+    )
+    .map_err(|e| format!("{collection}: {e}"))?;
+    let by_id: BTreeMap<String, &Row> = out.rows.iter().map(|r| (row_str(r, "id"), r)).collect();
+    let pick = |ids: &[String]| ids.iter().map(|id| by_id[id].clone()).collect();
+    let new_text = merge::write_rows(&out.rows);
+    let unchanged = new_text == old_text && path.exists();
+    Ok(Prepared {
+        report: PullReport {
+            site: m.site.clone(),
+            collection: collection.to_string(),
+            host: host.to_string(),
+            rows_in: input.len(),
+            new: pick(&out.new),
+            changed: pick(&out.changed),
+            removed: out.removed.clone(),
+            skipped: out.skipped.clone(),
+            path,
+            written: if unchanged {
+                None
+            } else {
+                Some(out.rows.len())
+            },
+        },
+        text: if unchanged { None } else { Some(new_text) },
+    })
+}
+
+/// Write `body` to `tmp`, a new file, then rename it over `path`.
+pub fn write_new_then_rename(tmp: &Path, path: &Path, body: &str) -> Result<(), String> {
+    use std::io::Write;
+    if let Ok(m) = fs::symlink_metadata(tmp)
+        && m.is_file()
+    {
+        // Left by a run that stopped before its rename.
+        let _ = fs::remove_file(tmp);
+    }
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    f.write_all(body.as_bytes())
+        .and_then(|_| f.sync_all())
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    fs::rename(tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Write every merged collection: all temporary files first, then all the
+/// renames, so a failure while writing leaves every rows file as it was.
+pub fn write_prepared(site: &Site, all: Vec<Prepared>) -> Result<Vec<PullReport>, String> {
     let data = site.data_dir()?;
-    let path = site.rows_path(&collection)?;
+    if all.iter().any(|p| p.text.is_some()) && !data.exists() {
+        fs::create_dir(&data).map_err(|e| format!("{}: {e}", data.display()))?;
+    }
+    let mut staged = Vec::new();
+    for p in &all {
+        if let Some(text) = &p.text {
+            let tmp = data.join(format!(".{}.jsonl.tmp", p.report.collection));
+            if let Ok(m) = fs::symlink_metadata(&tmp)
+                && m.is_file()
+            {
+                let _ = fs::remove_file(&tmp);
+            }
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|e| format!("{}: {e}", tmp.display()))?;
+            f.write_all(text.as_bytes())
+                .and_then(|_| f.sync_all())
+                .map_err(|e| format!("{}: {e}", tmp.display()))?;
+            staged.push((tmp, p.report.path.clone()));
+        }
+    }
+    for (tmp, path) in staged {
+        fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(all.into_iter().map(|p| p.report).collect())
+}
+
+/// Merge one host's rows from a file into `data/<collection>.jsonl`.
+pub fn pull(site: &Site, p: &PullFrom) -> Result<PullReport, String> {
+    refuse_default_branch(p.git, p.default_branch, "pull")?;
+    let m = &site.manifest;
+    check_host(m, p.host)?;
+    let collection = collection_of(p)?;
+    if !m.collections.contains_key(&collection) {
+        return Err(format!(
+            "{}: not a collection in the manifest",
+            quoted(&collection)
+        ));
+    }
+    site.rows_path(&collection)?;
     let raw = json::parse_bytes(&read_limited(p.file)?, json::LIMITS)
         .map_err(|e| format!("{}: {e}", p.file.display()))?;
     let shape = || {
@@ -343,51 +469,19 @@ pub fn pull(site: &Site, p: &PullFrom) -> Result<PullReport, String> {
         }
         _ => return Err(shape()),
     };
-    let (existing, old_text) = site.load_rows(&collection)?;
-    let out = merge::merge(
-        existing,
+    let prepared = prepare(
+        site,
+        &collection,
+        p.host,
         &input,
-        &Pull {
-            col,
-            host: p.host,
-            complete: p.complete || said_complete,
-            allow_removal: p.allow_removal,
-        },
-    )?;
-    let by_id: BTreeMap<String, &Row> = out.rows.iter().map(|r| (row_str(r, "id"), r)).collect();
-    let pick = |ids: &[String]| ids.iter().map(|id| by_id[id].clone()).collect();
-    let new_text = merge::write_rows(&out.rows);
-    let mut report = PullReport {
-        site: m.site.clone(),
-        collection: collection.clone(),
-        host: p.host.to_string(),
-        rows_in: input.len(),
-        new: pick(&out.new),
-        changed: pick(&out.changed),
-        removed: out.removed.clone(),
-        skipped: out.skipped.clone(),
-        path: path.clone(),
-        written: None,
-    };
-    if new_text == old_text && path.exists() {
-        return Ok(report);
-    }
-    if !data.exists() {
-        fs::create_dir(&data).map_err(|e| format!("{}: {e}", data.display()))?;
-    }
-    let tmp = data.join(format!(".{collection}.jsonl.tmp"));
-    {
-        use std::io::Write;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(new_text.as_bytes())
-            .and_then(|_| f.sync_all())
-            .map_err(|e| format!("{}: {e}", tmp.display()))?;
-    }
-    fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-    report.written = Some(out.rows.len());
-    Ok(report)
+        p.complete || said_complete,
+        p.allow_removal,
+    )
+    .map_err(|e| {
+        e.strip_prefix(&format!("{collection}: "))
+            .unwrap_or(&e)
+            .to_string()
+    })?;
+    let mut reports = write_prepared(site, vec![prepared])?;
+    Ok(reports.remove(0))
 }

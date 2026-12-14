@@ -1,0 +1,532 @@
+//! The messages between the core and a host adapter.
+//!
+//! The core writes one request line to the adapter and reads its answer:
+//! zero or more `{"row": …}` lines for a `pull`, then exactly one line with
+//! an `ok` key, then nothing. Every line is one JSON object read with the
+//! strict reader, and a key the protocol does not define is an error. Every
+//! text an adapter supplies is treated as hostile: an address or a host id
+//! that reaches git must match a narrow pattern, and text the core prints
+//! goes through [`crate::text::printable`].
+
+use crate::json::{self, Limits, Value};
+use crate::manifest::{Collection, Kind, RESERVED};
+use crate::text::printable;
+use std::collections::BTreeMap;
+
+/// The protocol versions this core speaks.
+pub const VERSIONS: [i64; 1] = [1];
+/// The longest answer line.
+pub const MAX_LINE: usize = 16 << 20;
+/// The deepest nesting in an answer line.
+pub const MAX_DEPTH: usize = 32;
+/// The longest error text in an `ok:false` answer.
+pub const MAX_ERROR: usize = 4096;
+/// The most rows one collection's pull may return, over all its pages.
+pub const MAX_ROWS: usize = 100_000;
+/// The most bytes of row lines one collection's pull may return.
+pub const MAX_PULL_BYTES: usize = 256 << 20;
+/// The most pages one collection's pull may take.
+pub const MAX_PAGES: usize = 1000;
+/// The longest cursor.
+pub const MAX_CURSOR: usize = 4096;
+/// The most tool calls in one agent round.
+pub const MAX_CALLS: usize = 20;
+/// The most agent rounds one request may take.
+pub const MAX_ROUNDS: usize = 10;
+/// The largest saved result of one tool call.
+pub const MAX_RESULT: usize = 16 << 20;
+/// The most bytes of an adapter's standard output the core keeps.
+pub const MAX_OUTPUT: usize = MAX_PULL_BYTES + MAX_LINE;
+
+const LINE_LIMITS: Limits = Limits {
+    max_bytes: MAX_LINE,
+    max_depth: MAX_DEPTH,
+    max_values: 1_000_000,
+};
+
+/// The request an answer belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Describe,
+    Status,
+    Publish,
+    Pull,
+}
+
+impl Op {
+    pub fn name(self) -> &'static str {
+        match self {
+            Op::Describe => "describe",
+            Op::Status => "status",
+            Op::Publish => "publish",
+            Op::Pull => "pull",
+        }
+    }
+    pub fn from_name(s: &str) -> Option<Op> {
+        match s {
+            "describe" => Some(Op::Describe),
+            "status" => Some(Op::Status),
+            "publish" => Some(Op::Publish),
+            "pull" => Some(Op::Pull),
+            _ => None,
+        }
+    }
+}
+
+/// An `https` URL of at most 2,048 printable ASCII bytes with no user,
+/// password, query string, fragment or space.
+pub fn valid_address(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    s.len() <= 2048
+        && !host.is_empty()
+        && s.bytes().all(|b| b.is_ascii_graphic())
+        && !s.contains(['?', '#', '@', '\\'])
+}
+
+/// `[A-Za-z0-9._:-]{1,200}`.
+pub fn valid_host_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// `sha256:` and 64 lowercase hexadecimal digits.
+pub fn valid_digest(s: &str) -> bool {
+    s.strip_prefix("sha256:").is_some_and(|h| {
+        h.len() == 64
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// A tool name in an agent call: `[A-Za-z0-9._-]{1,128}`.
+pub fn valid_tool(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// What an adapter says about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Describe {
+    pub versions: Vec<i64>,
+    pub publish: String,
+    pub access: Vec<String>,
+    pub agent: bool,
+    pub limit_bytes: Option<i64>,
+}
+
+impl Describe {
+    /// The highest version both sides speak.
+    pub fn version(&self) -> Option<i64> {
+        self.versions
+            .iter()
+            .filter(|v| VERSIONS.contains(v))
+            .max()
+            .copied()
+    }
+}
+
+/// A copy the host holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Live {
+    pub digest: String,
+    pub address: String,
+    pub host_id: String,
+}
+
+/// One tool call an adapter needs an agent to make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub tool: String,
+    pub args: Value,
+}
+
+impl Call {
+    pub fn to_value(&self) -> Value {
+        obj([
+            ("tool", Value::Str(self.tool.clone())),
+            ("args", self.args.clone()),
+        ])
+    }
+    pub fn from_value(v: &Value) -> Result<Call, String> {
+        let o = keys(v, "a call", &["tool", "args"], &["tool", "args"])?;
+        let tool = match &o["tool"] {
+            Value::Str(t) if valid_tool(t) => t.clone(),
+            _ => return Err("a call's tool is not a tool name".into()),
+        };
+        let args = match &o["args"] {
+            a @ Value::Obj(_) => a.clone(),
+            _ => return Err("a call's args is not an object".into()),
+        };
+        Ok(Call { tool, args })
+    }
+}
+
+/// One page of a pull.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    /// The rows as the adapter sent them, each already checked.
+    pub rows: Vec<Value>,
+    /// The bytes of the row lines.
+    pub bytes: usize,
+    pub cursor: Option<String>,
+    pub complete: bool,
+}
+
+/// A checked answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Describe(Describe),
+    Status(Option<Live>),
+    Published {
+        address: String,
+        host_id: String,
+    },
+    Page(Page),
+    Needs(Vec<Call>),
+    /// `ok:false`, with the error text made printable.
+    Failed(String),
+}
+
+/// An object from key and value pairs.
+pub fn obj<const N: usize>(pairs: [(&str, Value); N]) -> Value {
+    Value::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+fn keys<'a>(
+    v: &'a Value,
+    what: &str,
+    allowed: &[&str],
+    required: &[&str],
+) -> Result<&'a BTreeMap<String, Value>, String> {
+    let Value::Obj(o) = v else {
+        return Err(format!("{what} is not an object"));
+    };
+    if let Some(k) = o.keys().find(|k| !allowed.contains(&k.as_str())) {
+        return Err(format!(
+            "{what} has the unknown key {}",
+            crate::site::quoted(&printable(k))
+        ));
+    }
+    if let Some(k) = required.iter().find(|k| !o.contains_key(**k)) {
+        return Err(format!("{what} has no {k}"));
+    }
+    Ok(o)
+}
+
+fn text<'a>(o: &'a BTreeMap<String, Value>, k: &str, what: &str) -> Result<&'a str, String> {
+    match o.get(k) {
+        Some(Value::Str(s)) => Ok(s),
+        _ => Err(format!("{what}: {k} is not text")),
+    }
+}
+
+fn address_and_id(o: &BTreeMap<String, Value>, what: &str) -> Result<(String, String), String> {
+    let address = text(o, "address", what)?;
+    if !valid_address(address) {
+        return Err(format!(
+            "{what}: the address is not a plain https URL without a user, query string or fragment"
+        ));
+    }
+    let host_id = text(o, "host_id", what)?;
+    if !valid_host_id(host_id) {
+        return Err(format!(
+            "{what}: the host_id is not [A-Za-z0-9._:-]{{1,200}}"
+        ));
+    }
+    Ok((address.to_string(), host_id.to_string()))
+}
+
+/// Check one pull row: `{"id", "at", "author": {"id", "name"}, "fields"}`.
+pub fn check_row(v: &Value) -> Result<(), String> {
+    let o = keys(v, "a row", &["id", "at", "author", "fields"], &["id"])?;
+    match o.get("id") {
+        Some(Value::Str(s)) if !s.is_empty() => {}
+        _ => return Err("a row's id is not text".into()),
+    }
+    match o.get("at") {
+        None | Some(Value::Null | Value::Str(_)) => {}
+        _ => return Err("a row's at is not text".into()),
+    }
+    match o.get("author") {
+        None | Some(Value::Null) => {}
+        Some(a) => {
+            let a = keys(a, "a row's author", &["id", "name"], &[])?;
+            if a.values()
+                .any(|x| !matches!(x, Value::Str(_) | Value::Null))
+            {
+                return Err("a row's author holds something other than text".into());
+            }
+        }
+    }
+    match o.get("fields") {
+        None | Some(Value::Obj(_)) => Ok(()),
+        _ => Err("a row's fields is not an object".into()),
+    }
+}
+
+/// Map a checked pull row to the merge's input: `id` stays `id` (the merge
+/// makes it the host id), `at` becomes `created_at`, the author's id and
+/// name become `author_id` and `author_name`, and `fields` gives the
+/// collection's fields. A field that takes a name the merge stamps is
+/// dropped, so a row cannot set its own origin.
+pub fn row_to_input(row: &Value, col: &Collection) -> Value {
+    let Value::Obj(o) = row else {
+        return Value::Null;
+    };
+    let mut out = BTreeMap::new();
+    if let Some(Value::Obj(f)) = o.get("fields") {
+        for (k, v) in f {
+            if !RESERVED.contains(&k.as_str()) && col.fields.iter().any(|(n, _)| n == k) {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    if let Some(v) = o.get("id") {
+        out.insert("id".into(), v.clone());
+    }
+    if let Some(v @ Value::Str(_)) = o.get("at") {
+        out.insert("created_at".into(), v.clone());
+    }
+    if let Some(Value::Obj(a)) = o.get("author") {
+        if let Some(v @ Value::Str(_)) = a.get("id") {
+            out.insert("author_id".into(), v.clone());
+        }
+        if let Some(v @ Value::Str(_)) = a.get("name") {
+            out.insert("author_name".into(), v.clone());
+        }
+    }
+    Value::Obj(out)
+}
+
+/// The `kind` a pull request carries.
+pub fn kind_name(k: Kind) -> &'static str {
+    match k {
+        Kind::Append => "append",
+        Kind::State => "state",
+    }
+}
+
+/// Read an adapter's whole standard output as the answer to `op`.
+pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
+    if out.is_empty() {
+        return Err("the adapter wrote no answer (no ok line)".into());
+    }
+    let body = out.strip_suffix(b"\n").unwrap_or(out);
+    let lines: Vec<&[u8]> = body.split(|b| *b == b'\n').collect();
+    let mut rows = Vec::new();
+    let mut bytes = 0usize;
+    let mut last: Option<Value> = None;
+    for (n, line) in lines.iter().enumerate() {
+        let at = format!("answer line {}", n + 1);
+        if line.len() > MAX_LINE {
+            return Err(format!("{at} is over {MAX_LINE} bytes"));
+        }
+        let v = json::parse_bytes(line, LINE_LIMITS).map_err(|e| format!("{at}: {e}"))?;
+        let Value::Obj(o) = &v else {
+            return Err(format!("{at} is not an object"));
+        };
+        if o.contains_key("ok") {
+            if last.is_some() {
+                return Err(format!("{at}: a second ok line"));
+            }
+            last = Some(v);
+            continue;
+        }
+        if last.is_some() {
+            return Err(format!("{at}: output after the ok line"));
+        }
+        if !o.contains_key("row") {
+            return Err(format!("{at}: neither a row nor an ok line"));
+        }
+        if op != Op::Pull {
+            return Err(format!("{at}: a row in the answer to {}", op.name()));
+        }
+        let o = keys(&v, &at, &["row"], &["row"])?;
+        check_row(&o["row"]).map_err(|e| format!("{at}: {e}"))?;
+        bytes += line.len() + 1;
+        rows.push(o["row"].clone());
+        if rows.len() > MAX_ROWS {
+            return Err(format!("the answer holds more than {MAX_ROWS} rows"));
+        }
+    }
+    let Some(last) = last else {
+        return Err("the answer has no ok line".into());
+    };
+    let what = format!("the {} answer", op.name());
+    let Value::Obj(o) = &last else {
+        unreachable!("checked above")
+    };
+    match o.get("ok") {
+        Some(Value::Bool(false)) => {
+            let o = keys(&last, &what, &["ok", "error"], &["ok", "error"])?;
+            let e = text(o, "error", &what)?;
+            if e.len() > MAX_ERROR {
+                return Err(format!("{what}: the error is over {MAX_ERROR} bytes"));
+            }
+            return Ok(Answer::Failed(printable(e)));
+        }
+        Some(Value::Bool(true)) => {}
+        _ => return Err(format!("{what}: ok is not true or false")),
+    }
+    if o.contains_key("needs") {
+        if op == Op::Describe {
+            return Err("the describe answer asks for an agent".into());
+        }
+        if !rows.is_empty() {
+            return Err(format!("{what} holds rows and needs together"));
+        }
+        let o = keys(&last, &what, &["ok", "needs"], &["ok", "needs"])?;
+        let Value::Arr(list) = &o["needs"] else {
+            return Err(format!("{what}: needs is not a list"));
+        };
+        if list.is_empty() || list.len() > MAX_CALLS {
+            return Err(format!("{what}: needs must hold 1 to {MAX_CALLS} calls"));
+        }
+        let calls = list
+            .iter()
+            .map(Call::from_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("{what}: {e}"))?;
+        return Ok(Answer::Needs(calls));
+    }
+    match op {
+        Op::Describe => {
+            let o = keys(
+                &last,
+                &what,
+                &["ok", "versions", "publish", "access", "agent", "limits"],
+                &["ok", "versions", "publish", "access", "agent"],
+            )?;
+            let versions = match &o["versions"] {
+                Value::Arr(a) if !a.is_empty() && a.len() <= 16 => a
+                    .iter()
+                    .map(|x| match x {
+                        Value::Int(n) if *n > 0 => Ok(*n),
+                        _ => Err(format!(
+                            "{what}: versions holds something other than a version"
+                        )),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                _ => return Err(format!("{what}: versions is not a list of versions")),
+            };
+            let publish = text(o, "publish", &what)?;
+            if !crate::manifest::valid_name(publish) {
+                return Err(format!("{what}: publish is not a name"));
+            }
+            let access = match &o["access"] {
+                Value::Arr(a) => a
+                    .iter()
+                    .map(|x| match x {
+                        Value::Str(s) if s == "write" || s == "form" => Ok(s.clone()),
+                        _ => Err(format!(
+                            "{what}: access holds something other than write or form"
+                        )),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                _ => return Err(format!("{what}: access is not a list")),
+            };
+            let agent = match &o["agent"] {
+                Value::Bool(b) => *b,
+                _ => return Err(format!("{what}: agent is not true or false")),
+            };
+            let limit_bytes = match o.get("limits") {
+                None => None,
+                Some(l) => {
+                    let l = keys(l, &format!("{what}: limits"), &["bytes"], &[])?;
+                    match l.get("bytes") {
+                        None => None,
+                        Some(Value::Int(n)) if *n > 0 => Some(*n),
+                        _ => return Err(format!("{what}: limits.bytes is not a positive integer")),
+                    }
+                }
+            };
+            Ok(Answer::Describe(Describe {
+                versions,
+                publish: publish.to_string(),
+                access,
+                agent,
+                limit_bytes,
+            }))
+        }
+        Op::Status => match o.get("live") {
+            Some(Value::Null) => {
+                keys(&last, &what, &["ok", "live"], &["ok", "live"])?;
+                Ok(Answer::Status(None))
+            }
+            Some(Value::Str(d)) => {
+                let o = keys(
+                    &last,
+                    &what,
+                    &["ok", "live", "address", "host_id"],
+                    &["ok", "live", "address", "host_id"],
+                )?;
+                if !valid_digest(d) {
+                    return Err(format!("{what}: live is not a sha256 digest"));
+                }
+                let (address, host_id) = address_and_id(o, &what)?;
+                Ok(Answer::Status(Some(Live {
+                    digest: d.clone(),
+                    address,
+                    host_id,
+                })))
+            }
+            _ => Err(format!("{what}: live is not a digest or null")),
+        },
+        Op::Publish => {
+            let o = keys(
+                &last,
+                &what,
+                &["ok", "address", "host_id"],
+                &["ok", "address", "host_id"],
+            )?;
+            let (address, host_id) = address_and_id(o, &what)?;
+            Ok(Answer::Published { address, host_id })
+        }
+        Op::Pull => {
+            let o = keys(
+                &last,
+                &what,
+                &["ok", "cursor", "complete"],
+                &["ok", "cursor"],
+            )?;
+            let (cursor, complete) = match (&o["cursor"], o.get("complete")) {
+                (Value::Null, Some(Value::Bool(c))) => (None, *c),
+                (Value::Null, None) => {
+                    return Err(format!(
+                        "{what}: the last page must say whether it is complete"
+                    ));
+                }
+                (Value::Null, Some(_)) => {
+                    return Err(format!("{what}: complete is not true or false"));
+                }
+                (Value::Str(c), None) => {
+                    if c.is_empty() || c.len() > MAX_CURSOR {
+                        return Err(format!(
+                            "{what}: the cursor is empty or over {MAX_CURSOR} bytes"
+                        ));
+                    }
+                    (Some(c.clone()), false)
+                }
+                (Value::Str(_), Some(_)) => {
+                    return Err(format!(
+                        "{what}: says complete on a page that still has a cursor"
+                    ));
+                }
+                _ => return Err(format!("{what}: cursor is not text or null")),
+            };
+            Ok(Answer::Page(Page {
+                rows,
+                bytes,
+                cursor,
+                complete,
+            }))
+        }
+    }
+}
