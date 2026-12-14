@@ -8,3 +8,6 @@
 
 /// The version of this library.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub mod json;
+pub mod text;
