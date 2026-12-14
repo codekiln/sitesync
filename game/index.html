@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="sitesync-copy" content="pages">
+  <meta name="sitesync-forms" content="https://github.com/codekiln/sitesync/issues/new">
+  <link rel="icon" href="data:,">
+  <title>Ember Ferry: sitesync game demo</title>
+  <link rel="stylesheet" href="shared/site.css">
+  <link rel="stylesheet" href="game.css">
+</head>
+<body>
+  <header class="site-head">
+    <a class="home" href="../">sitesync</a>
+    <span class="sitesync-muted">game demo</span>
+    <a href="https://github.com/codekiln/sitesync/tree/main/site/game">Source on GitHub</a>
+  </header>
+  <main>
+    <h1>Ember Ferry</h1>
+    <p>Steer a small ferry down a river at night. Catch embers to keep the ferry's lamp burning and to score; dodge the drifting logs, which knock fuel out of the lamp. The lamp burns down on its own, and the game ends when it goes out. Every 15 seconds the river runs faster.</p>
+
+    <div class="game-layout">
+      <section class="card play" aria-labelledby="play-head">
+        <h2 id="play-head" class="visually-hidden">Play</h2>
+        <div class="stage">
+          <canvas id="river" width="480" height="400" tabindex="0"
+            aria-label="Ember Ferry game area. Use the left and right arrow keys to steer, and space to start or pause."></canvas>
+        </div>
+        <p class="status" id="status" aria-live="polite">Press space or Start to play.</p>
+        <div class="controls">
+          <button type="button" id="left" class="steer" aria-label="Steer left">&#9664; Left</button>
+          <button type="button" id="start">Start</button>
+          <button type="button" id="right" class="steer" aria-label="Steer right">Right &#9654;</button>
+        </div>
+        <p class="sitesync-muted keys">Keyboard: left and right arrows (or A and D) steer; space starts, pauses and restarts. Touch: hold the Left and Right buttons, or drag across the river.</p>
+        <div id="save" class="save" hidden>
+          <h3>Save your score</h3>
+          <p id="final"></p>
+          <div id="save-box"></div>
+        </div>
+      </section>
+
+      <div class="side">
+        <section class="card" aria-labelledby="scores-head">
+          <h2 id="scores-head">Top scores</h2>
+          <div id="scores"><p class="sitesync-muted">Loading scores...</p></div>
+        </section>
+
+        <section class="card" aria-labelledby="tips-head">
+          <h2 id="tips-head">Player tips</h2>
+          <ul id="tips" class="tips"><li class="sitesync-muted">Loading tips...</li></ul>
+          <h3>Send a tip</h3>
+          <label for="tip-text">Your tip (up to 280 characters)</label>
+          <textarea id="tip-text" rows="3" maxlength="280"></textarea>
+          <p class="sitesync-muted" id="tip-count">0 / 280</p>
+          <div id="tip-box"></div>
+        </section>
+      </div>
+    </div>
+
+    <section class="card">
+      <details class="model">
+        <summary>How this demo uses sitesync</summary>
+        <p>The game itself runs in the browser and stores nothing. Two kinds of row go through sitesync, as the site's <code>sitesync.json</code> declares:</p>
+        <ul>
+          <li><strong>scores</strong>: a player's name, score and level after a game. A Claude artifact or ChatGPT Site copy saves them. This GitHub Pages copy cannot store a row, and a score typed into an issue form cannot be checked against a played game, so this copy does not save scores.</li>
+          <li><strong>tips</strong>: a short tip for other players. On this copy the "Send a tip" box opens a GitHub issue form with the tip filled in, and a later pull brings it into git.</li>
+        </ul>
+        <p>Every row shown above comes from <code>data/scores.jsonl</code> or <code>data/tips.jsonl</code> in git, labeled with the copy it came from. The sample rows are made up.</p>
+        <div id="model"></div>
+      </details>
+    </section>
+  </main>
+  <script type="module" src="game.js"></script>
+</body>
+</html>
