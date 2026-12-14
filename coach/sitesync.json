@@ -1,0 +1,44 @@
+{
+  "site": "coach",
+  "copies": ["claude", "chatgpt", "pages"],
+  "collections": {
+    "tips": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {
+        "text": {"type": "text", "required": true, "max": 280}
+      },
+      "on": {
+        "claude": "write",
+        "chatgpt": "write",
+        "pages": {"form": "coach-tip"}
+      }
+    }
+  },
+  "features": {
+    "coach": {
+      "needs": "ai",
+      "on": {
+        "claude": "use",
+        "chatgpt": {"link": "claude", "reason": "This Site holds no model key, so the coach runs on the Claude copy, where Claude answers as you."},
+        "pages": {"link": "claude", "reason": "A static page has no model to ask, so the coach runs on the Claude copy, where Claude answers as you."}
+      }
+    },
+    "read-aloud": {
+      "needs": "speech",
+      "on": {
+        "claude": "use",
+        "chatgpt": {"none": true, "reason": "A ChatGPT Site offers no speech without the Site owner's paid API key, so this copy shows the seller's replies as text only."},
+        "pages": {"none": true, "reason": "A static page has no speech service, so this copy shows the seller's replies as text only."}
+      }
+    },
+    "speak-reply": {
+      "needs": "dictation",
+      "on": {
+        "claude": "use",
+        "chatgpt": {"none": true, "reason": "A ChatGPT Site offers no dictation without the Site owner's paid API key, so you type your offers on this copy."},
+        "pages": {"none": true, "reason": "A static page has no dictation service, so you type your offers on this copy."}
+      }
+    }
+  }
+}
