@@ -30,7 +30,7 @@ flowchart TB
 
 ## Library modules
 
-The modules form layers, and each uses the layers below it. The one exception is `record`, which borrows `protocol`'s checks for an address, a host id and a digest, because a record holds the same values an adapter's answer does.
+The modules form layers. Each uses modules in its own layer or the layers below. The one exception is `record`, which borrows `protocol`'s JSON object helper and its checks for an address, a host id and a digest, because a record holds the same values an adapter's answer does.
 
 ```mermaid
 flowchart TB
@@ -94,7 +94,7 @@ flowchart TB
   A --> B --> C --> D --> E
 ```
 
-With a rows file instead of `--from COPY`, `pull` skips the adapter and merges the file, the same way.
+Given a rows file after `--from COPY`, `pull` reads the rows from the file instead of asking the adapter, then checks and merges them the same way. A `state` collection read from a file also needs `--complete`.
 
 ### plan and apply
 
