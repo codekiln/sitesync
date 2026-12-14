@@ -643,6 +643,24 @@ fn an_adapters_file_others_can_write_is_refused() {
 }
 
 #[test]
+fn a_write_tool_also_listed_as_a_read_tool_is_refused() {
+    let t = T::new("tool-both");
+    let entry = format!(
+        r#"{{"program": "{}", "env": {}, "tools": {{"read": ["get_artifact", "publish_files"], "write": ["publish_files"]}}}}"#,
+        fake(),
+        t.fake_env()
+    );
+    t.adapters(Some(&format!(
+        r#"{{"v": 1, "adapters": {{"claude": {entry}, "chatgpt": {entry}, "pages": {entry}}}}}"#
+    )));
+    let e = refused_adapters(
+        &t,
+        &["plan", "--adapters", t.adapters_path().to_str().unwrap()],
+    );
+    assert!(e.contains("in both read and write"), "{e}");
+}
+
+#[test]
 fn an_adapters_file_given_as_a_relative_path_is_refused() {
     let t = T::new("file-relative");
     let e = refused_adapters(&t, &["plan", "--adapters", "../../cfg/adapters.json"]);
@@ -1719,7 +1737,7 @@ fn plan_copy_asks_only_the_named_copy_and_needs_no_other_build() {
     let steps = get(&plan, "steps");
     assert!(steps.contains(r#""copy":"pages""#), "{steps}");
     assert!(
-        !steps.contains("claude") && !steps.contains("chatgpt"),
+        !steps.contains(r#""copy":"claude""#) && !steps.contains(r#""copy":"chatgpt""#),
         "{steps}"
     );
     let asked: Vec<String> = t.requests().iter().map(|r| get(r, "copy")).collect();

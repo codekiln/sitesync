@@ -1,0 +1,20 @@
+[package]
+name = "sitesync-claude"
+description = "A sitesync host adapter for Claude artifacts: asks an agent for claude-artifacts tool calls and reads their results"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sitesync-claude"
+path = "src/main.rs"
+
+[dependencies]
+# The library for the strict JSON reader, SHA-256, the build digest and the
+# protocol's patterns; it adds nothing to the dependency tree.
+sitesync-sdk = { path = "../sitesync-sdk", version = "0.0.0" }
+
+[lints]
+workspace = true
