@@ -2,7 +2,7 @@
 // `edits` applied in time order, and `comments` beside their block.
 // Row text is always inserted with textContent, never as markup.
 
-import { openSite, fallback, modelTable } from "shared/sitesync.js";
+import { openSite, fallback, modelTable } from "./shared/sitesync.js";
 
 const $ = (id) => document.getElementById(id);
 
