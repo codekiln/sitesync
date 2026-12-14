@@ -2,7 +2,7 @@
 
 An adapter is a program that publishes a site's copy to one host and reads the rows readers wrote there. sitesync starts it once per request, writes one JSON line to its standard input, and reads its answer from its standard output. The adapter holds the host's details and credentials; sitesync holds neither, and runs `plan`, `apply` and `pull` the same way for every host.
 
-This guide is for someone who writes an adapter or sets one up. It covers the adapters file, the requests and answers, and the agent step for hosts that only an AI agent's session can reach.
+This guide is for someone who writes an adapter or sets one up. It covers the adapters file, each adapter's setup, the requests and answers, and the agent step for hosts that only an AI agent's session can reach.
 
 ## Set up an adapter
 
@@ -186,6 +186,100 @@ readers/<reader id>
 
 `pull --from claude` reads `readers` ten documents at a time. Each row's id becomes `<reader id>-<row id>`, and its author is the reader, whatever the row says. `created_at` is the time the reader's page wrote. A document that is too large to list, or a row sitesync cannot read, is skipped and makes the read incomplete, so a `state` collection keeps its rows in git until the artifact's owner fixes or removes that reader's document.
 
+## Set up the ChatGPT Sites adapter
+
+`sitesync-chatgpt` publishes a site's build to a ChatGPT Site and reads the rows readers save in the Site's D1 database. A ChatGPT Site can be reached only through the Sites plugin in a Codex session, so the adapter never talks to the host itself: every `plan`, `apply` and `pull` stops with tool calls for Codex to make (see [The agent step](#the-agent-step)). The agent that runs this adapter's work orders is a Codex session with the Sites plugin, signed in to the account that owns the Site.
+
+1. Create the Site once with the Sites plugin, and deploy it once, so it has an address. sitesync never creates a Site: the tool that creates one returns a source credential, and sitesync keeps every tool result in its work order on disk.
+
+2. Make the site's build for this copy a Sites project, as the Sites plugin packages it: `dist/chatgpt/` holds `.openai/hosting.json`, whose `project_id` is the Site's, and the build itself, such as `dist/server/index.js` for a Worker and `drizzle/` for D1 migrations. The adapter publishes exactly these files and refuses a build whose `hosting.json` names another Site.
+
+3. Build the adapter and copy it outside the repository:
+
+   ```sh
+   cargo build --release --locked
+   install -m 755 target/release/sitesync-chatgpt ~/.local/bin/sitesync-chatgpt
+   ```
+
+4. Add an entry to the adapters file. The `tools` lists are exactly the calls the adapter asks for:
+
+   ```json
+   "chatgpt": {
+     "program": "/home/sam/.local/bin/sitesync-chatgpt",
+     "env": {"SITESYNC_CHATGPT_PROJECT_ID": "appgprj_0123abcd", "SITESYNC_CHATGPT_TITLE": "Reading list"},
+     "tools": {
+       "read": ["list_sites", "list_site_versions", "get_environment_variables", "get_deployment_status", "read_database_table_rows"],
+       "write": ["package_site", "update_environment_variables", "save_site_version", "deploy_site_version", "save_version_and_deploy_private"]
+     }
+   }
+   ```
+
+   | Name | Meaning |
+   | --- | --- |
+   | `SITESYNC_CHATGPT_PROJECT_ID` | The Site's project id, the `id` that `list_sites` gives. Required. The copy's record must name the same Site, so a record changed in a pull request cannot point sitesync at another Site. |
+   | `SITESYNC_CHATGPT_TITLE` | The Site's title, checked on every request. Default: the site's name. |
+   | `SITESYNC_CHATGPT_BINDING` | The D1 binding that holds the rows table. Default `DB`. |
+   | `SITESYNC_CHATGPT_TABLE` | The rows table. Default `rows`. |
+
+5. Run Codex from the repository's folder, and allow its session only the tools above and the Sites plugin's source helper while it runs sitesync. The work order names each tool as the Sites plugin does, such as `list_sites`; Codex shows it as `mcp__codex_apps__sites_list_sites`. Save each result exactly as Codex received it, including its `structuredContent`. Run `plan` and `pull` in a session that has only the read tools: a pull passes readers' text through the agent.
+
+6. Plan and apply the copy, and let Codex make each round of calls:
+
+   ```sh
+   sitesync plan site --copy chatgpt
+   sitesync apply site site/.sitesync/plan.json
+   ```
+
+The record holds the Site's address and its project id as `host_id`. sitesync supports only addresses under `chatgpt.site`, and only a Site you own. It never changes who can see the Site; share it with the Sites plugin.
+
+### How the adapter knows which build the Site serves
+
+No Sites tool reports a hash of a Site's files, so a publish leaves a marker in two plain environment variables on the Site: `SITESYNC_DIGEST`, the build's digest, and `SITESYNC_COMMIT`, the source commit the publish pushed. `status` reports the marker only when the Site's latest saved version has that commit, and that version's deployment succeeded with the environment the marker is part of. Otherwise it reports a digest that no build has, so `plan` lists a publish. A version saved through the plugin by hand, or another change to the Site's environment variables, makes the next `plan` publish again.
+
+The marker is sitesync's own record of what it published, not a hash of what the Site serves. Someone who can edit the Site can set it by hand, and a deployment of an older version through the plugin is not noticed.
+
+### What a publish does
+
+A publish reads the Site again and stops when it no longer shows the digest `plan` saw. Then Codex:
+
+1. Runs the step `package_site`. It is not a plugin tool: Codex gets the Site's source credential with `create_source_repository_write_credential`, passes it to the Sites plugin's `site-workflow.mjs` on standard input only, opens the Site's source in the `checkout` folder the call names, replaces every file there except `.git` with the files of `dir`, runs the helper again with `commands: []` and the call's `archive` as `archivePath`, and saves the helper's final JSON as the result. The credential never enters the work order. Prefer an account whose credential has `auth_mode` `work_proxy`, which holds no token.
+2. Sets the marker with `update_environment_variables`.
+3. Saves and deploys the version: `save_version_and_deploy_private` for a Site only its owner can see, or `save_site_version` and `deploy_site_version` for any other audience, as the Sites plugin's own skill does.
+4. Follows the deployment with `get_deployment_status` until it ends.
+
+Before step 2 the adapter checks that the checkout holds exactly the staged files and that its `HEAD` is the commit the helper reports. A deployment still running when the request's rounds run out stops the publish; the next `plan` sees how it ended.
+
+Two publishes to one Site at the same time can both pass the check against the plan: the Sites tools have no conditional save. Publish each Site from one place.
+
+### The rows table
+
+A copy whose access is `write` keeps readers' rows in one D1 table, by default `rows`, which the site's Worker writes:
+
+| Column | Holds |
+| --- | --- |
+| `collection` | The collection's name from the manifest. |
+| `id` | The row's id, unique within the collection. |
+| `member_id` | The `oai-authenticated-user-id` header of the request that wrote the row. |
+| `member_name` | The decoded `oai-authenticated-user-full-name` header, or empty. |
+| `data` | The row's fields, as a JSON object in text. |
+| `created_at`, `updated_at` | ISO 8601 times the Worker set. |
+
+```sql
+CREATE TABLE rows (
+  collection TEXT NOT NULL, id TEXT NOT NULL,
+  member_id TEXT NOT NULL, member_name TEXT NOT NULL DEFAULT '',
+  data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  PRIMARY KEY (collection, id)
+);
+```
+
+- The Worker must take `member_id` only from the header Sites adds for a signed-in visitor, never from the request's body. A row's author is whatever `member_id` holds, so this rule is what keeps a reader from writing as another reader. The adapter cannot check the Worker's code.
+- The Worker should change a row with `INSERT … ON CONFLICT DO UPDATE`, which keeps the row in its place, and limit the length of each field, since the Sites plugin shortens a long value and sitesync then stops the pull.
+
+`pull --from chatgpt` reads the table 25 rows at a time with `read_database_table_rows` and keeps the rows of each collection. A row's id is the table's `id`, its author is `member_id` and `member_name`, and its time is `created_at`. A row whose `data` is not an object of text, numbers, true, false or null is skipped and makes the read incomplete.
+
+The pages are read one after another, and a row deleted between two pages moves later rows back one place. An `append` collection picks up a missed row at the next pull. A `state` collection is replaced from a complete read, so it is updated only when the whole table fits in one page; with more rows, the pull leaves it unchanged and says so. The Sites plugin reads at most 10,025 rows of a table.
+
 ## Requests and answers
 
 Each request is one JSON object on one line. The adapter answers with one JSON object per line and exits 0. The answer ends with exactly one line that has an `ok` key, and nothing follows it. A `pull` answer puts its rows on `{"row": …}` lines before the `ok` line.
@@ -262,4 +356,4 @@ Keep each tool's output small enough to pass through an agent's context; ask for
 
 ## Test an adapter
 
-The repository's tests drive sitesync through `sitesync-fake-adapter`, a program that answers from a script file. Its source, `crates/sitesync/src/bin/sitesync-fake-adapter.rs`, shows the script format, and `crates/sitesync/tests/adapters.rs` shows the answers sitesync accepts and refuses. The GitHub Pages adapter's tests, in `crates/sitesync-pages/tests/`, use a local bare repository in place of GitHub and a stand-in `gh`. The Claude artifact adapter's tests, in `crates/sitesync-claude/tests/`, act as the agent and answer each call from a stand-in host held in memory.
+The repository's tests drive sitesync through `sitesync-fake-adapter`, a program that answers from a script file. Its source, `crates/sitesync/src/bin/sitesync-fake-adapter.rs`, shows the script format, and `crates/sitesync/tests/adapters.rs` shows the answers sitesync accepts and refuses. The GitHub Pages adapter's tests, in `crates/sitesync-pages/tests/`, use a local bare repository in place of GitHub and a stand-in `gh`. The Claude artifact and ChatGPT Sites adapters' tests, in `crates/sitesync-claude/tests/` and `crates/sitesync-chatgpt/tests/`, act as the agent and answer each call from a stand-in host held in memory. The two adapters share `crates/sitesync-agent-step`, which reads requests and rounds and finds the JSON in a saved result; start there to write another adapter that works through an agent.

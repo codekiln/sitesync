@@ -1,0 +1,16 @@
+[package]
+name = "sitesync-agent-step"
+description = "Shared parts of sitesync adapters that work through the agent step: request rounds, call checks and reading saved tool output"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# The library for the strict JSON reader and the protocol's types; it adds
+# nothing to the dependency tree.
+sitesync-sdk = { path = "../sitesync-sdk", version = "0.0.0" }
+
+[lints]
+workspace = true

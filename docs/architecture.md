@@ -28,6 +28,8 @@ flowchart TB
 - **`crates/sitesync-sdk`** does everything else, with the Rust standard library alone.
 - **`crates/sitesync-pages`** is the GitHub Pages adapter. It runs `git` and `gh` itself.
 - **`crates/sitesync-claude`** is the Claude artifact adapter. It talks to no host: it answers with tool calls for an agent and reads the results the agent saves.
+- **`crates/sitesync-chatgpt`** is the ChatGPT Sites adapter. Like the Claude adapter, it answers with tool calls, here for a Codex session with the Sites plugin.
+- **`crates/sitesync-agent-step`** holds what the two agent-step adapters share: reading a request strictly, walking its rounds and checking each round holds the calls the adapter asks for, size limits per tool, and finding the JSON object a saved result starts with.
 - **`site/`** is the demo site. Each folder in it is a sitesync site, and `site/shared/sitesync.js` is the browser module a page uses to read rows and show each collection's fallback.
 
 ## Library modules

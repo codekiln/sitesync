@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+#MISE description="Add the live ids in record files and JSON tool results to the list outside the repository"
+# Usage: mise run live-ids:add FILE|DIR...
+# Reads `records/*.json` (address, host_id) and every JSON file's real-id
+# shapes, and appends ids not yet listed to
+# ${XDG_CONFIG_HOME:-$HOME/.config}/sitesync/live-ids.txt. It writes nothing
+# else. GitHub Pages addresses and host ids are public and are skipped.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source-path=SCRIPTDIR source=../../lib/live-ids.sh
+source "$here/../../lib/live-ids.sh"
+
+if [[ $# -eq 0 ]]; then
+  echo "usage: mise run live-ids:add FILE|DIR..." >&2
+  exit 2
+fi
+allow="$here/../../lib/fake-ids.txt"
+list=$(live_ids_file)
+found=$(mktemp)
+trap 'rm -f "$found"' EXIT
+
+files() {
+  local arg=$1
+  [[ $arg == /* ]] || arg="${MISE_ORIGINAL_CWD:-$PWD}/$arg"
+  if [[ -d $arg ]]; then
+    find "$arg" -type f -name '*.json'
+  elif [[ -f $arg ]]; then
+    printf '%s\n' "$arg"
+  else
+    echo "live-ids:add: no such file or folder: $1" >&2
+    return 1
+  fi
+}
+
+record_ids() {
+  grep -aoE '"(address|host_id)"[[:space:]]*:[[:space:]]*"[^"]*"' "$1" |
+    sed -E 's/^"[a-z_]+"[[:space:]]*:[[:space:]]*"(.*)"$/\1/' |
+    grep -vE '\.github\.io(/|$)|:gh-pages:' || true
+}
+
+for arg in "$@"; do
+  while IFS= read -r f; do
+    case "$f" in
+      */records/*.json | records/*.json) record_ids "$f" >>"$found" ;;
+    esac
+    real_id_shapes <"$f" >>"$found"
+  done < <(files "$arg")
+done
+
+mkdir -p "$(dirname "$list")"
+touch "$list"
+chmod 600 "$list"
+existing=$(live_ids_read "$list")
+added=0
+while IFS= read -r id; do
+  [[ ${#id} -ge 8 ]] || continue
+  is_fake "$id" "$allow" && continue
+  grep -qxF -- "$id" <<<"$existing" && continue
+  printf '%s\n' "$id" >>"$list"
+  existing+=$'\n'"$id"
+  added=$((added + 1))
+done < <(sort -u "$found")
+echo "live-ids:add: added $added ids; the list at $list holds $(live_ids_read "$list" | wc -l | tr -d ' ')."

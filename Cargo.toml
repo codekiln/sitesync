@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/sitesync-sdk", "crates/sitesync", "crates/sitesync-pages", "crates/sitesync-claude"]
+members = ["crates/sitesync-sdk", "crates/sitesync", "crates/sitesync-pages", "crates/sitesync-claude", "crates/sitesync-agent-step", "crates/sitesync-chatgpt"]
 resolver = "3"
 
 [workspace.package]

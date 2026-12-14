@@ -1,0 +1,23 @@
+[package]
+name = "sitesync-chatgpt"
+description = "A sitesync host adapter for ChatGPT Sites: asks a Codex session for Sites plugin tool calls and reads their results"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sitesync-chatgpt"
+path = "src/main.rs"
+
+[dependencies]
+# The library for the strict JSON reader, SHA-256, the build digest and the
+# protocol's patterns; it adds nothing to the dependency tree.
+sitesync-sdk = { path = "../sitesync-sdk", version = "0.0.0" }
+# The workspace's own library for reading requests, rounds and saved results,
+# shared with the Claude artifact adapter.
+sitesync-agent-step = { path = "../sitesync-agent-step", version = "0.0.0" }
+
+[lints]
+workspace = true

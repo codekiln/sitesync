@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+#MISE description="Show that each live-id check stops a planted made-up live id"
+# Every "live" id here is made up. Each is built from two pieces at run time
+# so that this file itself passes the shape check.
+# pass and fail always succeed, so `a && pass || fail` reads as if-then-else.
+# shellcheck disable=SC2015
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+tasks="$root/.mise/tasks"
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+unset MISE_ORIGINAL_CWD
+fails=0
+pass() { echo "ok: $1"; }
+fail() { echo "FAIL: $1" >&2; fails=$((fails + 1)); }
+
+slug="Lv7Qp2Xr9T""z4Wm8Kc3Nb6H"
+slug2="Hb6N3cK8mW""4zT9rX2pQ7vL"
+host="ferry-demo.sample-team.chatgpt"".site"
+project="appgprj_""0123456789abcdef0123456789abcdef"
+
+# Layer 1: the list and the hooks.
+export XDG_CONFIG_HOME="$t/config"
+list="$XDG_CONFIG_HOME/sitesync/live-ids.txt"
+mkdir -p "$t/in/records"
+printf '{"address":"https://claude.ai/artifact/%s","copy":"claude","host_id":"%s","site":"chat","v":1}\n' "$slug" "$slug" >"$t/in/records/claude.json"
+printf '{"address":"https://sam.github.io/reading-list/","copy":"pages","host_id":"sam:reading-list:gh-pages:chat","site":"chat","v":1}\n' >"$t/in/records/pages.json"
+printf '{"project_id":"%s","url":"https://%s","slug":"%s"}\n' "$project" "$host" "$slug2" >"$t/in/tool.json"
+
+repo="$t/repo"
+git init -q "$repo"
+cd "$repo"
+echo "see $slug" >a.txt
+git add a.txt
+out=$("$tasks/live-ids/staged" 2>&1) || fail "hook lets the commit continue when no list exists"
+[[ $out == *skipping* ]] && pass "hook skips with a note when no list exists" || fail "hook skips with a note when no list exists"
+
+"$tasks/live-ids/add" "$t/in" >/dev/null
+"$tasks/live-ids/add" "$t/in/records/claude.json" "$t/in" >/dev/null
+[[ $(grep -cxF "$slug" "$list") == 1 ]] && pass "add lists a record's slug once after two runs" || fail "add lists a record's slug once after two runs"
+grep -qxF "$host" "$list" && grep -qxF "$project" "$list" && grep -qxF "$slug2" "$list" &&
+  pass "add lists a tool result's host, project id and slug" || fail "add lists a tool result's host, project id and slug"
+grep -qE 'github\.io|gh-pages' "$list" && fail "add skips Pages ids" || pass "add skips Pages ids"
+
+if out=$("$tasks/live-ids/staged" 2>&1); then
+  fail "pre-commit stops a staged file holding a listed id"
+else
+  [[ $out == *a.txt:1:* && $out != *"$slug"* ]] && pass "pre-commit stops a staged file holding a listed id, without printing it" ||
+    fail "pre-commit names the file and hides the id"
+fi
+echo "clean" >a.txt
+git add a.txt
+"$tasks/live-ids/staged" >/dev/null 2>&1 && pass "pre-commit reads the index: a clean staged file passes" || fail "a clean staged file passes"
+
+echo "# comment line" >>"$list"
+echo 'a.b*c[d]x' >>"$list"
+echo 'aXbbbcdx' >b.txt
+git add b.txt
+"$tasks/live-ids/staged" >/dev/null 2>&1 && pass "an id with pattern characters matches only as text" || fail "an id with pattern characters matches only as text"
+echo 'a.b*c[d]x' >b.txt
+git add b.txt
+"$tasks/live-ids/staged" >/dev/null 2>&1 && fail "a staged pattern-like id is stopped" || pass "a staged pattern-like id is stopped"
+git rm -q --cached b.txt
+
+printf 'feat: publish to %s\n' "$host" >"$t/msg"
+"$tasks/live-ids/check" "$t/msg" >/dev/null 2>&1 && fail "commit-msg stops a listed id" || pass "commit-msg stops a listed id"
+printf 'feat: publish the demo\n' >"$t/msg"
+"$tasks/live-ids/check" "$t/msg" >/dev/null 2>&1 && pass "commit-msg passes a clean message" || fail "commit-msg passes a clean message"
+
+# Layer 2: redaction.
+cat "$t/in/tool.json" "$t/in/records/claude.json" >"$t/result.json"
+printf '{"other":"%s"}\n' "Zx1Yw2Vu3T""s4Rq5Po6Nm7L" >>"$t/result.json"
+"$tasks/fixtures/redact" "$t/result.json" "$t/fixture1.json" >/dev/null
+"$tasks/fixtures/redact" "$t/result.json" "$t/fixture2.json" >/dev/null
+if grep -qF -e "$slug" -e "$slug2" -e "$host" -e "$project" "$t/fixture1.json"; then
+  fail "redact replaces every listed id"
+else
+  pass "redact replaces every listed id"
+fi
+grep -qF "Zx1Yw2Vu3T""s4Rq5Po6Nm7L" "$t/fixture1.json" && fail "redact replaces an unlisted real-shaped slug" || pass "redact replaces an unlisted real-shaped slug"
+cmp -s "$t/fixture1.json" "$t/fixture2.json" && pass "redact gives the same fakes every time" || fail "redact gives the same fakes every time"
+grep -q '"host_id":"fake[0-9]\{18\}"' "$t/fixture1.json" && pass "a fake slug keeps the slug's length" || fail "a fake slug keeps the slug's length"
+
+echo "example.chatgpt.site" >>"$list"
+if "$tasks/fixtures/redact" "$t/result.json" "$t/fixture3.json" >/dev/null 2>&1 || [[ -e $t/fixture3.json ]]; then
+  fail "redact refuses when a listed id survives"
+else
+  pass "redact refuses and writes nothing when a listed id survives"
+fi
+
+# Layer 3: the shape check.
+scan="$t/scan"
+git init -q "$scan"
+mkdir -p "$scan/.mise/lib"
+cp "$root/.mise/lib/fake-ids.txt" "$scan/.mise/lib/"
+cd "$scan"
+echo '{"slug":"FakeSlug00000000000000","host":"reading-list.chatgpt.site","url":"https://fake-site-1.example.chatgpt.site"}' >fixture.json
+echo "$slug2" >Cargo.lock
+git add .
+"$tasks/live-ids/scan" >/dev/null 2>&1 && pass "the shape check passes fakes and skips lock files" || fail "the shape check passes fakes and skips lock files"
+for planted in "$slug2" "https://claude.ai/artifact/""7d3e9a10-5b2c-4f6e-8a1d-0c9b8e7f6a5c" "$host" "$project"; do
+  echo "$planted" >planted.txt
+  git add planted.txt
+  if out=$("$tasks/live-ids/scan" 2>&1); then
+    fail "the shape check stops a planted real-shaped id"
+  else
+    [[ $out == *planted.txt:1:* && $out != *"$planted"* ]] && pass "the shape check stops a planted real-shaped id" ||
+      fail "the shape check names the file and hides the id"
+  fi
+done
+
+# Layer 4: the agent rule.
+# shellcheck disable=SC2016
+grep -q 'a tool result enters it only through `mise run fixtures:redact`' "$root/AGENTS.md" &&
+  pass "AGENTS.md holds the live-run rule" || fail "AGENTS.md holds the live-run rule"
+
+if [[ $fails -gt 0 ]]; then
+  echo "live-ids:test: $fails checks failed." >&2
+  exit 1
+fi
+echo "live-ids:test: every check passed."

@@ -8,7 +8,8 @@
 //! `db_list` block must be closed by the tag its summary opened and hold as
 //! many lines as the summary counts.
 
-use sitesync_sdk::json::{self, Limits, Value};
+use sitesync_agent_step::extract::{LIMITS, object_at};
+use sitesync_sdk::json::{self, Value};
 use std::collections::BTreeMap;
 
 /// The largest saved result the adapter reads for a tool.
@@ -17,42 +18,6 @@ pub fn max_result(tool: &str) -> usize {
         "db_list" => 4 << 20,
         _ => 1 << 20,
     }
-}
-
-const LIMITS: Limits = Limits {
-    max_bytes: 8 << 20,
-    max_depth: 32,
-    max_values: 1_000_000,
-};
-
-/// The end (exclusive) of the balanced JSON object that starts at `start`,
-/// skipping braces inside strings, or `None` if it never closes.
-fn object_end(b: &[u8], start: usize) -> Option<usize> {
-    let (mut depth, mut in_str, mut esc) = (0usize, false, false);
-    for (i, &c) in b.iter().enumerate().skip(start) {
-        if in_str {
-            if esc {
-                esc = false;
-            } else if c == b'\\' {
-                esc = true;
-            } else if c == b'"' {
-                in_str = false;
-            }
-            continue;
-        }
-        match c {
-            b'"' => in_str = true,
-            b'{' | b'[' => depth += 1,
-            b'}' | b']' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(i + 1);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// The line the connector puts first when others wrote to an artifact.
@@ -85,12 +50,7 @@ fn json_start(text: &str) -> Option<usize> {
 /// the byte offset just after it.
 pub fn first_object(text: &str) -> Result<(BTreeMap<String, Value>, usize), String> {
     let start = json_start(text).ok_or("it does not start with a JSON object")?;
-    let end = object_end(text.as_bytes(), start).ok_or("its JSON object is not closed")?;
-    match json::parse(&text[start..end], LIMITS) {
-        Ok(Value::Obj(o)) => Ok((o, end)),
-        Ok(_) => Err("it does not start with a JSON object".into()),
-        Err(e) => Err(format!("its JSON is malformed: {e}")),
-    }
+    object_at(text, start)
 }
 
 /// One document from a `db_list` page.

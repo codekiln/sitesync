@@ -10,9 +10,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "sitesync-agent-step"
+version = "0.0.0"
+dependencies = [
+ "sitesync-sdk",
+]
+
+[[package]]
+name = "sitesync-chatgpt"
+version = "0.0.0"
+dependencies = [
+ "sitesync-agent-step",
+ "sitesync-sdk",
+]
+
+[[package]]
 name = "sitesync-claude"
 version = "0.0.0"
 dependencies = [
+ "sitesync-agent-step",
  "sitesync-sdk",
 ]
 
