@@ -1,0 +1,269 @@
+//! Rows in git and the merge of one host's rows of one collection.
+//!
+//! A row file is data/<collection>.jsonl: one row per line, keys sorted,
+//! rows sorted by origin host and the row's id there.
+
+use crate::json::{self, Value};
+use crate::manifest::{Collection, GIT_ORIGIN, Kind, Reach, Type};
+use crate::text::{bad_control, has_email, mask_email, strip, timestamp_shape};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub type Row = BTreeMap<String, Value>;
+
+pub const KEEP: [&str; 4] = ["author_id", "author_name", "created_at", "source_url"];
+const MAX_ID_CHARS: usize = 512;
+
+fn s<'a>(r: &'a Row, k: &str) -> &'a str {
+    match r.get(k) {
+        Some(Value::Str(v)) => v,
+        _ => "",
+    }
+}
+
+pub fn sort_key(r: &Row) -> (String, String) {
+    (s(r, "host").to_string(), s(r, "host_id").to_string())
+}
+
+pub fn read_rows(text: &str) -> Result<Vec<Row>, String> {
+    let mut out = Vec::new();
+    for (n, line) in text.split('\n').enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let v = json::parse(line, json::LIMITS).map_err(|e| format!("line {}: {e}", n + 1))?;
+        let Value::Obj(r) = v else {
+            return Err(format!("line {}: not an object", n + 1));
+        };
+        let (id, host, hid) = (s(&r, "id"), s(&r, "host"), s(&r, "host_id"));
+        if host.is_empty() || hid.is_empty() || id != format!("{host}:{hid}") {
+            return Err(format!(
+                "line {}: a row needs host, host_id and id = host:host_id",
+                n + 1
+            ));
+        }
+        out.push(r);
+    }
+    Ok(out)
+}
+
+pub fn write_rows(rows: &[Row]) -> String {
+    let mut out = String::new();
+    for r in rows {
+        json::write(&Value::Obj(r.clone()), &mut out);
+        out.push('\n');
+    }
+    out
+}
+
+fn raw_empty(v: Option<&Value>) -> bool {
+    matches!(v, None | Some(Value::Null)) || matches!(v, Some(Value::Str(s)) if s.is_empty())
+}
+
+/// A row with only its declared fields, checked, and no email.
+pub fn clean(row: &Row, col: &Collection) -> Result<Row, String> {
+    let mut out = Row::new();
+    for (f, spec) in &col.fields {
+        let mut v = row.get(f).filter(|v| **v != Value::Null).cloned();
+        if let Some(Value::Str(t)) = &v {
+            v = Some(Value::Str(strip(t).to_string()));
+        }
+        let empty = raw_empty(v.as_ref());
+        if spec.required && empty {
+            return Err(format!("missing {f}"));
+        }
+        match (&spec.ty, &v) {
+            (_, None) => {}
+            (_, Some(Value::Str(t))) if t.is_empty() => {}
+            (Type::Text { max, pattern }, Some(Value::Str(t))) => {
+                if let Some(m) = max
+                    && t.chars().count() > *m
+                {
+                    return Err(format!("{f} is longer than {m}"));
+                }
+                if let Some(p) = pattern
+                    && !p.full_match(t)
+                {
+                    return Err(format!("{f} does not match {}", p.source()));
+                }
+                if t.chars().any(bad_control) {
+                    return Err(format!("{f} holds a control character"));
+                }
+                v = Some(Value::Str(mask_email(t)));
+            }
+            // An int or bool field takes only its type, within its range.
+            (Type::Int { min, max }, Some(Value::Int(n))) => {
+                if min.is_some_and(|m| *n < m) || max.is_some_and(|m| *n > m) {
+                    return Err(format!("{f} is out of range"));
+                }
+            }
+            (Type::Bool, Some(Value::Bool(_))) => {}
+            (ty, Some(_)) => {
+                let want = match ty {
+                    Type::Text { .. } => "text",
+                    Type::Int { .. } => "an integer",
+                    Type::Bool => "true or false",
+                };
+                return Err(format!("{f} is not {want}"));
+            }
+        }
+        if !empty {
+            out.insert(f.clone(), v.expect("not empty"));
+        }
+    }
+    for k in KEEP {
+        if let Some(Value::Str(t)) = row.get(k) {
+            let t = strip(t);
+            if t.is_empty() {
+                continue;
+            }
+            if t.chars().any(bad_control) {
+                return Err(format!("{k} holds a control character"));
+            }
+            if k == "created_at" && !timestamp_shape(t) {
+                return Err("created_at is not a UTC timestamp".into());
+            }
+            let v = if k == "author_name" && has_email(t) {
+                String::new()
+            } else {
+                mask_email(t)
+            };
+            out.insert(k.to_string(), Value::Str(v));
+        }
+    }
+    if s(&out, "author_name").is_empty() {
+        out.remove("author_name");
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub rows: Vec<Row>,
+    pub new: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+    pub skipped: Vec<(String, String)>,
+}
+
+pub struct Pull<'a> {
+    pub col: &'a Collection,
+    pub host: &'a str,
+    pub complete: bool,
+    pub allow_removal: bool,
+}
+
+/// Merge one host's rows into the rows git holds. The core stamps the origin:
+/// whatever the input says about its host, the rows it adds are `host`'s.
+pub fn merge(existing: Vec<Row>, input: &[Value], p: &Pull) -> Result<Outcome, String> {
+    let (col, host) = (p.col, p.host);
+    if host == GIT_ORIGIN {
+        return Err("rows written in git are edited in git, not pulled".into());
+    }
+    if col.reach == Reach::HostOnly {
+        return Err("this collection stays on its host and is never read".into());
+    }
+    let state = col.kind == Kind::State;
+    if state && !p.complete {
+        return Err("a state collection is replaced by the host's read, so the read must say it is complete (--complete)".into());
+    }
+    let before: BTreeMap<String, Row> = existing
+        .iter()
+        .map(|r| (s(r, "id").to_string(), r.clone()))
+        .collect();
+    let mut rows: Vec<Row> = if state {
+        existing
+            .into_iter()
+            .filter(|r| s(r, "host") != host)
+            .collect()
+    } else {
+        existing
+    };
+    let mut have: BTreeSet<String> = rows.iter().map(|r| s(r, "id").to_string()).collect();
+    let values: Vec<&String> = col
+        .fields
+        .iter()
+        .map(|(f, _)| f)
+        .filter(|f| Some(*f) != col.target.as_ref())
+        .collect();
+    let mut out = Outcome::default();
+    for v in input {
+        let Value::Obj(row) = v else {
+            out.skipped.push((String::new(), "not an object".into()));
+            continue;
+        };
+        let hid = match row.get("id") {
+            Some(Value::Str(t)) => strip(t).to_string(),
+            Some(Value::Int(n)) if *n != 0 => n.to_string(),
+            None | Some(Value::Null | Value::Bool(false) | Value::Int(0)) => String::new(),
+            Some(_) => {
+                out.skipped
+                    .push((String::new(), "id is not text or a number".into()));
+                continue;
+            }
+        };
+        if hid.is_empty() {
+            out.skipped.push((String::new(), "no id".into()));
+            continue;
+        }
+        // An id is short and has no control characters.
+        if hid.chars().any(bad_control) || hid.chars().count() > MAX_ID_CHARS {
+            out.skipped.push((
+                String::new(),
+                "id has a control character or is too long".into(),
+            ));
+            continue;
+        }
+        let rid = format!("{host}:{hid}");
+        if have.contains(&rid) {
+            continue;
+        }
+        if state && values.iter().all(|f| raw_empty(row.get(*f))) {
+            continue; // a cleared mark
+        }
+        let mut new = match clean(row, col) {
+            Ok(c) => c,
+            Err(e) => {
+                out.skipped.push((rid, e));
+                continue;
+            }
+        };
+        new.insert("id".into(), Value::Str(rid.clone()));
+        new.insert("host".into(), Value::Str(host.to_string()));
+        new.insert("host_id".into(), Value::Str(hid));
+        match before.get(&rid) {
+            None => out.new.push(rid.clone()),
+            Some(old) if *old != new => out.changed.push(rid.clone()),
+            Some(_) => {}
+        }
+        rows.push(new);
+        have.insert(rid);
+    }
+    if state {
+        let had: Vec<&String> = before
+            .iter()
+            .filter(|(_, r)| s(r, "host") == host)
+            .map(|(id, _)| id)
+            .collect();
+        out.removed = had
+            .iter()
+            .filter(|id| !have.contains(**id))
+            .map(|id| (*id).clone())
+            .collect();
+        // The removal guard: an empty read of a host that held rows always
+        // stops, and so does a read that removes more than half of them.
+        // Removing a single row is always allowed, since on a small
+        // collection one row can be more than half.
+        let empty_read = input.is_empty() && !had.is_empty();
+        let too_many = out.removed.len() > 1 && out.removed.len() * 2 > had.len();
+        if (empty_read || too_many) && !p.allow_removal {
+            return Err(format!(
+                "the read would remove {} of the {} rows git holds from {host}; nothing was written. If the host really lost them, run again with --allow-removal",
+                out.removed.len(),
+                had.len()
+            ));
+        }
+    }
+    rows.sort_by_key(sort_key);
+    out.rows = rows;
+    Ok(out)
+}
