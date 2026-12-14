@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="sitesync-copy" content="pages">
+  <meta name="sitesync-forms" content="https://github.com/codekiln/sitesync/issues/new">
+  <title>Chat - sitesync demo</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="shared/site.css">
+  <link rel="stylesheet" href="chat.css">
+</head>
+<body>
+  <header class="site-head">
+    <a class="home" href="../">sitesync</a>
+    <span class="sitesync-muted">demo: chat for a small group</span>
+    <a href="https://github.com/codekiln/sitesync">Source on GitHub</a>
+  </header>
+  <main>
+    <p id="load-error" class="sitesync-fallback" hidden></p>
+    <div class="chat">
+      <nav class="chat-channels card" aria-labelledby="channels-heading">
+        <h2 id="channels-heading">Channels</h2>
+        <ul id="channel-list"></ul>
+        <div id="channels-note" class="chat-note"></div>
+        <section class="chat-presence" aria-labelledby="presence-heading">
+          <h2 id="presence-heading">Who is here</h2>
+          <div id="presence"></div>
+        </section>
+      </nav>
+      <section class="chat-room card" aria-labelledby="room-name">
+        <header class="chat-room-head">
+          <h1 id="room-name" tabindex="-1">Chat</h1>
+          <p id="room-topic" class="sitesync-muted"></p>
+        </header>
+        <ol id="messages" class="chat-messages" aria-live="polite"></ol>
+        <form id="composer" class="chat-composer">
+          <label for="composer-text">Message <span id="composer-channel"></span></label>
+          <textarea id="composer-text" name="text" rows="3" maxlength="2000" required></textarea>
+          <div class="chat-composer-row">
+            <span class="sitesync-muted">Enter sends; Shift+Enter adds a line.</span>
+            <button type="submit">Send</button>
+          </div>
+          <div id="composer-note"></div>
+        </form>
+      </section>
+    </div>
+    <details class="model card">
+      <summary>How this demo uses sitesync</summary>
+      <p>The chat keeps four kinds of rows. The site owner writes the channels in git. Readers write messages and reactions on a copy that stores rows, and <code>sitesync pull</code> brings them into git, so every copy shows them after the next publish. Presence stays on the host that has it. Each message shows where it came from.</p>
+      <p>This page is the GitHub Pages copy, which stores nothing, so each control shows what the manifest, <a href="sitesync.json"><code>sitesync.json</code></a>, says to do here:</p>
+      <div id="model"></div>
+    </details>
+  </main>
+  <script type="module" src="chat.js"></script>
+</body>
+</html>
