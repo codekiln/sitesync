@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>sitesync demos</title>
+  <link rel="stylesheet" href="shared/site.css">
+</head>
+<body>
+  <header class="site-head">
+    <a class="home" href="./">sitesync</a>
+    <span class="sitesync-muted">a lightweight agent-neutral web application utility</span>
+    <a href="https://github.com/codekiln/sitesync">Source on GitHub</a>
+  </header>
+  <main>
+    <section class="card">
+      <h1>One web application, several hosts, readers' data in git</h1>
+      <p>sitesync publishes one web application to several hosts: GitHub Pages, Claude artifacts, ChatGPT Sites, and more later. Each published copy keeps the rows its readers write, such as messages, scores or edits. sitesync brings those rows back into the git repository through a pull request, and the next publish shows every copy's rows on every copy.</p>
+      <p>Hosts differ in what they can store. GitHub Pages serves files and stores nothing; a Claude artifact or a ChatGPT Site can keep rows. So each site has one manifest, <code>sitesync.json</code>, that says, for every kind of row and every copy, what a reader can do there:</p>
+      <ul>
+        <li><strong>write</strong>: the copy stores the row itself.</li>
+        <li><strong>form</strong>: the copy opens a GitHub issue form, and a later pull brings the row into git.</li>
+        <li><strong>link</strong>: the copy sends the reader to another copy that can store the row, and says why.</li>
+        <li><strong>none</strong>: the reader cannot use the feature on this copy, and the manifest says why.</li>
+      </ul>
+      <p><code>sitesync check</code> refuses a manifest that leaves any of those answers out.</p>
+    </section>
+
+    <h2>Demos</h2>
+    <p>Each demo is a different kind of web application, built as a sitesync site. This is the GitHub Pages copy of each, so every feature that needs a store shows its declared fallback.</p>
+    <div class="demos">
+      <section class="card">
+        <h3><a href="chat/">Chat</a></h3>
+        <p>Channels, messages and reactions for a small group.</p>
+      </section>
+      <section class="card">
+        <h3><a href="game/">Game</a></h3>
+        <p>A short arcade game with a shared score table and player tips.</p>
+      </section>
+      <section class="card">
+        <h3><a href="docs/">Document editor</a></h3>
+        <p>A shared document where readers suggest edits block by block.</p>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2>What works today</h2>
+      <ul>
+        <li><code>sitesync check</code> runs on every demo before this site deploys. A demo whose manifest or rows break the rules stops the deploy.</li>
+        <li><code>sitesync pull</code> merges rows that a host returned, saved to a file, into a demo's <code>data/</code> folder.</li>
+      </ul>
+      <h2>Not built yet</h2>
+      <ul>
+        <li>sitesync does not publish this site yet. GitHub's own Pages actions deploy it; a GitHub Pages adapter for <code>sitesync apply</code> comes next.</li>
+        <li>No adapter reads a host yet, so rows sent through an issue form stay in the issue until an adapter can pull them.</li>
+        <li>No Claude artifact or ChatGPT Site copy of these demos is published from this repository. The docs say how to publish your own.</li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

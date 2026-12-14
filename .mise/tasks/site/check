@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Run sitesync check on every demo under site/"
+set -euo pipefail
+cargo build --locked --release --quiet
+status=0
+shopt -s nullglob
+for manifest in site/*/sitesync.json; do
+  ./target/release/sitesync check "$(dirname "$manifest")" || status=1
+done
+exit $status
