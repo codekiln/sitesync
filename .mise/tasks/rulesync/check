@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Fail when the generated agent files differ from their .rulesync sources"
+set -euo pipefail
+rulesync generate --check
+if [[ "$(cat CLAUDE.md)" != "@AGENTS.md" ]]; then
+  echo "CLAUDE.md must hold only the line @AGENTS.md" >&2
+  exit 1
+fi

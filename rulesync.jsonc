@@ -1,0 +1,20 @@
+{
+  "$schema": "https://github.com/dyoshikawa/rulesync/releases/latest/download/config-schema.json",
+
+  // AgentSkills covers tools that implement the shared skill format, and Claude
+  // Code needs its own copy of the skills. Codex writes AGENTS.md from the root
+  // rule. Claude Code gets no rules of its own: CLAUDE.md is the one line
+  // `@AGENTS.md`, kept by hand, so both clients read the same instructions.
+  "targets": {
+    "agentsskills": ["skills"],
+    "claudecode": ["skills"],
+    "codexcli": ["rules"],
+  },
+
+  // Keep every generated file inside this repository and remove stale output.
+  "outputRoots": ["."],
+  "global": false,
+  "delete": true,
+  "verbose": false,
+  "silent": false,
+}

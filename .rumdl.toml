@@ -1,4 +1,19 @@
 # Prose stays on one line per paragraph, so the line-length rule is off.
 [global]
 disable = ["MD013"]
-exclude = ["target", ".worktrees", "LICENSE-*"]
+# Generated agent files are checked through their .rulesync sources, and the
+# OpenSpec skills are kept as OpenSpec ships them.
+exclude = [
+  "target",
+  ".worktrees",
+  "LICENSE-*",
+  "AGENTS.md",
+  "CLAUDE.md",
+  ".claude",
+  ".agents",
+  ".rulesync/skills/openspec*",
+]
+
+# OpenSpec change artifacts start at a level 2 heading by design.
+[per-file-ignores]
+"openspec/changes/**/*.md" = ["MD041"]

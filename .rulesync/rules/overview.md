@@ -1,0 +1,47 @@
+---
+root: true
+targets: ["*"]
+description: "codekiln/sitesync project instructions"
+---
+
+# sitesync
+
+sitesync publishes one web application to several hosts (GitHub Pages, Claude artifacts, ChatGPT Sites), keeps readers' data in git as the record, and brings rows that readers write on a host back into git. The design is the report [A Rust CLI to publish and sync database-backed sites](https://codekiln.github.io/logseq-encode-garden/ChatGPT/Sites/Report/26/12/A-Rust-CLI-to-Publish-and-Sync-Database-Backed-Sites-Across-ChatGPT-Sites-Claude-Artifacts-and-GitHub-Pages/). Read its Invariants, Core model and Threat model sections before changing the SDK.
+
+## Layout
+
+- `crates/sitesync-sdk`: the library: manifest types, check, merge, and later plan and the adapter protocol.
+- `crates/sitesync`: the CLI. It parses arguments, calls the SDK and prints. Keep logic out of it.
+- `site/`: the demo site published to GitHub Pages; one folder per demo, each a sitesync site with `sitesync.json` and `data/`.
+- `docs/`: plain Markdown documentation.
+- `openspec/`: specs and changes.
+
+## Rules for code
+
+- The SDK and the CLI use the Rust standard library alone. `mise run deps:check` fails when `cargo metadata` lists any other package. A crate needs a written reason in the pull request and in a comment above it in `Cargo.toml`.
+- Every crate forbids unsafe code. No build scripts and no procedural macros.
+- The core opens no network connection, reads no environment variable that carries a credential, and never reads the clock.
+- Treat every row, manifest and adapter answer as hostile input. Add a test named for the attack when you add a refusal.
+
+## Public repository
+
+This repository is public. Write only about the project and made-up sample data. Never name an employer, a client, a private repository, a private site, or a person other than the maintainer's public handle, in code, docs, issues, pull requests, commits or branch names. The lefthook pre-commit and commit-msg hooks run the maintainer's identity scan where it is installed; a hook failure means the text must change, never that the hook should be skipped.
+
+## Workflow
+
+- Work from a GitHub issue. Use one worktree per issue under `.worktrees/<number>-<slug>`, on a branch of the same name.
+- Commit messages follow Conventional Commits with a gitmoji, and end with a line naming the issue: `#<number> <issue title>`.
+- Run `mise run ci` before pushing. Merge with a squash merge after CI passes.
+- Issues labeled `sitesync row` are reader rows sent through the demo site's issue forms, not work items.
+
+## OpenSpec
+
+Use OpenSpec for planned features and conventions. Load the matching OpenSpec skill before creating or editing an artifact, and follow the instructions the OpenSpec CLI returns.
+
+## Writing
+
+Before writing or revising documentation or other project prose, read `.rulesync/rules/communication-style.md`. After changing `README.md`, run the `assess-readme-style` and `assess-readme-purpose` skills and resolve what they report.
+
+## Generated files
+
+`AGENTS.md`, `CLAUDE.md`, `.claude/skills/` and `.agents/skills/` are generated from `.rulesync/` by `rulesync generate`. Edit the sources, regenerate, and commit sources and outputs together.
