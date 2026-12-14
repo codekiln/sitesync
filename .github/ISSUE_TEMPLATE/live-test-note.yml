@@ -1,0 +1,23 @@
+name: Live test note
+description: Used by mise run live:test to write a test row on a fork's Pages copy. It is not a demo; please do not file it by hand.
+title: "[live-test] "
+labels: ["sitesync row", "site:live-test", "collection:notes"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is a test row that the live harness writes and removes. It belongs to no demo.
+  - type: input
+    id: run
+    attributes:
+      label: Run
+      description: The live run's id, eight hexadecimal digits.
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: Note
+      description: A made-up note.
+    validations:
+      required: true

@@ -1,0 +1,1 @@
+{"slug":"00000000-0000-4000-8000-0000000000f1","ops":[{"op":"set","path":"readers/fakeuser0001","data":{"notes":[{"id":"n-0a1b2c3d","run":"0a1b2c3d","text":"A made-up note from the live test."}],"marks":[{"id":"m-0a1b2c3d","run":"0a1b2c3d","mark":"checked"}]}}],"idempotencyKey":"sitesync-live-0a1b2c3d-rows"}

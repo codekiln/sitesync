@@ -1,0 +1,33 @@
+{
+  "site": "live-test",
+  "copies": ["pages", "claude", "chatgpt"],
+  "collections": {
+    "notes": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {
+        "run": {"type": "text", "required": true, "pattern": "[0-9a-f]{8}"},
+        "text": {"type": "text", "required": true, "max": 200}
+      },
+      "on": {
+        "pages": {"form": "live-test-note"},
+        "claude": "write",
+        "chatgpt": "write"
+      }
+    },
+    "marks": {
+      "kind": "state",
+      "reach": "git",
+      "target": "run",
+      "fields": {
+        "run": {"type": "text", "required": true, "pattern": "[0-9a-f]{8}"},
+        "mark": {"type": "text", "required": true, "pattern": "checked|skipped"}
+      },
+      "on": {
+        "pages": {"none": true, "reason": "An issue form cannot change a row."},
+        "claude": "write",
+        "chatgpt": "write"
+      }
+    }
+  }
+}

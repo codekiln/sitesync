@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 #MISE description="Run every check that CI runs"
-#MISE depends=["format", "lint", "test", "deps:check", "docs:lint", "rulesync:check", "openspec:validate", "site:check", "live-ids:scan", "live-ids:test"]
+#MISE depends=["format", "lint", "test", "deps:check", "docs:lint", "rulesync:check", "openspec:validate", "site:check", "site:build-test", "live-ids:scan", "live-ids:test"]
 set -euo pipefail
+# CI runs offline: no task that reaches a person's accounts may run here.
+if grep -E '^#MISE depends=.*"(live|demo|adapters):' "${BASH_SOURCE[0]}"; then
+  echo "ci depends on a live:, demo: or adapters: task" >&2
+  exit 1
+fi
 echo "All checks passed."

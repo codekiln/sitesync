@@ -4,7 +4,8 @@ name: Pages
 # runs sitesync plan and sitesync apply for its GitHub Pages copy, which the
 # sitesync-pages adapter pushes to the gh-pages branch, and commits the
 # copies' records back to main. A scheduled run whose plans are empty
-# publishes and commits nothing.
+# publishes and commits nothing. It runs upstream, and in a fork only when
+# the fork sets the repository variable SITESYNC_PAGES_CI to true.
 
 on:
   push:
@@ -22,7 +23,11 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    # A fork publishes only when it opts in with the repository variable
+    # SITESYNC_PAGES_CI set to true, so it does not commit records by surprise.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.repository == 'codekiln/sitesync' || vars.SITESYNC_PAGES_CI == 'true')
     runs-on: ubuntu-latest
     permissions:
       # Push gh-pages and the records commit to main.
@@ -47,7 +52,9 @@ jobs:
         run: |
           cargo build --locked --release
           mise run site:check
-          mise run site:build
+          # Each page's issue forms are this repository's, so a fork's pages
+          # send rows to the fork.
+          mise run site:build --forms "https://github.com/${GITHUB_REPOSITORY}/issues/new"
       - name: Set up the Pages adapter outside the checkout
         run: |
           install -d -m 755 "$HOME/.local/bin" "$HOME/.config/sitesync"

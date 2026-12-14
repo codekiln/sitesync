@@ -1,0 +1,1 @@
+{"content":[],"structuredContent":{"items":[{"id":"appgprj_fake0000000001","title":"sitesync live test","status":"active","current_live_url":"https://fake-site-00000001.example.chatgpt.site","current_user_role":"owner","access_mode":"custom","access_policy":{"allowed_account_user_ids":["fake-user"],"allowed_users":[{"role":"owner"}]}}],"cursor":null},"isError":false}

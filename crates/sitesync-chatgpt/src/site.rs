@@ -124,7 +124,7 @@ fn owner_only(item: &BTreeMap<String, Value>) -> bool {
 
 /// Read one `list_sites` page: the Site's entry if it is on the page, and
 /// the next page's cursor.
-fn read_page(
+pub fn read_page(
     out: &str,
     project: &str,
     cfg: &Config,
