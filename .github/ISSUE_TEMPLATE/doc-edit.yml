@@ -1,0 +1,42 @@
+name: "Document editor: suggest an edit"
+description: Suggest an edit to one block of the document editor demo. A pull brings the row into the demo's data, and the next publish shows it.
+title: "[docs] edit"
+labels: ["sitesync row"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is a row for the document editor demo, not a work item. After a pull brings it into git, the next publish of the demo applies the edit.
+  - type: input
+    id: block
+    attributes:
+      label: block
+      description: The block to change, such as b4.
+    validations:
+      required: true
+  - type: dropdown
+    id: op
+    attributes:
+      label: op
+      description: What to do with the block.
+      options:
+        - replace
+        - insert-after
+        - remove
+      default: 0
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: text
+      description: The new text. Leave it empty to remove a block.
+    validations:
+      required: false
+  - type: input
+    id: new_block
+    attributes:
+      label: new_block
+      description: For insert-after only, the id of the new block, such as b11.
+    validations:
+      required: false
