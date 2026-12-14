@@ -1,0 +1,15 @@
+[package]
+name = "sitesync-sdk"
+description = "The sitesync library: manifest types, check and the row merge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No dependencies: the SDK reads and writes the git record of reader data,
+# so it uses the Rust standard library alone. See docs/security.md.
+[dependencies]
+
+[lints]
+workspace = true
