@@ -2,7 +2,7 @@
 // shows, for each control, what the manifest allows on this copy.
 // Row text is inserted with textContent only.
 
-import { openSite, fallback, modelTable } from "shared/sitesync.js";
+import { openSite, fallback, modelTable } from "./shared/sitesync.js";
 
 const EMOJI = {
   "thumbs-up": "\u{1F44D}",

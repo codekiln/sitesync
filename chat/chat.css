@@ -1,4 +1,4 @@
-/* The chat demo's layout. Colors come from shared/site.css. */
+/* The chat demo's layout. Colors come from ./shared/site.css. */
 .chat {
   display: grid;
   grid-template-columns: 15rem 1fr;
