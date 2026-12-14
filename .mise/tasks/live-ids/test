@@ -88,6 +88,61 @@ else
   pass "redact refuses and writes nothing when a listed id survives"
 fi
 
+# Layers 1 and 2 by key: recorded tool results whose ids have no real-id
+# shape, so only the key they sit under marks them. A fresh list keeps these
+# checks apart from the ones above.
+export XDG_CONFIG_HOME="$t/config-keys"
+list="$XDG_CONFIG_HOME/sitesync/live-ids.txt"
+k="$t/keys"
+mkdir -p "$k/records"
+uuid1="3f2a9c41-7b1e-""4d8a-9c3e-5a6b7c8d9e0f"
+uuid2="8e1d0c2b-4a5f-""4b6c-8d7e-0f1a2b3c4d5e"
+ver1="1734190000123-""9f8e7d6c"
+ver2="1734190555777-""0a1b2c3d"
+site_id="site-7731-""qp4x"
+site_host="maple-notes.sample-team.chatgpt"".site"
+version_id="sv-2214-""r8k1"
+deployment_id="dpl-4821-""ae19c7"
+# A claude-artifacts list_artifacts result as an MCP tool result: the JSON
+# sits in a text block as a string.
+printf '{"content":[{"type":"text","text":"{\\"artifacts\\":[{\\"slug\\":\\"%s\\",\\"title\\":\\"Reading list\\",\\"version\\":\\"%s\\",\\"rel\\":\\"mine\\"},{\\"slug\\":\\"%s\\",\\"title\\":\\"Notes\\",\\"version\\":\\"%s\\",\\"rel\\":\\"mine\\"}],\\"next_cursor\\":null}"}]}\n' \
+  "$uuid1" "$ver1" "$uuid2" "$ver2" >"$k/list_artifacts.json"
+# A Sites plugin list_sites result, then a list_site_versions result.
+printf '{"items":[{"id":"%s","title":"Maple notes","current_user_role":"owner","status":"active","current_live_url":"https://%s","access_mode":"custom"}],"cursor":null}\n{"items":[{"id":"%s","project_id":"%s","deployment_id":"%s","source":{"commit_sha":null}}]}\n' \
+  "$site_id" "$site_host" "$version_id" "$site_id" "$deployment_id" >"$k/list_sites.json"
+# A record whose host_id is an object, and a file whose keys hold no host ids.
+printf '{"copy":"claude","host_id":{"slug":"%s","extra":["%s"]},"site":"chat","v":1}\n' "$uuid1" "plain-id-""without-shape" >"$k/records/claude.json"
+printf '{"name":"demo","version":"0.1.0-alpha.1","slug":"my-first-post","id":"row-00000042"}\n' >"$k/package.json"
+
+all_listed() {
+  local id
+  for id; do grep -qxF -- "$id" "$list" || return 1; done
+}
+"$tasks/live-ids/add" "$k" >/dev/null
+all_listed "$uuid1" "$uuid2" "$ver1" "$ver2" &&
+  pass "add lists a list_artifacts result's slugs and versions" ||
+  fail "add lists a list_artifacts result's slugs and versions"
+all_listed "$site_id" "$site_host" "$version_id" "$deployment_id" &&
+  pass "add lists a list_sites result's project id, host, version id and deployment id" ||
+  fail "add lists a list_sites result's project id, host, version id and deployment id"
+grep -qxF "plain-id-""without-shape" "$list" && pass "add lists every string in a record's host_id, whatever its shape" ||
+  fail "add lists every string in a record's host_id, whatever its shape"
+grep -qE '^(0\.1\.0-alpha\.1|my-first-post|row-00000042)$' "$list" && fail "add ignores keyed values without an id's form" ||
+  pass "add ignores keyed values without an id's form"
+
+rm -f "$list"
+for f in list_artifacts list_sites; do
+  if ! "$tasks/fixtures/redact" "$k/$f.json" "$t/$f.fixture.json" >/dev/null 2>&1; then
+    fail "redact turns the $f result into a fixture"
+    continue
+  fi
+  grep -qF -e "$uuid1" -e "$uuid2" -e "$ver1" -e "$ver2" -e "$site_id" -e "$site_host" -e "$version_id" -e "$deployment_id" "$t/$f.fixture.json" &&
+    fail "redact replaces the $f result's keyed ids without a list" ||
+    pass "redact replaces the $f result's keyed ids without a list"
+done
+grep -qF '00000000-0000-4000-8000-' "$t/list_artifacts.fixture.json" && pass "a fake UUID slug keeps the UUID form" ||
+  fail "a fake UUID slug keeps the UUID form"
+
 # Layer 3: the shape check.
 scan="$t/scan"
 git init -q "$scan"
