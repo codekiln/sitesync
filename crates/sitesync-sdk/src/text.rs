@@ -1,0 +1,434 @@
+//! Text rules the merge needs, written without a regex crate:
+//! - a field pattern: the subset of regular expressions a manifest may use,
+//!   matched against the whole value in linear time;
+//! - whitespace trimming that also removes the ASCII separator characters;
+//! - the email mask, which finds what
+//!   [A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,} finds, scanning left to right.
+
+/// A field pattern, compiled to a small NFA and matched by simulating every
+/// state at once, so the time is linear in the value's length whatever the
+/// pattern or the input (no catastrophic backtracking).
+/// Supported: literals, `\\` escapes of punctuation, `.`, `[...]` and `[^...]`
+/// with ranges, groups `(...)`, `|`, and the quantifiers `?`, `*`, `+`,
+/// `{n}`, `{m,}`, `{m,n}`. Anything else is refused when the manifest is read.
+#[derive(Debug, Clone)]
+pub struct Pattern {
+    source: String,
+    prog: Vec<Inst>,
+}
+
+#[derive(Debug, Clone)]
+enum Inst {
+    Char {
+        ranges: Vec<(char, char)>,
+        negated: bool,
+    },
+    Split(usize, usize),
+    Jmp(usize),
+    Match,
+}
+
+#[derive(Debug, Clone)]
+enum Node {
+    Class(Vec<(char, char)>, bool),
+    Cat(Vec<Node>),
+    Alt(Vec<Node>),
+    Rep(Box<Node>, usize, Option<usize>),
+}
+
+const MAX_INSTS: usize = 50_000;
+
+struct Parser<'a> {
+    src: &'a str,
+    cs: Vec<char>,
+    i: usize,
+    depth: usize,
+}
+
+impl Parser<'_> {
+    fn err(&self, what: &str) -> String {
+        format!("pattern {:?}: {what}", self.src)
+    }
+    fn alt(&mut self) -> Result<Node, String> {
+        let mut alts = vec![self.cat()?];
+        while self.cs.get(self.i) == Some(&'|') {
+            self.i += 1;
+            alts.push(self.cat()?);
+        }
+        Ok(if alts.len() == 1 {
+            alts.pop().expect("one")
+        } else {
+            Node::Alt(alts)
+        })
+    }
+    fn cat(&mut self) -> Result<Node, String> {
+        let mut items = Vec::new();
+        while let Some(&c) = self.cs.get(self.i) {
+            if c == '|' || c == ')' {
+                break;
+            }
+            let atom = self.atom()?;
+            items.push(self.quant(atom)?);
+        }
+        Ok(Node::Cat(items))
+    }
+    fn atom(&mut self) -> Result<Node, String> {
+        let c = self.cs[self.i];
+        self.i += 1;
+        match c {
+            '(' => {
+                self.depth += 1;
+                if self.depth > 16 {
+                    return Err(self.err("groups nested too deep"));
+                }
+                if self.cs.get(self.i) == Some(&'?') {
+                    return Err(self.err("(? groups are outside the supported subset"));
+                }
+                let n = self.alt()?;
+                if self.cs.get(self.i) != Some(&')') {
+                    return Err(self.err("unclosed group"));
+                }
+                self.i += 1;
+                self.depth -= 1;
+                Ok(n)
+            }
+            '[' => self.class(),
+            '.' => Ok(Node::Class(vec![('\n', '\n')], true)),
+            '\\' => {
+                let e = *self.cs.get(self.i).ok_or_else(|| self.err("trailing \\"))?;
+                self.i += 1;
+                if e.is_ascii_alphanumeric() {
+                    return Err(self.err("escapes such as \\d are outside the supported subset"));
+                }
+                Ok(Node::Class(vec![(e, e)], false))
+            }
+            '*' | '+' | '?' | '{' | '}' | ']' | ')' | '^' | '$' => {
+                Err(self.err(&format!("{c:?} is outside the supported subset here")))
+            }
+            _ => Ok(Node::Class(vec![(c, c)], false)),
+        }
+    }
+    fn class(&mut self) -> Result<Node, String> {
+        let negated = self.cs.get(self.i) == Some(&'^');
+        if negated {
+            self.i += 1;
+        }
+        let mut ranges = Vec::new();
+        let mut first = true;
+        loop {
+            let mut a = *self
+                .cs
+                .get(self.i)
+                .ok_or_else(|| self.err("unclosed class"))?;
+            if a == ']' && !first {
+                self.i += 1;
+                break;
+            }
+            first = false;
+            self.i += 1;
+            if a == '\\' {
+                a = *self
+                    .cs
+                    .get(self.i)
+                    .ok_or_else(|| self.err("unclosed class"))?;
+                if a.is_ascii_alphanumeric() {
+                    return Err(self.err("escapes such as \\d are outside the supported subset"));
+                }
+                self.i += 1;
+            } else if a == '[' {
+                return Err(self.err("[ inside a class is outside the supported subset"));
+            }
+            if self.cs.get(self.i) == Some(&'-')
+                && self.cs.get(self.i + 1).is_some_and(|&b| b != ']')
+            {
+                let b = self.cs[self.i + 1];
+                if b < a || b == '\\' {
+                    return Err(self.err("bad range"));
+                }
+                ranges.push((a, b));
+                self.i += 2;
+            } else {
+                ranges.push((a, a));
+            }
+        }
+        Ok(Node::Class(ranges, negated))
+    }
+    fn num(&mut self) -> Option<usize> {
+        let start = self.i;
+        while self.cs.get(self.i).is_some_and(|c| c.is_ascii_digit()) {
+            self.i += 1;
+        }
+        self.cs[start..self.i]
+            .iter()
+            .collect::<String>()
+            .parse()
+            .ok()
+    }
+    fn quant(&mut self, atom: Node) -> Result<Node, String> {
+        let (min, max) = match self.cs.get(self.i) {
+            Some('?') => (0, Some(1)),
+            Some('*') => (0, None),
+            Some('+') => (1, None),
+            Some('{') => {
+                self.i += 1;
+                let min = self.num().ok_or_else(|| self.err("bad {count}"))?;
+                let max = if self.cs.get(self.i) == Some(&',') {
+                    self.i += 1;
+                    if self.cs.get(self.i) == Some(&'}') {
+                        None
+                    } else {
+                        Some(self.num().ok_or_else(|| self.err("bad {count}"))?)
+                    }
+                } else {
+                    Some(min)
+                };
+                if self.cs.get(self.i) != Some(&'}')
+                    || max.is_some_and(|m| m < min)
+                    || min > 1000
+                    || max.is_some_and(|m| m > 1000)
+                {
+                    return Err(self.err("bad {count}"));
+                }
+                (min, max)
+            }
+            _ => return Ok(atom),
+        };
+        self.i += 1;
+        if matches!(self.cs.get(self.i), Some('?' | '*' | '+' | '{')) {
+            return Err(self.err("a quantifier after a quantifier is outside the supported subset"));
+        }
+        Ok(Node::Rep(Box::new(atom), min, max))
+    }
+}
+
+fn emit(n: &Node, p: &mut Vec<Inst>) -> Result<(), String> {
+    if p.len() > MAX_INSTS {
+        return Err("pattern is too large".into());
+    }
+    match n {
+        Node::Class(r, neg) => p.push(Inst::Char {
+            ranges: r.clone(),
+            negated: *neg,
+        }),
+        Node::Cat(items) => {
+            for x in items {
+                emit(x, p)?;
+            }
+        }
+        Node::Alt(alts) => {
+            let mut jumps = Vec::new();
+            for (k, x) in alts.iter().enumerate() {
+                if k + 1 < alts.len() {
+                    let split = p.len();
+                    p.push(Inst::Split(split + 1, 0));
+                    emit(x, p)?;
+                    jumps.push(p.len());
+                    p.push(Inst::Jmp(0));
+                    let next = p.len();
+                    p[split] = Inst::Split(split + 1, next);
+                } else {
+                    emit(x, p)?;
+                }
+            }
+            let end = p.len();
+            for j in jumps {
+                p[j] = Inst::Jmp(end);
+            }
+        }
+        Node::Rep(x, min, max) => {
+            for _ in 0..*min {
+                emit(x, p)?;
+            }
+            match max {
+                None => {
+                    let top = p.len();
+                    p.push(Inst::Split(top + 1, 0));
+                    emit(x, p)?;
+                    p.push(Inst::Jmp(top));
+                    let end = p.len();
+                    p[top] = Inst::Split(top + 1, end);
+                }
+                Some(max) => {
+                    let mut splits = Vec::new();
+                    for _ in *min..*max {
+                        splits.push(p.len());
+                        p.push(Inst::Split(0, 0));
+                        emit(x, p)?;
+                    }
+                    let end = p.len();
+                    for s in splits {
+                        p[s] = Inst::Split(s + 1, end);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Pattern {
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn parse(src: &str) -> Result<Pattern, String> {
+        let mut ps = Parser {
+            src,
+            cs: src.chars().collect(),
+            i: 0,
+            depth: 0,
+        };
+        let node = ps.alt()?;
+        if ps.i != ps.cs.len() {
+            return Err(ps.err("unbalanced )"));
+        }
+        let mut prog = Vec::new();
+        emit(&node, &mut prog).map_err(|e| ps.err(&e))?;
+        prog.push(Inst::Match);
+        Ok(Pattern {
+            source: src.to_string(),
+            prog,
+        })
+    }
+
+    fn add(&self, on: &mut [bool], list: &mut Vec<usize>, pc: usize) {
+        let mut stack = vec![pc];
+        while let Some(pc) = stack.pop() {
+            if on[pc] {
+                continue;
+            }
+            on[pc] = true;
+            match self.prog[pc] {
+                Inst::Split(a, b) => {
+                    stack.push(b);
+                    stack.push(a);
+                }
+                Inst::Jmp(a) => stack.push(a),
+                _ => list.push(pc),
+            }
+        }
+    }
+
+    /// Whether the whole value matches the pattern, start to end.
+    pub fn full_match(&self, s: &str) -> bool {
+        let n = self.prog.len();
+        let mut list = Vec::new();
+        self.add(&mut vec![false; n], &mut list, 0);
+        for c in s.chars() {
+            let mut next_on = vec![false; n];
+            let mut next = Vec::new();
+            for &pc in &list {
+                if let Inst::Char { ranges, negated } = &self.prog[pc]
+                    && ranges.iter().any(|&(lo, hi)| lo <= c && c <= hi) != *negated
+                {
+                    self.add(&mut next_on, &mut next, pc + 1);
+                }
+            }
+            if next.is_empty() {
+                return false;
+            }
+            list = next;
+        }
+        list.iter().any(|&pc| matches!(self.prog[pc], Inst::Match))
+    }
+}
+
+/// Whitespace: Unicode White_Space plus the separators U+001C..U+001F.
+pub fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// The value without leading or trailing whitespace, as `is_space` defines it.
+pub fn strip(s: &str) -> &str {
+    s.trim_matches(is_space)
+}
+
+/// A control character that has no place in a row: C0 except tab, newline
+/// and carriage return, DEL, and C1 (which includes the 8-bit CSI).
+pub fn bad_control(c: char) -> bool {
+    (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || ('\u{7f}'..='\u{9f}').contains(&c)
+}
+
+fn local(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-')
+}
+
+fn domain(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-')
+}
+
+/// The end of an email that starts at `i`, as the regex would find it.
+fn email_at(cs: &[char], i: usize) -> Option<usize> {
+    let mut j = i;
+    while j < cs.len() && local(cs[j]) {
+        j += 1;
+    }
+    if j == i || j >= cs.len() || cs[j] != '@' {
+        return None;
+    }
+    let d0 = j + 1;
+    let mut d1 = d0;
+    while d1 < cs.len() && domain(cs[d1]) {
+        d1 += 1;
+    }
+    // Greedy domain then backtrack: the last '.' with a non-empty domain
+    // before it and at least two letters after it.
+    let mut p = d1;
+    while p > d0 + 1 {
+        p -= 1;
+        if cs[p] == '.' && p + 2 < cs.len() + 1 {
+            let letters = cs[p + 1..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .count();
+            if letters >= 2 {
+                return Some(p + 1 + letters);
+            }
+        }
+    }
+    None
+}
+
+pub fn has_email(s: &str) -> bool {
+    let cs: Vec<char> = s.chars().collect();
+    (0..cs.len()).any(|i| email_at(&cs, i).is_some())
+}
+
+pub fn mask_email(s: &str) -> String {
+    let cs: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < cs.len() {
+        if let Some(end) = email_at(&cs, i) {
+            out.push_str("[email removed]");
+            i = end;
+        } else {
+            out.push(cs[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A host timestamp: YYYY-MM-DDTHH:MM:SS, an optional fraction, then Z.
+pub fn timestamp_shape(s: &str) -> bool {
+    let b = s.as_bytes();
+    let d = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_digit());
+    if b.len() < 20 || !(0..4).all(d) {
+        return false;
+    }
+    let fixed = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    if !fixed.iter().all(|&(i, c)| b[i] == c)
+        || ![5, 6, 8, 9, 11, 12, 14, 15, 17, 18].iter().all(|&i| d(i))
+    {
+        return false;
+    }
+    let rest = &b[19..];
+    match rest {
+        [b'Z'] => true,
+        [b'.', frac @ .., b'Z'] => {
+            !frac.is_empty() && frac.len() <= 9 && frac.iter().all(u8::is_ascii_digit)
+        }
+        _ => false,
+    }
+}
