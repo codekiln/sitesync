@@ -228,10 +228,17 @@ impl Adapters {
                 None => (Vec::new(), Vec::new()),
                 Some(t) => {
                     let t = only(t, &format!("{at}.tools"), &["read", "write"])?;
-                    (
-                        strings(t.get("read"), &format!("{at}.tools.read"))?,
-                        strings(t.get("write"), &format!("{at}.tools.write"))?,
-                    )
+                    let read = strings(t.get("read"), &format!("{at}.tools.read"))?;
+                    let write = strings(t.get("write"), &format!("{at}.tools.write"))?;
+                    // A tool in both lists would pass as a read tool in any
+                    // request, so the write rule would never apply to it.
+                    if let Some(both) = write.iter().find(|w| read.contains(w)) {
+                        return Err(format!(
+                            "{at}.tools: {} is in both read and write; list a tool once",
+                            quoted(both)
+                        ));
+                    }
+                    (read, write)
                 }
             };
             entries.insert(

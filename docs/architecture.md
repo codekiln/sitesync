@@ -26,6 +26,8 @@ flowchart TB
 
 - **`crates/sitesync`** parses arguments, calls the library and prints. It holds no logic of its own. `src/bin/sitesync-fake-adapter.rs` is an adapter driven by a script file, used only by tests.
 - **`crates/sitesync-sdk`** does everything else, with the Rust standard library alone.
+- **`crates/sitesync-pages`** is the GitHub Pages adapter. It runs `git` and `gh` itself.
+- **`crates/sitesync-claude`** is the Claude artifact adapter. It talks to no host: it answers with tool calls for an agent and reads the results the agent saves.
 - **`site/`** is the demo site. Each folder in it is a sitesync site, and `site/shared/sitesync.js` is the browser module a page uses to read rows and show each collection's fallback.
 
 ## Library modules

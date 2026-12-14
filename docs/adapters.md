@@ -19,7 +19,7 @@ The adapters file maps each copy to the program that serves it. sitesync reads i
     "claude": {
       "program": "/opt/sitesync/bin/sitesync-claude",
       "env": {},
-      "tools": {"read": ["get_artifact", "db_list"], "write": ["publish_files"]}
+      "tools": {"read": ["get_artifact", "list_files"], "write": ["publish_files"]}
     },
     "/home/sam/src/reading-list/site#claude": {
       "program": "/opt/sitesync/bin/sitesync-claude-test",
@@ -32,7 +32,7 @@ The adapters file maps each copy to the program that serves it. sitesync reads i
 
 - `program` is an absolute path to a regular file. sitesync starts it with no shell and no arguments, in the folder `/`.
 - `env` is the program's whole environment. Nothing from your shell reaches the adapter, so give `PATH` and any credential the adapter needs here.
-- `tools` lists the tool calls the adapter may ask an agent to make; see [The agent step](#the-agent-step). An adapter that needs no agent leaves it out.
+- `tools` lists the tool calls the adapter may ask an agent to make; see [The agent step](#the-agent-step). A tool may be listed under `read` or `write`, not both. An adapter that needs no agent leaves it out.
 - A key `<absolute site folder>#<copy>` overrides `<copy>` for that site only.
 - `git` gives the environment `git` runs with. Without it, `git` gets only your `PATH` and `HOME`, and never a `GIT_*` variable.
 
@@ -107,6 +107,85 @@ Exactly one template in `.github/ISSUE_TEMPLATE/` on the default branch may appl
 
 Each issue, open or closed, becomes one row: the id is the issue number, the time is when the issue was opened, and the author is the GitHub account. An issue whose body the form could not have written, such as one with an extra `###` heading, gives no row; the adapter notes it and reads the others. To keep an issue out of the next pull, remove its `sitesync row` label.
 
+## Set up the Claude artifact adapter
+
+`sitesync-claude` publishes a site's build to a Claude artifact and reads the rows readers save in the artifact's database. A Claude artifact can be reached only through the claude-artifacts connector in an AI agent's session, such as Claude Code, so the adapter never talks to the host itself: every `plan`, `apply` and `pull` stops with tool calls for the agent to make (see [The agent step](#the-agent-step)).
+
+1. Build it and copy it outside the repository:
+
+   ```sh
+   cargo build --release --locked
+   install -m 755 target/release/sitesync-claude ~/.local/bin/sitesync-claude
+   ```
+
+2. Add an entry to the adapters file. The `tools` lists are exactly the calls the adapter asks for:
+
+   ```json
+   "claude": {
+     "program": "/home/sam/.local/bin/sitesync-claude",
+     "env": {"SITESYNC_CLAUDE_TITLE": "Reading list"},
+     "tools": {
+       "read": ["list_artifacts", "get_artifact", "list_files", "read_declaration", "db_list"],
+       "write": ["publish_files", "declare_capabilities"]
+     }
+   }
+   ```
+
+   | Name | Meaning |
+   | --- | --- |
+   | `SITESYNC_CLAUDE_TITLE` | The artifact's title. A first publish creates the artifact with it, and sitesync finds the artifact by it before the copy has a record. Default: the site's name. |
+   | `SITESYNC_CLAUDE_SLUG` | The artifact's slug, the UUID `get_artifact` gives as `slug`. Set it to publish to an artifact that existed before sitesync, or when two of your artifacts share the title. |
+   | `SITESYNC_CLAUDE_ICON` | The tab icon a first publish sets, one lowercase word. Default `page`. |
+
+   Give each site its own title, or its own entry keyed `<site folder>#claude`.
+
+3. Run the agent from the repository's folder, so the connector can read the staged files, and allow its session only the seven tools above while it runs sitesync. The work order names each tool as the connector does, such as `get_artifact`; a client may show it with a prefix, such as `mcp__claude-artifacts__get_artifact` in Claude Code.
+
+4. Plan and apply the copy, and let the agent make each round of calls:
+
+   ```sh
+   sitesync plan site --copy claude
+   sitesync apply site site/.sitesync/plan.json
+   ```
+
+   The agent's client may read each staged file before it sends it, so a large build takes a while.
+
+The adapter's record holds the artifact's address and its slug as `host_id`. It never changes who can see the artifact; share it from claude.ai.
+
+### How the adapter knows what the artifact holds
+
+`list_files` gives each file's path and SHA-256, so `status` computes the build digest from them, and no file's content passes through the agent. Before it reports, publishes or reads rows, the adapter checks that the artifact is your own and has the configured title, so a record changed in a pull request cannot point a publish at another artifact.
+
+A publish reads the artifact again and stops when it no longer shows the digest `plan` saw. It then calls `publish_files` with the version it read as `base_version` and `mode: "replace"`, so a change made in between is refused by the host, and files the build no longer holds are removed. Without a record or `SITESYNC_CLAUDE_SLUG`, a publish only creates a new artifact: when one of your artifacts already has the title, it stops and asks for the slug.
+
+A page published as one HTML document lists `index.html` without a SHA-256. sitesync counts such a file with a hash of zeros, so the next `plan` publishes the build over it.
+
+### Where readers' rows live
+
+A copy whose access is `write` keeps readers' rows in the artifact's database, one document per reader:
+
+```text
+readers/<reader id>
+  {"comments": [{"id": "c1", "created_at": "2026-12-14T15:04:05Z", "book": "dune", "text": "Slow start."}],
+   "ratings":  [{"id": "dune", "book": "dune", "stars": 4}]}
+```
+
+- The document's id is the reader's user id in the artifact, and each key is a collection holding a list of rows. A row has an `id` of letters, digits, `_` and `-` (at most 64), an optional `created_at`, and the collection's fields as text, numbers or true and false.
+
+- The page saves a row by reading the reader's document, changing that collection's list, and writing the document back. For a `state` collection, the page replaces or removes the reader's row with the same id.
+
+- The artifact's rules must let each reader write only their own document:
+
+  ```json
+  {"db": {"rules": [{"path": "readers", "read": "view", "write": "admin"},
+                    {"path": "readers/{self}", "read": "view", "write": "interact"}]},
+   "user": {}}
+  ```
+
+  A publish declares these when the page declares no database, keeping the page's other capabilities. `pull` refuses an artifact whose rules let a reader write another reader's document. Everyone who can view the artifact can read every reader's document.
+
+`pull --from claude` reads `readers` ten documents at a time. Each row's id becomes `<reader id>-<row id>`, and its author is the reader, whatever the row says. `created_at` is the time the reader's page wrote. A document that is too large to list, or a row sitesync cannot read, is skipped and makes the read incomplete, so a `state` collection keeps its rows in git until the artifact's owner fixes or removes that reader's document.
+
 ## Requests and answers
 
 Each request is one JSON object on one line. The adapter answers with one JSON object per line and exits 0. The answer ends with exactly one line that has an `ok` key, and nothing follows it. A `pull` answer puts its rows on `{"row": …}` lines before the `ok` line.
@@ -150,7 +229,7 @@ The build of each copy is `SITE/dist/<copy>/`, written by the site's own build. 
 Some hosts publish only through tools in an AI agent's session. An adapter for such a host answers `describe` with `"agent":true`, and may answer any request but `describe` with the tool calls it needs:
 
 ```json
-{"ok":true,"needs":[{"tool":"get_artifact","args":{"slug":"reading-list-claude"}}]}
+{"ok":true,"needs":[{"tool":"get_artifact","args":{"slug":"0b6f2c1e-4a1d-4c2b-9f3e-2d5a7c8e9f01"}}]}
 ```
 
 sitesync checks each call against the adapter's `tools` in the adapters file. A `read` tool is allowed in every request; a `write` tool only in a `publish` during `apply`. Any other call stops the command. A round holds at most 20 calls, and one request at most 10 rounds.
@@ -158,7 +237,7 @@ sitesync checks each call against the adapter's `tools` in the adapters file. A 
 When the calls pass, sitesync writes a work order to `SITE/.sitesync/work/<id>/`, prints the calls, and exits with status 4. Its last line of output is a JSON object naming the order's folder:
 
 ```text
-call 1: get_artifact {"slug":"reading-list-claude"}
+call 1: get_artifact {"slug":"0b6f2c1e-4a1d-4c2b-9f3e-2d5a7c8e9f01"}
 {"order":"/home/sam/src/reading-list/site/.sitesync/work/3f2a…"}
 ```
 
@@ -171,7 +250,7 @@ The agent then:
 `resume` refuses an order that changed after sitesync wrote it. It checks the calls against the allowlist again, repeats every check `apply` makes for a publish, and sends the same request again with a `rounds` key:
 
 ```json
-"rounds": [{"calls": [{"tool": "get_artifact", "args": {"slug": "reading-list-claude"}}],
+"rounds": [{"calls": [{"tool": "get_artifact", "args": {"slug": "0b6f2c1e-4a1d-4c2b-9f3e-2d5a7c8e9f01"}}],
             "results": [{"ok": true, "output": "…raw tool output…"}]}]
 ```
 
@@ -183,4 +262,4 @@ Keep each tool's output small enough to pass through an agent's context; ask for
 
 ## Test an adapter
 
-The repository's tests drive sitesync through `sitesync-fake-adapter`, a program that answers from a script file. Its source, `crates/sitesync/src/bin/sitesync-fake-adapter.rs`, shows the script format, and `crates/sitesync/tests/adapters.rs` shows the answers sitesync accepts and refuses. The GitHub Pages adapter's tests, in `crates/sitesync-pages/tests/`, use a local bare repository in place of GitHub and a stand-in `gh`.
+The repository's tests drive sitesync through `sitesync-fake-adapter`, a program that answers from a script file. Its source, `crates/sitesync/src/bin/sitesync-fake-adapter.rs`, shows the script format, and `crates/sitesync/tests/adapters.rs` shows the answers sitesync accepts and refuses. The GitHub Pages adapter's tests, in `crates/sitesync-pages/tests/`, use a local bare repository in place of GitHub and a stand-in `gh`. The Claude artifact adapter's tests, in `crates/sitesync-claude/tests/`, act as the agent and answer each call from a stand-in host held in memory.
