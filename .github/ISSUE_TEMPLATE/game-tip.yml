@@ -1,0 +1,16 @@
+name: "Game demo: send a tip"
+description: Send a tip for Ember Ferry, the sitesync game demo. A pull brings the tip into git, and the next publish shows it on every copy of the demo.
+title: "[game] tip"
+labels: ["sitesync row"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form adds one row to the `tips` collection of the game demo in `site/game/`. The tip appears on the demo after a `sitesync pull` brings it into git. Do not put an email address or anything private in it.
+  - type: textarea
+    id: text
+    attributes:
+      label: Tip
+      description: One tip for other players, up to 280 characters.
+    validations:
+      required: true
