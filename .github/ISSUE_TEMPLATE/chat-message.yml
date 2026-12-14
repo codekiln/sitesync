@@ -1,7 +1,7 @@
 name: Chat message
 description: Send a message to the chat demo from its GitHub Pages copy.
 title: "[chat] message"
-labels: ["sitesync row"]
+labels: ["sitesync row", "site:chat", "collection:messages"]
 body:
   - type: markdown
     attributes:

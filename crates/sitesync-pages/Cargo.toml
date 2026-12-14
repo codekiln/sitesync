@@ -1,0 +1,20 @@
+[package]
+name = "sitesync-pages"
+description = "A sitesync host adapter for GitHub Pages: publishes with git, reads issue forms with gh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sitesync-pages"
+path = "src/main.rs"
+
+[dependencies]
+# The library for the strict JSON reader, SHA-256 and the protocol's
+# patterns; it adds nothing to the dependency tree.
+sitesync-sdk = { path = "../sitesync-sdk", version = "0.0.0" }
+
+[lints]
+workspace = true

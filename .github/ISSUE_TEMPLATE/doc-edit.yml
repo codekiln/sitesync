@@ -1,7 +1,7 @@
 name: "Document editor: suggest an edit"
 description: Suggest an edit to one block of the document editor demo. A pull brings the row into the demo's data, and the next publish shows it.
 title: "[docs] edit"
-labels: ["sitesync row"]
+labels: ["sitesync row", "site:docs", "collection:edits"]
 body:
   - type: markdown
     attributes:

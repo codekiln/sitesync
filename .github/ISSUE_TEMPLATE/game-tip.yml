@@ -1,7 +1,7 @@
 name: "Game demo: send a tip"
 description: Send a tip for Ember Ferry, the sitesync game demo. A pull brings the tip into git, and the next publish shows it on every copy of the demo.
 title: "[game] tip"
-labels: ["sitesync row"]
+labels: ["sitesync row", "site:game", "collection:tips"]
 body:
   - type: markdown
     attributes:

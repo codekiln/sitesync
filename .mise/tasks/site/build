@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#MISE description="Build each site under site/ into its dist/pages/ folder for the GitHub Pages copy"
+set -euo pipefail
+# Each build is self-contained: the shared files are copied in and the
+# ../shared/ links point at the copy. records/, dist/ and .sitesync/ are
+# left out, so committing a record never changes a build.
+build() {
+  local site=$1 out=$1/dist/pages
+  rm -rf "$out"
+  mkdir -p "$out"
+  if [[ "$site" == site ]]; then
+    # The home page: its own files only, not the demos beside it.
+    cp site/index.html site/sitesync.json "$out/"
+  else
+    (cd "$site" && find . -type f ! -path './dist/*' ! -path './records/*' ! -path './.sitesync/*' -print0 |
+      while IFS= read -r -d '' f; do
+        mkdir -p "$OLDPWD/$out/$(dirname "$f")"
+        cp "$f" "$OLDPWD/$out/$f"
+      done)
+  fi
+  cp -R site/shared "$out/shared"
+  find "$out" -type f \( -name '*.html' -o -name '*.js' -o -name '*.css' \) -print0 |
+    xargs -0 sed -i.bak -e 's#\.\./shared/#shared/#g'
+  find "$out" -name '*.bak' -delete
+  # A page may link to the home page with ../, but must load nothing from
+  # outside its build.
+  if grep -rlE '\.\./shared/|from "\.\./|src="\.\./|rel="stylesheet" href="\.\./' "$out"; then
+    echo "$out: a file above loads a file from outside the build" >&2
+    exit 1
+  fi
+  echo "built $out"
+}
+shopt -s nullglob
+for manifest in site/sitesync.json site/*/sitesync.json; do
+  build "$(dirname "$manifest")"
+done

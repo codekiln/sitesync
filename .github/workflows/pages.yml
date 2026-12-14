@@ -1,12 +1,17 @@
 name: Pages
 
-# Deploys site/ to GitHub Pages after sitesync check passes on every demo.
-# sitesync has no Pages adapter yet, so GitHub's Pages actions publish.
+# Publishes the demo site with sitesync: builds each site under site/,
+# runs sitesync plan and sitesync apply for its GitHub Pages copy, which the
+# sitesync-pages adapter pushes to the gh-pages branch, and commits the
+# copies' records back to main. A scheduled run whose plans are empty
+# publishes and commits nothing.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * *"
 
 permissions:
   contents: read
@@ -16,34 +21,109 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      # Push gh-pages and the records commit to main.
+      contents: write
+      # Ask GitHub to build the gh-pages branch.
+      pages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Publish only the newest commit on main
+        run: |
+          git fetch --quiet origin main
+          if [ "$(git symbolic-ref --quiet HEAD)" != refs/heads/main ] ||
+             [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            echo "HEAD is not the tip of main; a newer run publishes that commit." >&2
+            exit 1
+          fi
+      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
       - run: rustup toolchain install
-      - name: Check every demo
+      - name: Build sitesync, the Pages adapter and the sites
         run: |
           cargo build --locked --release
-          shopt -s nullglob
-          for manifest in site/*/sitesync.json; do
-            ./target/release/sitesync check "$(dirname "$manifest")"
+          mise run site:check
+          mise run site:build
+      - name: Set up the Pages adapter outside the checkout
+        run: |
+          install -d -m 755 "$HOME/.local/bin" "$HOME/.config/sitesync"
+          install -m 755 target/release/sitesync-pages "$HOME/.local/bin/sitesync-pages"
+          path="$(dirname "$(command -v git)"):$(dirname "$(command -v gh)"):/usr/bin:/bin"
+          jq -n \
+            --arg program "$HOME/.local/bin/sitesync-pages" \
+            --arg path "$path" \
+            --arg home "$HOME" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg work "$HOME/.cache/sitesync-pages" \
+            '{v: 1,
+              adapters: {pages: {program: $program, env: {
+                PATH: $path, HOME: $home,
+                SITESYNC_PAGES_REPO: $repo,
+                SITESYNC_PAGES_WORK: $work,
+                SITESYNC_PAGES_ROOT_SITE: "home"}}},
+              git: {env: {PATH: $path, HOME: $home}}}' \
+            > "$HOME/.config/sitesync/adapters.json"
+          chmod 644 "$HOME/.config/sitesync/adapters.json"
+      # The token is stored only now, after every repository script has run.
+      - name: Give git and gh the job's token
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          printf '%s\n' "$TOKEN" | gh auth login --hostname github.com --with-token
+          gh auth setup-git --hostname github.com
+      - name: Plan and apply each site
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for site in site/chat site/docs site/game site; do
+            status=0
+            target/release/sitesync plan "$site" --copy pages --detailed-exitcode || status=$?
+            if [ "$status" -eq 3 ]; then
+              target/release/sitesync apply "$site" "$site/.sitesync/plan.json" --default-branch main
+              # plan refuses uncommitted changes, so commit before the next site.
+              git add "$site/records"
+              git diff --cached --quiet || git commit --quiet \
+                -m "🍱 chore(site): record the Pages copy of $site" \
+                -m "#38 Publish the demo site with sitesync apply"
+            elif [ "$status" -ne 0 ]; then
+              exit "$status"
+            fi
           done
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: site
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Commit the records to main
+        run: |
+          # A push made with the job's token starts no new run. A rejected
+          # push fails the job: a newer commit on main has its own run.
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            git push origin HEAD:refs/heads/main
+          fi
+      - name: Build the branch and check the pages
+        run: |
+          set -euo pipefail
+          pages="repos/$GITHUB_REPOSITORY/pages"
+          if [ "$(gh api "$pages" --jq .build_type)" != legacy ]; then
+            echo "The Pages source is not the gh-pages branch yet; nothing to build."
+            exit 0
+          fi
+          gh api -X POST "$pages/builds" > /dev/null
+          for _ in $(seq 60); do
+            sleep 10
+            state=$(gh api "$pages/builds/latest" --jq .status)
+            [ "$state" = built ] && break
+            [ "$state" = errored ] && { echo "The Pages build failed." >&2; exit 1; }
+          done
+          url=$(gh api "$pages" --jq .html_url)
+          for path in "" chat/ docs/ game/; do
+            curl --fail --silent --show-error --retry 5 --retry-all-errors -o /dev/null "$url$path"
+            echo "200 $url$path"
+          done
+      - name: Forget the token
+        if: always()
+        run: |
+          gh auth logout --hostname github.com > /dev/null 2>&1 || true
+          git config --global --remove-section credential.https://github.com > /dev/null 2>&1 || true
+          rm -f "$HOME/.config/gh/hosts.yml"

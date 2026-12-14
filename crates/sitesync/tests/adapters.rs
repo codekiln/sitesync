@@ -1700,3 +1700,37 @@ fn a_pull_order_whose_saved_pages_were_changed_is_refused() {
     assert_eq!(code(&o), 2, "{}", out(&o));
     assert!(t.rows("comments").is_empty());
 }
+
+// ---------- plan --copy ----------
+
+#[test]
+fn plan_copy_asks_only_the_named_copy_and_needs_no_other_build() {
+    let t = T::new("plan-copy");
+    t.dist("pages", "a");
+    let fake = fake();
+    t.adapters(Some(&format!(
+        r#"{{"v": 1, "adapters": {{"pages": {{"program": "{fake}", "env": {}}}}}}}"#,
+        t.fake_env()
+    )));
+    t.script(status_rules(&[("pages", "")]));
+    let o = t.with(&["plan", "--copy", "pages", "--detailed-exitcode"]);
+    assert_eq!(code(&o), 3, "{}", out(&o));
+    let plan = parse(&fs::read_to_string(t.plan_file()).unwrap());
+    let steps = get(&plan, "steps");
+    assert!(steps.contains(r#""copy":"pages""#), "{steps}");
+    assert!(
+        !steps.contains("claude") && !steps.contains("chatgpt"),
+        "{steps}"
+    );
+    let asked: Vec<String> = t.requests().iter().map(|r| get(r, "copy")).collect();
+    assert_eq!(asked, ["pages"]);
+}
+
+#[test]
+fn plan_copy_with_a_name_that_is_not_a_copy_starts_no_adapter() {
+    let t = T::new("plan-copy-unknown");
+    let o = t.with(&["plan", "--copy", "web"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("web"), "{}", out(&o));
+    assert!(t.log_lines().is_empty(), "no adapter ran");
+}

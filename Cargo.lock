@@ -10,5 +10,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sitesync-pages"
+version = "0.0.0"
+dependencies = [
+ "sitesync-sdk",
+]
+
+[[package]]
 name = "sitesync-sdk"
 version = "0.0.0"

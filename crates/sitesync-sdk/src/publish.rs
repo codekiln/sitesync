@@ -278,18 +278,21 @@ pub fn default_plan_path(site: &Site) -> Result<PathBuf, String> {
     Ok(crate::agent::state_dir(site)?.join("plan.json"))
 }
 
-/// Make a plan. Asks every copy's adapter for `status`, writes nothing to
-/// any host, and writes the plan file to `out`.
+/// Make a plan. Asks the adapter of every copy, or of each copy in `only`
+/// when it is not empty, for `status`, writes nothing to any host, and
+/// writes the plan file to `out`.
 pub fn plan(
     ctx: &mut Ctx,
     git: &Git,
     out: &Path,
+    only: &[String],
     pending: Option<Pending>,
 ) -> Result<(Plan, PathBuf), Stop> {
     let site = ctx.site;
     refuse_changes(git, &[])?;
     let commit = head(git)?;
     let (mut index, mut steps, mut out, mut pend) = (0usize, Vec::new(), out.to_path_buf(), None);
+    let mut only = only.to_vec();
     if let Some(p) = pending {
         let Value::Obj(o) = &p.progress else {
             return Err(Stop::Failed("the order's progress is malformed".into()));
@@ -315,12 +318,39 @@ pub fn plan(
                 index = *i as usize;
                 steps = s.iter().map(Step::from_value).collect::<Result<_, _>>()?;
                 out = PathBuf::from(f);
+                only = match o.get("only") {
+                    None => Vec::new(),
+                    Some(Value::Arr(a)) => a
+                        .iter()
+                        .map(|c| match c {
+                            Value::Str(c) => Ok(c.clone()),
+                            _ => Err("the order's progress is malformed".to_string()),
+                        })
+                        .collect::<Result<_, _>>()?,
+                    Some(_) => {
+                        return Err(Stop::Failed("the order's progress is malformed".into()));
+                    }
+                };
             }
             _ => return Err(Stop::Failed("the order's progress is malformed".into())),
         }
         pend = Some((p.request, p.rounds));
     }
-    let copies = site.manifest.copies.clone();
+    for c in &only {
+        if !site.manifest.copies.contains(c) {
+            return Err(Stop::Failed(format!(
+                "--copy {}: not one of the site's copies",
+                quoted(c)
+            )));
+        }
+    }
+    let copies: Vec<String> = site
+        .manifest
+        .copies
+        .iter()
+        .filter(|c| only.is_empty() || only.contains(c))
+        .cloned()
+        .collect();
     for (i, copy) in copies.iter().enumerate().skip(index) {
         let entry = ctx.entry(copy)?;
         let adapter = entry.program.display().to_string();
@@ -338,6 +368,10 @@ pub fn plan(
                     Value::Arr(steps.iter().map(Step::to_value).collect()),
                 ),
                 ("out", Value::Str(out.display().to_string())),
+                (
+                    "only",
+                    Value::Arr(only.iter().map(|c| Value::Str(c.clone())).collect()),
+                ),
             ])
         };
         let live =

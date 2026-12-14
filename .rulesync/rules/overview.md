@@ -12,7 +12,8 @@ sitesync publishes one web application to several hosts (GitHub Pages, Claude ar
 
 - `crates/sitesync-sdk`: the library: manifest types, check, merge, and later plan and the adapter protocol.
 - `crates/sitesync`: the CLI. It parses arguments, calls the SDK and prints. Keep logic out of it.
-- `site/`: the demo site published to GitHub Pages; one folder per demo, each a sitesync site with `sitesync.json` and `data/`.
+- `crates/sitesync-pages`: the GitHub Pages adapter, a separate program that runs `git` and `gh`. The SDK's no-network rule does not apply to it; its own rules are in `docs/adapters.md`.
+- `site/`: the demo site published to GitHub Pages by `sitesync apply`; one folder per demo, each a sitesync site with `sitesync.json` and `data/`, and the home page, a site of its own. `mise run site:build` writes each site's `dist/pages/`.
 - `docs/`: plain Markdown documentation.
 - `openspec/`: specs and changes.
 
