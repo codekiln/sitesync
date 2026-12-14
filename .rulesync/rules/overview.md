@@ -31,6 +31,8 @@ sitesync publishes one web application to several hosts (GitHub Pages, Claude ar
 
 This repository is public. Write only about the project and made-up sample data. Never name an employer, a client, a private repository, a private site, or a person other than the maintainer's public handle, in code, docs, issues, pull requests, commits or branch names. The lefthook pre-commit and commit-msg hooks run the maintainer's identity scan where it is installed; a hook failure means the text must change, never that the hook should be skipped.
 
+Live runs against real accounts happen outside this repository, and a tool result enters it only through `mise run fixtures:redact`, which replaces real ids with fake ones. Use obviously fake ids in tests and docs. The `live-ids` hooks and `mise run live-ids:scan` stop real ids; `docs/security.md` explains them.
+
 ## Workflow
 
 - Work from a GitHub issue. Use one worktree per issue under `.worktrees/<number>-<slug>`, on a branch of the same name.

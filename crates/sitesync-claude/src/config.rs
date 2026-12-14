@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn a_slug_that_is_not_a_uuid_is_refused() {
         for s in [
-            "Qz8mT2pLw5vRnK7xYc3aDf",
+            "FakeSlug00000000000000",
             "https://claude.ai/artifact/x",
             "7D3E9A10-5b2c-4f6e-8a1d-0c9b8e7f6a5c",
             "7d3e9a10-5b2c-4f6e-8a1d-0c9b8e7f6a5",
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn only_claude_addresses_are_accepted() {
         assert!(valid_url(
-            "https://claude.ai/artifact/Qz8mT2pLw5vRnK7xYc3aDf"
+            "https://claude.ai/artifact/FakeSlug00000000000000"
         ));
         assert!(!valid_url("https://example.test/artifact/x"));
         assert!(!valid_url("https://claude.ai/artifact/x?token=1"));

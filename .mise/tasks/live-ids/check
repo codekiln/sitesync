@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+#MISE description="Refuse files, such as a commit message, that hold a listed live id"
+# Usage: mise run live-ids:check FILE...
+# Prints the file and line of each match, never the id. Skips with a note
+# when the live-id list does not exist.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source-path=SCRIPTDIR source=../../lib/live-ids.sh
+source "$here/../../lib/live-ids.sh"
+
+list=$(live_ids_file)
+if [[ ! -f $list ]]; then
+  echo "live-ids: no list at $list; skipping the live-id check."
+  exit 0
+fi
+pats=$(mktemp)
+trap 'rm -f "$pats"' EXIT
+live_ids_read "$list" >"$pats"
+[[ -s $pats ]] || exit 0
+
+status=0
+for f in "$@"; do
+  [[ $f == /* ]] || f="${MISE_ORIGINAL_CWD:-$PWD}/$f"
+  [[ -f $f ]] || continue
+  while IFS= read -r n; do
+    echo "$f:$n: holds an id from the live-id list; replace it with a fake id (see docs/security.md)." >&2
+    status=1
+  done < <(grep -aniF -f "$pats" -- "$f" | cut -d: -f1 || true)
+done
+exit $status

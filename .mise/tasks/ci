@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 #MISE description="Run every check that CI runs"
-#MISE depends=["format", "lint", "test", "deps:check", "docs:lint", "rulesync:check", "openspec:validate", "site:check"]
+#MISE depends=["format", "lint", "test", "deps:check", "docs:lint", "rulesync:check", "openspec:validate", "site:check", "live-ids:scan", "live-ids:test"]
 set -euo pipefail
 echo "All checks passed."

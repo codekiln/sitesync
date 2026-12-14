@@ -33,6 +33,17 @@ Network code and host credentials live in host adapters: separate programs that 
 
 A collection with `reach: git` puts its rows in the repository's history, where a later commit cannot fully remove them. Keep a collection on its host (`reach: host`) when its rows hold anything a reader may later want erased.
 
+## Live ids stay out of the repository
+
+A run against your own accounts produces real ids: artifact slugs, ChatGPT project and version ids, and Site hosts. This repository is public, so tests and docs use fake ids only. Four checks keep a real one out; each works without the others.
+
+1. **Your live-id list.** `${XDG_CONFIG_HOME:-$HOME/.config}/sitesync/live-ids.txt` holds one id per line; `#` starts a comment. It lives outside every repository. Fill it with `mise run live-ids:add FILE|DIR...`, which reads the `address` and `host_id` of `records/*.json` files and every real-shaped id in any JSON file, and appends the ids not yet listed. GitHub Pages addresses are public and are skipped. The lefthook `live-ids` steps refuse a commit whose staged files or message hold a listed id, and print the file and line but never the id. Ids match as plain text, so a `.` or `*` in an id matches only itself. Where the list does not exist, the steps say so and let the commit continue.
+2. **Redacted fixtures.** To turn a recorded tool result into a test fixture, run `mise run fixtures:redact IN OUT`. It replaces every listed id and every real-shaped id with a fake one that depends only on the original, so the same input always gives the same fixture. It writes nothing when a listed id would survive.
+3. **A shape check in CI.** `mise run live-ids:scan` fails when a tracked file holds a 22-character slug of mixed-case letters and digits, a UUID or slug in a `claude.ai/artifact/` address, an `appgprj_` or `appgver_` id, or a host under `chatgpt.site`. A value that holds `fake` or an `example` host label passes, such as `FakeSlug00000000000000` or `fake-site-1.example.chatgpt.site`; other fakes go in `.mise/lib/fake-ids.txt`. The shapes are defined in `.mise/lib/live-ids.sh`.
+4. **An agent rule.** The agent instructions say that live runs happen outside this repository and that a tool result enters it only through `fixtures:redact`.
+
+`mise run live-ids:test` plants made-up live ids and shows each check stopping them.
+
 ## Reporting a problem
 
 Open a [GitHub issue](https://github.com/codekiln/sitesync/issues) for a bug. For a problem that could hurt users if published first, open an issue that says only that you have a security report, and the maintainer will arrange a private channel.
