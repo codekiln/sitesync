@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 #MISE description="Add the live ids in record files and JSON tool results to the list outside the repository"
 # Usage: mise run live-ids:add FILE|DIR...
-# Reads `records/*.json` (address, host_id) and every JSON file's real-id
-# shapes, and appends ids not yet listed to
+# Reads every JSON file's real-id shapes and the ids under the keys the
+# adapters read (slug, version, base_version, host_id, project_id,
+# version_id, deployment_id, and a Site's, version's or deployment's id), plus
+# every string under a `records/*.json` file's address and host_id, and
+# appends ids not yet listed to
 # ${XDG_CONFIG_HOME:-$HOME/.config}/sitesync/live-ids.txt. It writes nothing
 # else. GitHub Pages addresses and host ids are public and are skipped.
 set -euo pipefail
@@ -32,16 +35,11 @@ files() {
   fi
 }
 
-record_ids() {
-  grep -aoE '"(address|host_id)"[[:space:]]*:[[:space:]]*"[^"]*"' "$1" |
-    sed -E 's/^"[a-z_]+"[[:space:]]*:[[:space:]]*"(.*)"$/\1/' |
-    grep -vE '\.github\.io(/|$)|:gh-pages:' || true
-}
-
 for arg in "$@"; do
   while IFS= read -r f; do
     case "$f" in
-      */records/*.json | records/*.json) record_ids "$f" >>"$found" ;;
+      */records/*.json | records/*.json) keyed_ids "$f" record >>"$found" ;;
+      *) keyed_ids "$f" >>"$found" ;;
     esac
     real_id_shapes <"$f" >>"$found"
   done < <(files "$arg")
@@ -59,5 +57,5 @@ while IFS= read -r id; do
   printf '%s\n' "$id" >>"$list"
   existing+=$'\n'"$id"
   added=$((added + 1))
-done < <(sort -u "$found")
+done < <(sort -u "$found" | drop_pages_ids)
 echo "live-ids:add: added $added ids; the list at $list holds $(live_ids_read "$list" | wc -l | tr -d ' ')."
