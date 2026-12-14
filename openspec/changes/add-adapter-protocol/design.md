@@ -139,3 +139,21 @@ A copy's record is `<site>/records/<copy>.json`:
 ## Migration Plan
 
 New commands only. Existing manifests stay valid; a site without `records/` or `dist/` still passes `check`. The demo site switches its deploy to `plan` and `apply` in #38.
+
+## Implementation notes
+
+Choices the decisions above left open, and the places where the implementation took the safer of two readings:
+
+- The `git` environment is a top-level `"git": {"env": {…}}` key of the adapters file, not an entry under `adapters`, since `git` is not a copy.
+- The core refuses an adapters file or program that a group or other user can write, and also refuses one whose folder they can write, since a writable folder lets them replace the file. It also refuses a path with `.` or `..` in it.
+- An adapter starts in `/`.
+- `.sitesync/` holds a `.gitignore` with `*`, which the core writes when it makes the folder, so the folder is ignored without depending on the repository's own `.gitignore`.
+- `resume` sends the results as `"rounds": [{"calls": […], "results": [{"ok": true, "output": "…"}]}]`, every earlier round included, so the adapter keeps no state between rounds. A result must be UTF-8 text.
+- A finished `resume` removes the order's hash, so an order cannot be resumed twice. A `resume` that fails keeps it, so it can be retried.
+- A pull order keeps the pages read so far in the order's folder, and `order.json` holds each file's digest, so the hash covers them too.
+- `apply` takes the site folder as an optional first argument, as `pull` does: `sitesync apply [SITE] PLAN`. `plan` writes to `SITE/.sitesync/plan.json` unless `--out` says otherwise.
+- `apply` refuses a step whose copy no longer shows the plan's `from`, in addition to passing `from` to the adapter, since not every host can update conditionally.
+- A copy with no entry in the adapters file stops `plan`.
+- A pull's last page must say `complete` explicitly. A `state` collection whose last page says `complete: false` is left unchanged with a note, and the other collections are still written.
+- A detached HEAD at the default branch's tip counts as the default branch for `pull`, as it does for `apply`.
+- When the adapter exits but a process it started still holds its output open, the core waits only until the same time limit runs out.
