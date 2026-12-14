@@ -4,7 +4,7 @@
 
 ### Requirement: State outside the working tree
 
-`plan`, `apply`, `pull`, `check` and `resume` SHALL accept `--state DIR`, and SHALL then read and write each copy's record as `DIR/records/<copy>.json`, ignore `SITE/records/`, and keep the plan, work orders, saved results and publish stage under `DIR` instead of `SITE/.sitesync/`.
+`plan`, `apply`, `pull`, `check` and `resume` SHALL accept `--state DIR`, and SHALL then read and write each copy's record as `DIR/records/<copy>.json`, ignore `SITE/records/`, read each copy's build from `DIR/dist/<copy>/` instead of `SITE/dist/<copy>/`, and keep the plan, work orders, saved results and publish stage under `DIR` instead of `SITE/.sitesync/`.
 
 #### Scenario: Apply with state outside
 

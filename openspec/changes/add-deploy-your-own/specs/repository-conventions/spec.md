@@ -13,7 +13,7 @@ The CI check SHALL fail when the resolved dependency tree lists any package othe
 
 #### Scenario: No crate is added
 
-- **WHEN** the dependency tree lists only the workspace's crates, including `sitesync-live`
+- **WHEN** the dependency tree lists only `sitesync`, `sitesync-agent-step`, `sitesync-chatgpt`, `sitesync-claude`, `sitesync-live`, `sitesync-pages` and `sitesync-sdk`
 - **THEN** `mise run deps:check` exits zero
 
 ## ADDED Requirements

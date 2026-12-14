@@ -31,7 +31,7 @@ A live run SHALL publish only to copies it names for the run: a Pages branch `si
 
 ### Requirement: Rows are written without a protocol request
 
-The harness SHALL write each test row with the host's own means in the layout the adapter reads: a Pages row as an issue whose body is rendered from the fork's form template by the Pages adapter's template reader; a Claude row as the owner's document under `readers/`; a ChatGPT row in the Site's `rows` table.
+The harness SHALL write each test row with the host's own means in the layout the adapter reads: a Pages row as an issue whose body is rendered from the fork's form template by the Pages adapter's template reader; a Claude row as the owner's document under `readers/`; a ChatGPT row in the Site's `rows` table, inserted by a D1 migration in the run's build of the test site, because no Sites plugin tool writes a row.
 
 #### Scenario: A Pages row
 
@@ -45,7 +45,7 @@ The harness SHALL write each test row with the host's own means in the layout th
 
 ### Requirement: Harness orders write only to the run's copy
 
-An agent host's writes SHALL go through a work order that names `sitesync-live`, whose tools come from a list fixed in the harness, and in which each write follows a read, in an earlier round, showing the target is the run's own copy. When a host has no tool that writes its store, the harness SHALL write no row there and mark the row steps `skipped`.
+An agent host's writes SHALL go through a work order that names `sitesync-live`, whose tools come from a list fixed in the harness, and in which each write follows a read, in an earlier round, showing the target is the run's own copy. When a host has no tool that writes its store, the harness SHALL seed the rows through the copy's own build, and the report SHALL name that method on the row step.
 
 #### Scenario: A harness order for another artifact
 
@@ -60,7 +60,7 @@ An agent host's writes SHALL go through a work order that names `sitesync-live`,
 #### Scenario: No tool writes a ChatGPT Site's rows
 
 - **WHEN** the Sites plugin offers no database write tool
-- **THEN** the harness writes no ChatGPT row, the report marks those steps `skipped` with `no-write-tool`, and the command exits 1
+- **THEN** the run's `chatgpt` build holds a migration that deletes earlier `live-test` rows and inserts one made-up row per collection with the run id, the pull must return exactly those rows with origin `chatgpt`, and the report marks the row step `pass` with the method `seeded-by-migration`
 
 ### Requirement: The round trip is checked
 

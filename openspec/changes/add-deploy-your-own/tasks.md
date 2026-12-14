@@ -44,7 +44,7 @@
 - [ ] 6.4 Deploy and plan again through the SDK; verified with the fake adapter
 - [ ] 6.5 Pages rows: render the body with the Pages adapter's reader and `gh issue create`; verified by a test that the Pages adapter's pull reads back the rendered body from a stand-in `gh`
 - [ ] 6.6 Claude rows: harness order with the read round (`get_artifact`, `read_declaration`, `db_whoami`) and then `db_write`, under the fixed tool list; verified by tests with recorded results, and tests named for an order aimed at another artifact and a result with another title
-- [ ] 6.7 ChatGPT rows through the write tool found in 1.1, or the `skipped` path; verified by tests with recorded results
+- [ ] 6.7 ChatGPT rows seeded by the run's D1 migration, since 1.1 found no write tool: the migration deletes earlier `live-test` rows and inserts one row per collection with the run id, and the report names the method; verified by a test of the generated migration and a pull check with recorded results
 - [ ] 6.8 Pull, check and pull again, with leftover rows from other runs; verified by tests for a duplicate row, a wrong origin, a missing row and a leftover
 - [ ] 6.9 Teardown for each host: issues by run title, the branch with a lease on the run's commit, the artifact by slug or run title after an owner and title check, ChatGPT rows; `--keep`, `live:teardown --run` and `--all`; verified by tests that fail a run at each step, including a create whose answer was lost, and check what teardown removes
 - [ ] 6.10 Report with fixed reason codes, no ids and no host text, saved under `reports/`, and the exit status; verified by a test whose host error holds a slug

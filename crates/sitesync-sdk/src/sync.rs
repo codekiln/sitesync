@@ -358,8 +358,10 @@ pub enum ResumeDone {
     Pull(AdapterPullReport),
 }
 
-/// Continue the command a work order stopped. `default_branch` is used by a
-/// resumed apply; a resumed pull keeps the options it started with.
+/// Continue the command a work order stopped, when `ctx.by` is the program
+/// the order names. A resumed apply uses the default branch the order
+/// recorded, or else `default_branch`; a resumed pull keeps the options it
+/// started with.
 pub fn resume(
     ctx: &mut Ctx,
     git: &Git,
@@ -367,7 +369,26 @@ pub fn resume(
     default_branch: Option<&str>,
 ) -> Result<ResumeDone, Stop> {
     let site: &Site = ctx.site;
-    let (loaded, state) = agent::resume(site, ctx.adapters, dir)?;
+    let (loaded, state) = agent::resume(site, ctx.adapters, dir, &ctx.by)?;
+    if ctx.by.run.is_some() && loaded.order.by.run != ctx.by.run {
+        return Err(Stop::Failed(format!(
+            "{}: the order belongs to another run",
+            loaded.dir.display()
+        )));
+    }
+    let branch = match (&loaded.order.default_branch, default_branch) {
+        (Some(a), Some(b)) if a != b => {
+            return Err(Stop::Failed(format!(
+                "the order was written with --default-branch {}, not {}",
+                quoted(a),
+                quoted(b)
+            )));
+        }
+        (Some(a), _) => Some(a.clone()),
+        (None, b) => b.map(str::to_string),
+    };
+    ctx.default_branch = branch.clone();
+    let default_branch = branch.as_deref();
     let command = loaded.order.command.clone();
     let out = match (command.as_str(), state) {
         ("plan", Resumed::Ready(p)) => publish::plan(ctx, git, Path::new(""), &[], Some(p))
@@ -410,7 +431,9 @@ pub fn resume(
     out
 }
 
-/// The site folder a work order belongs to.
-pub fn order_site(dir: &Path) -> Result<PathBuf, String> {
-    agent::order_site(dir).map(|(s, _)| s)
+/// The site a work order belongs to, opened with the state folder the
+/// order recorded, which is checked again.
+pub fn order_site(dir: &Path) -> Result<Site, String> {
+    let (site_dir, state) = agent::order_site(dir)?;
+    Site::open(&site_dir)?.with_state(state.as_deref())
 }

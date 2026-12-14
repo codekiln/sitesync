@@ -103,9 +103,13 @@ fn not_a_link(p: &Path) -> Result<bool, String> {
     }
 }
 
-/// The site's `records` folder. It may be missing; it may not be a link.
+/// The site's `records` folder, or `records` in the state folder when the
+/// site has one. It may be missing; it may not be a link.
 pub fn records_dir(site: &Site) -> Result<PathBuf, String> {
-    let d = site.dir.join("records");
+    let d = match &site.state {
+        Some(state) => state.join("records"),
+        None => site.dir.join("records"),
+    };
     not_a_link(&d)?;
     Ok(d)
 }

@@ -7,9 +7,9 @@ See `proposal.md` for why. What exists today:
 - The Pages workflow (`.github/workflows/pages.yml`) builds every demo, plans and applies its `pages` copy, and commits `site/*/records/pages.json` to `main`. It runs in any fork that enables Actions.
 - `mise run site:build` writes only `dist/pages/`, and the pages name the maintainer's issue forms in a `sitesync-forms` tag that `docs/make-your-own-copy.md` tells a person to edit by hand.
 - `sitesync apply` writes `SITE/records/<copy>.json` and leaves it for the person to commit; `plan` refuses uncommitted changes outside `records/` and `.sitesync/`. Plans, work orders with their saved results, and the publish stage live in `SITE/.sitesync/`, which git ignores but which is still inside the checkout.
-- The Claude adapter (`openspec/specs/claude-adapter`) answers every request with claude-artifacts calls; the agent makes them, saves results with `sitesync result` and runs `sitesync resume`. The ChatGPT adapter (#6) works the same way with Sites plugin tools in a Codex session, never creates a Site, requires a Site that was deployed once and has the configured title, and reads rows from the Site's D1 table `rows`, which only a Site with a Worker has.
+- The Claude adapter (`openspec/specs/claude-adapter`) answers every request with claude-artifacts calls; the agent makes them, saves results with `sitesync result` and runs `sitesync resume`. The ChatGPT adapter (`openspec/specs/chatgpt-adapter`, #6) works the same way with Sites plugin tools in a Codex session, never creates a Site, requires a Site that was deployed once and has the configured title, and reads rows from the Site's D1 table `rows`, which only a Site with a Worker has. Its build for a copy is a Sites project: `.openai/hosting.json` with the Site's `project_id`, then `dist/server/index.js` and `drizzle/` for a Worker, or a `static` directory for a page with no Worker.
 - Neither adapter writes a reader's row: rows are written by the page in a reader's browser. The adapter protocol has no write request, and the browser module does not yet write to either host's store.
-- #44 defines the live-id list, `~/.config/sitesync/live-ids.txt` (or under `$XDG_CONFIG_HOME`), one id per line, and a pre-commit guard that refuses staged text holding a listed id.
+- #44 (landed) defines the live-id list, `~/.config/sitesync/live-ids.txt` (or under `$XDG_CONFIG_HOME`), one id per line, ids shorter than 8 characters ignored, and a pre-commit guard that refuses staged text holding a listed id. Its shell library, `.mise/lib/live-ids.sh`, holds the id shapes; `mise run live-ids:add FILE|DIR...` appends the ids it finds in records and JSON tool results; `mise run fixtures:redact IN OUT` turns a tool result into a fixture with fake ids.
 - A fork has Issues turned off by default.
 
 ## Goals / Non-Goals
@@ -56,7 +56,7 @@ The person adds the state root to the agent's session (Claude Code `--add-dir`, 
 
 ### 3. State outside the repository: `--state DIR`
 
-`plan`, `apply`, `pull`, `check` and `resume` take `--state DIR`, a folder outside the site's working tree. With it, the core reads and writes records as `DIR/records/<copy>.json` and ignores `SITE/records/`, and keeps the plan, work orders and publish stage under `DIR` instead of `SITE/.sitesync/`. The core refuses a `DIR` inside the working tree, behind a symbolic link, or writable by another user. A work order records its state folder and default branch inside its hashed part, and `resume` uses those, so a resumed apply cannot fall back to `SITE/records/`.
+`plan`, `apply`, `pull`, `check` and `resume` take `--state DIR`, a folder outside the site's working tree. With it, the core reads and writes records as `DIR/records/<copy>.json` and ignores `SITE/records/`, reads each copy's build from `DIR/dist/<copy>/`, and keeps the plan, work orders and publish stage under `DIR` instead of `SITE/.sitesync/`. Builds move too because a ChatGPT build's `hosting.json` holds the Site's project id. The core refuses a `DIR` inside the working tree, behind a symbolic link, or writable by another user. A work order records its state folder and default branch inside its hashed part, and `resume` uses those, so a resumed apply cannot fall back to `SITE/records/`.
 
 `demo:deploy` always passes `--state <root>/sites/<owner>-<repo>/<site>/`. No id of the person's copies, nor any saved tool result, is written inside the checkout.
 
@@ -88,7 +88,7 @@ Before any write, `deploy` and `test` resolve each copy's adapter entry and chec
 
 The person runs `mise run demo:deploy` in a terminal. It prints the writes it will make for every demo and copy (publishes, ChatGPT deployments, labels) and waits for `yes`. Then, for each demo and each copy in its manifest that has an adapter entry, in an order that groups copies by the agent they need (decision 13):
 
-1. `site:build --site <demo> --copy <copy>` writes `dist/<copy>/` with the copy's name in the `sitesync-copy` tag and the fork's issue form address in the `sitesync-forms` tag, both build inputs. The files in git keep the upstream values. `dist/chatgpt/` is the static Sites layout #6 expects, written under the demo's state folder, not the checkout, because it holds the project id. The home page has only a `pages` copy.
+1. `site:build --site <demo> --copy <copy> --forms <address> --out <state folder>/dist` writes `<state folder>/dist/<copy>/` with the copy's name in the `sitesync-copy` tag and the fork's issue form address in the `sitesync-forms` tag, both build inputs. The files in git keep the upstream values. `dist/chatgpt/` is the static Sites layout #6 expects, written under the demo's state folder, not the checkout, because it holds the project id. The home page has only a `pages` copy.
 2. For a `pages` copy, creates the issue form labels in the fork when missing (`gh label create`), including `sitesync row`.
 3. Plans with `--copy <copy> --state …` and applies the plan. On an agent stop it saves where it stopped and exits 4 with the order's line; the agent's skill continues with `sitesync-live resume ORDER`.
 4. Adds each private id it sees (decision 14) to the live-id list as soon as it reads the saved result that holds it, before the core writes a record.
@@ -122,23 +122,23 @@ The protocol has no write request, and the adapters' tool lists must not grow. T
 
 - **Pages:** `gh issue create --repo <fork> --title "[live-test] <run>" --label "sitesync row" --label site:live-test --label collection:notes --body-file F`. The body is rendered from `.github/ISSUE_TEMPLATE/live-test-note.yml` on the fork's default branch, read with the Pages adapter's own template reader: one `### <label>` heading and answer per element, which is what GitHub writes for a submitted form. Pages cannot take a `state` row, since an issue form cannot change a row; the test site's manifest says so with `none`, and the report shows it as not applicable.
 - **Claude artifact:** a harness order. Round 1: `get_artifact` and `read_declaration` with the run's slug, and `db_whoami`; the harness checks the artifact is the person's own and titled `sitesync live test <run>`. Round 2: `db_write` of `readers/<owner id>` with `{"notes":[…],"marks":[…]}`, the reader layout in `docs/adapters.md`. The row's author is then the owner, which is what `pull` must report.
-- **ChatGPT Site:** a harness order that inserts one row per collection into the test Site's `rows` table, with `member_id` `live-test`, through the Sites plugin's database write tool. The test Site must run the test site's Worker (decision 9). If the plugin has no such tool, the harness writes no row, the report marks the ChatGPT row steps `skipped` with the reason, and the run cannot report ChatGPT as fully passed.
+- **ChatGPT Site:** the Sites plugin has no tool that writes or deletes a row in a Site's D1 database (task 1.1: its database tools are `read_database_overview` and `read_database_table_rows`). So the test site seeds its rows in its own D1 migration. Each run's build of the `chatgpt` copy adds `drizzle/0001_live_<run>.sql`, which deletes the rows whose `member_id` is `live-test` and inserts one row per collection with made-up values and the run id in its `run` field; the deploy in step 4 applies it, so the rows exist before step 6, which writes nothing on this host. Steps 7 to 9 then check that `pull --from chatgpt` returns exactly those rows with `chatgpt` as their origin. This counts as passing for ChatGPT, and the report names the method, `seeded-by-migration`, on the row step. The test site's Worker is still the one readers' pages would use (decision 9).
 
 A harness order is a work order in the core's format, written with the SDK's order writer, and it names `sitesync-live` as the program that resumes it (decision 12). Its calls are checked against a tool list fixed in the `sitesync-live` source, not read from any file:
 
 | Host | Read | Write |
 | --- | --- | --- |
 | `claude` | `list_artifacts`, `get_artifact`, `read_declaration`, `db_whoami` | `db_write`, `delete_artifact` |
-| `chatgpt` | `list_sites` | the database write tool, if any |
+| `chatgpt` | `list_sites` | none |
 
-Every write in a harness order comes after a read, in an earlier round of the same order, that shows the target is the run's own copy: for Claude, owned by the person and titled with the run's title; for ChatGPT, the test Site from `live.json`. The slug or project id comes from the run's state, never from text in a row.
+Every write in a harness order comes after a read, in an earlier round of the same order, that shows the target is the run's own copy: for Claude, owned by the person and titled with the run's title. The ChatGPT harness order only reads. The slug or project id comes from the run's state, never from text in a row.
 
 - Alternative: a `write` request in the adapter protocol. Rejected: it would let any adapter, and any record that reaches one, ask an agent to write a host's store during a normal `pull`.
 - Alternative: drive the published page in a browser. Rejected for now: it needs a browser tool in the agent's session and the browser module's storage backends, which do not exist yet. It would test more of the path, and can replace this step later.
 
 ### 9. The ChatGPT test Site is standing, not throwaway
 
-The ChatGPT adapter cannot create a Site, and creating one returns a source credential. So the person creates one private test Site once with the Sites plugin, titled `sitesync live test`, deploys it once, and runs `sitesync-live init --hosts chatgpt` to store its project id in `live.json`. The test site ships a small Worker for its `chatgpt` copy, plain JavaScript with no build step and a migration that creates the `rows` table in #6's layout, so the first run's publish gives the Site its database. Each run publishes the test site's build and identifies its rows by run id. Teardown deletes the run's rows when the plugin has a write tool. Without one, leftover rows would eventually exceed the one-page limit #6 sets for a complete `state` read, so the ChatGPT row steps are skipped altogether (decision 8).
+The ChatGPT adapter cannot create a Site, and creating one returns a source credential. So the person creates one private test Site once with the Sites plugin, titled `sitesync live test`, deploys it once, and runs `sitesync-live init --hosts chatgpt` to store its project id in `live.json`. The test site ships a small Worker for its `chatgpt` copy, plain JavaScript with no build step and a migration that creates the `rows` table in #6's layout, so the first run's publish gives the Site its database. Each run publishes the test site's build and identifies its rows by run id. No tool deletes a row, so teardown leaves the run's two rows on the Site; the next run's seed migration deletes them before it inserts its own. The table therefore holds at most one run's rows, which keeps a `state` read within the one page #6 needs for a complete read.
 
 ### 10. Teardown, and cleanup after a failure
 
@@ -148,13 +148,13 @@ Every name a run creates holds the run id: the branch, the issue titles, the art
 | --- | --- |
 | `pages` | The issues titled `[live-test] <run>` with the run's labels (`gh issue delete --yes`; when the account cannot delete, close the issue and remove its `sitesync row` label), then the branch `sitesync-live-<run>`, with `git push --force-with-lease=<branch>:<commit the run pushed> --delete`, so a branch someone changed is left and reported |
 | `claude` | The artifact titled `sitesync live test <run>`: a harness order finds it with `list_artifacts` when the state has no slug, checks with `get_artifact` and `read_declaration` that it is the person's own and has that title, then calls `delete_artifact`. The person's client asks them to confirm the delete. |
-| `chatgpt` | The run's rows, if the plugin can delete them; the Site stays |
+| `chatgpt` | Nothing: the Site stays, and the next run's seed migration replaces the run's rows |
 
 When a step fails, `test` stops, runs the teardown steps that need no agent, writes the harness order for the rest, and exits 4. `live:teardown --run <run>` finishes a teardown later, and `live:teardown --all` lists every run with something left. A run folder is removed only after its teardown succeeds and its report is written.
 
 ### 11. The report
 
-The report is a table of hosts and steps with `pass`, `fail`, `skipped` or `not applicable`, a fixed reason code for each failure and skip (such as `plan-not-empty`, `row-missing`, `row-duplicate`, `wrong-origin`, `no-write-tool`), the number of agent rounds, and the number of host writes. It names each host it tested. It holds no id and no text from a host: the host's error text goes only to the run's log in the run folder. It is printed and saved to `<root>/reports/<run>.txt`. The command exits 0 only when every step of every tested host passed or is not applicable; a `skipped` step makes it exit 1 with the reason.
+The report is a table of hosts and steps with `pass`, `fail`, `skipped` or `not applicable`, a fixed reason code for each failure and skip (such as `plan-not-empty`, `row-missing`, `row-duplicate`, `wrong-origin`, `wrong-title`), the number of agent rounds, and the number of host writes. It names each host it tested. It holds no id and no text from a host: the host's error text goes only to the run's log in the run folder. It is printed and saved to `<root>/reports/<run>.txt`. The command exits 0 only when every step of every tested host passed or is not applicable; a `skipped` step makes it exit 1 with the reason.
 
 ### 12. A work order names who resumes it
 
@@ -179,7 +179,7 @@ Its Claude Code front matter pre-approves only the read tools and the `sitesync`
 
 ### 14. Live ids, cost and safety
 
-- The live-id list holds the ids of private copies: Claude artifact slugs and addresses, ChatGPT project ids, addresses, version ids and deployment ids. A Pages address or an issue number in a public fork is not private and is not listed, so CI's Pages records pass the guard. `sitesync-live` appends an id as soon as it reads a saved result that holds it, before the core or the harness writes a record, state or report. Until #44 lands, `sitesync-live` writes the list in #44's format and the guard is not yet installed; the docs say so.
+- The live-id list holds the ids of private copies: Claude artifact slugs and addresses, ChatGPT project ids, addresses, version ids and deployment ids. A Pages address or an issue number in a public fork is not private and is not listed, so CI's Pages records pass the guard. `sitesync-live` appends each id it knows to be private, exactly, in #44's format (one per line, file mode 600, no duplicates), as soon as it reads a saved result that holds it, before the core or the harness writes a record, state or report. After each run, the `demo:deploy`, `live:test`, `live:resume` and `live:teardown` tasks also run `mise run live-ids:add` over the state folder, so any id the shapes in `.mise/lib/live-ids.sh` recognize is listed even if the harness missed it. `sitesync-live` does not edit or copy #44's scripts.
 - Before the first host write, `test` and `deploy` ask the person in the terminal, as in decisions 6 and 7.
 - No step changes sharing: no tool that changes an audience is in any list, new artifacts start private, and the ChatGPT test Site must be private to its owner.
 - The harness never writes to a copy named in the person's own adapter entries: the run's title, branch and test project id differ from every entry's, and the harness checks that before step 4.
@@ -213,8 +213,8 @@ Not adopted: publishing the Pages test copy to the served branch and fetching it
 - The Pages workflow's new condition is a no-op upstream. Forks that already publish through CI set `SITESYNC_PAGES_CI` once.
 - Work orders written before the `by` field are refused by `resume` with "run the command again"; none are expected to exist outside the maintainer's machine.
 
-## Open Questions
+## Settled questions
 
-- Whether the Sites plugin has a tool that writes and deletes rows in a Site's D1 database. Task 1.1 settles it; the answer changes only whether the ChatGPT row steps run or are skipped (decision 8).
-- The exact arguments of `db_whoami`, `db_write` and `delete_artifact`. Task 1.1 records them from the connector's schema; the harness order format does not depend on them.
-- The static layout and `hosting.json` keys of a ChatGPT Site with no Worker, for the demos. #6 settles it; it affects only `dist/chatgpt/`.
+- The Sites plugin has no tool that writes or deletes a D1 row. The maintainer chose the seeded migration of decision 8 over skipping the ChatGPT row steps.
+- `db_whoami` takes `slug`; `db_write` takes `slug` and `ops` (`op`, `path`, `data`, and `ifVersion` for a document that exists); `delete_artifact` takes `slug` and `artifact_title`, and the host refuses the call when the title differs. `crates/sitesync-live/tests/fixtures/` records the shapes with made-up ids.
+- A ChatGPT Site with no Worker is a static Sites project: `.openai/hosting.json` with `project_id` and `"static": {"directory": "dist"}`, and the page under `dist/`. A Worker Site's `hosting.json` names its D1 binding as `"d1": "DB"` and keeps migrations in `drizzle/`, with `drizzle/meta/_journal.json`.

@@ -1752,3 +1752,311 @@ fn plan_copy_with_a_name_that_is_not_a_copy_starts_no_adapter() {
     assert!(out(&o).contains("web"), "{}", out(&o));
     assert!(t.log_lines().is_empty(), "no adapter ran");
 }
+
+// The state folder (`--state DIR`) and orders that name who resumes them.
+
+/// A state folder outside the repository, mode 700, holding a copy of the
+/// site's builds: with `--state`, the builds are read from `DIR/dist/`.
+fn state_dir(t: &T) -> PathBuf {
+    let d = t.cfg.parent().unwrap().join("state");
+    fs::create_dir_all(&d).unwrap();
+    private(&d, 0o700);
+    if t.site.join("dist").is_dir() {
+        let o = Command::new("cp")
+            .arg("-R")
+            .arg(t.site.join("dist"))
+            .arg(&d)
+            .output()
+            .unwrap();
+        assert!(o.status.success());
+    }
+    d
+}
+
+fn with_state(t: &T, dir: &Path, args: &[&str]) -> Output {
+    let mut v = args.to_vec();
+    v.extend(["--state", dir.to_str().unwrap()]);
+    t.with(&v)
+}
+
+/// A publish that stops for the agent once, planned and applied with
+/// `--state`; returns the state folder, the digest and the order.
+fn applied_with_state(name: &str) -> (T, PathBuf, String, String) {
+    let (t, d) = publishable(name);
+    let mut rules = vec![set(
+        rule(
+            r#"{"op":"publish"}"#,
+            &[r#"{"ok":true,"needs":[{"tool":"publish_files","args":{"dir":"stage"}}]}"#],
+        ),
+        "round",
+        Value::Int(0),
+    )];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    let state = state_dir(&t);
+    let o = with_state(&t, &state, &["plan", "--copy", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let plan = state.join("plan.json");
+    let o = with_state(
+        &t,
+        &state,
+        &["apply", plan.to_str().unwrap(), "--default-branch", "main"],
+    );
+    let order = order_of(&o);
+    (t, state, d, order)
+}
+
+fn refused_state(t: &T, dir: &Path) -> String {
+    t.clear_log();
+    let o = with_state(t, dir, &["plan"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(t.requests().is_empty(), "an adapter started");
+    out(&o)
+}
+
+#[test]
+fn a_state_folder_inside_the_checkout_is_refused() {
+    let t = T::new("state-inside");
+    let o = refused_state(&t, &t.site.join("state-mine"));
+    assert!(o.contains("inside the working tree"), "{o}");
+}
+
+#[test]
+fn a_state_folder_behind_a_symbolic_link_is_refused() {
+    let t = T::new("state-link");
+    let real = state_dir(&t);
+    let link = t.cfg.parent().unwrap().join("state-link");
+    let _ = fs::remove_file(&link);
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let o = refused_state(&t, &link);
+    assert!(o.contains("symbolic link"), "{o}");
+}
+
+#[test]
+fn a_group_writable_state_folder_is_refused() {
+    let t = T::new("state-group");
+    let d = state_dir(&t);
+    private(&d, 0o770);
+    let o = refused_state(&t, &d);
+    assert!(o.contains("users other than its owner"), "{o}");
+}
+
+#[test]
+fn a_relative_state_folder_is_refused() {
+    let t = T::new("state-relative");
+    let o = refused_state(&t, Path::new("state"));
+    assert!(o.contains("not an absolute path"), "{o}");
+}
+
+#[test]
+fn plan_with_state_ignores_the_records_committed_in_the_site() {
+    let (t, _) = publishable("state-ignores-records");
+    let state = state_dir(&t);
+    assert!(t.record("pages").is_some());
+    t.clear_log();
+    let o = with_state(&t, &state, &["plan", "--copy", "pages"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let status = t
+        .requests()
+        .into_iter()
+        .find(|r| get(r, "op") == "status")
+        .unwrap();
+    assert_eq!(get(&status, "record"), "null");
+    assert!(state.join("plan.json").is_file());
+    assert!(!t.site.join(".sitesync").exists());
+}
+
+#[test]
+fn apply_with_state_writes_nothing_under_the_site() {
+    let (t, d) = publishable("state-apply");
+    let state = state_dir(&t);
+    assert_eq!(
+        code(&with_state(&t, &state, &["plan", "--copy", "claude"])),
+        0
+    );
+    let plan = state.join("plan.json");
+    let o = with_state(
+        &t,
+        &state,
+        &["apply", plan.to_str().unwrap(), "--default-branch", "main"],
+    );
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let rec = fs::read_to_string(state.join("records/claude.json")).unwrap();
+    assert!(rec.contains(&d), "{rec}");
+    assert!(t.record("claude").is_none());
+    assert!(!t.site.join(".sitesync").exists());
+    assert_eq!(
+        t.git(&["status", "--porcelain", "--ignored"]),
+        "!! site/dist/"
+    );
+    // check reads the records from the state folder.
+    let o = with_state(&t, &state, &["check"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+}
+
+#[test]
+fn plan_with_state_reads_the_build_from_the_state_folder() {
+    let (t, _) = publishable("state-build");
+    let state = state_dir(&t);
+    // The build in the checkout changes; the one in the state folder does not.
+    t.dist("claude", "changed in the checkout");
+    let o = with_state(&t, &state, &["plan", "--copy", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let want = digest_folder(&state.join("dist/claude")).unwrap().digest;
+    let plan = fs::read_to_string(state.join("plan.json")).unwrap();
+    assert!(plan.contains(&want), "{plan}");
+}
+
+#[test]
+fn resume_without_state_writes_the_record_to_the_state_folder_the_order_recorded() {
+    let (t, state, d, order) = applied_with_state("state-resume");
+    assert!(order.starts_with(state.to_str().unwrap()), "{order}");
+    let o = save(&t, &order, 1, "{\"slug\":\"abc\"}");
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let o = t.with(&["resume", &order]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let rec = fs::read_to_string(state.join("records/claude.json")).unwrap();
+    assert!(rec.contains(&d), "{rec}");
+    assert!(t.record("claude").is_none());
+}
+
+#[test]
+fn resume_with_another_state_folder_is_refused() {
+    let (t, _state, _, order) = applied_with_state("state-resume-other");
+    save(&t, &order, 1, "{}");
+    let other = t.cfg.parent().unwrap().join("other-state");
+    fs::create_dir_all(&other).unwrap();
+    private(&other, 0o700);
+    let o = with_state(&t, &other, &["resume", &order]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert_eq!(publishes(&t), 1);
+}
+
+/// Rewrite an order's text and its kept hash, as another program that
+/// writes orders would.
+fn rewrite_order(order: &str, edit: impl Fn(String) -> String) {
+    use sitesync_sdk::digest::{hex, sha256};
+    let dir = Path::new(order);
+    let p = dir.join("order.json");
+    let text = edit(fs::read_to_string(&p).unwrap());
+    fs::write(&p, &text).unwrap();
+    let id = dir.file_name().unwrap();
+    let hash = dir
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("orders")
+        .join(id);
+    fs::write(hash, format!("sha256:{}\n", hex(&sha256(text.as_bytes())))).unwrap();
+}
+
+#[test]
+fn a_harness_order_given_to_the_core_is_refused() {
+    let (t, _, _, order) = applied_with_state("state-harness-order");
+    rewrite_order(&order, |s| {
+        s.replace(r#""by":"sitesync""#, r#""by":"sitesync-live""#)
+            .replace(r#""run":null"#, r#""run":"0a1b2c3d""#)
+    });
+    let o = save(&t, &order, 1, "{}");
+    assert_eq!(
+        code(&o),
+        0,
+        "result saves into an order of either kind: {}",
+        out(&o)
+    );
+    t.clear_log();
+    let o = t.with(&["resume", &order]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("sitesync-live resume"), "{}", out(&o));
+    assert!(t.requests().is_empty(), "a request was sent");
+}
+
+#[test]
+fn an_order_whose_resuming_program_was_edited_is_refused() {
+    let (t, _, _, order) = applied_with_state("state-edited-by");
+    let p = Path::new(&order).join("order.json");
+    let text = fs::read_to_string(&p)
+        .unwrap()
+        .replace(r#""by":"sitesync""#, r#""by":"sitesync-live""#);
+    fs::write(&p, text).unwrap();
+    for o in [
+        t.run(&["order", "show", &order]),
+        t.with(&["resume", &order]),
+    ] {
+        assert_eq!(code(&o), 2, "{}", out(&o));
+        assert!(
+            out(&o).contains("changed after sitesync wrote it"),
+            "{}",
+            out(&o)
+        );
+    }
+    assert_eq!(publishes(&t), 1);
+}
+
+#[test]
+fn an_order_whose_state_folder_was_edited_is_refused() {
+    let (t, state, _, order) = applied_with_state("state-edited-state");
+    let p = Path::new(&order).join("order.json");
+    let other = state.parent().unwrap().join("elsewhere");
+    let text = fs::read_to_string(&p).unwrap().replace(
+        &format!("\"state\":\"{}\"", state.display()),
+        &format!("\"state\":\"{}\"", other.display()),
+    );
+    fs::write(&p, text).unwrap();
+    let o = t.with(&["resume", &order]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+}
+
+#[test]
+fn order_show_prints_the_calls_and_which_are_missing() {
+    let (t, _, _, order) = applied_with_state("order-show");
+    let o = t.run(&["order", "show", &order]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let v = parse(String::from_utf8_lossy(&o.stdout).trim());
+    assert_eq!(get(&v, "by"), "sitesync");
+    assert_eq!(get(&v, "agent"), "claude-code");
+    assert_eq!(
+        get(&v, "calls"),
+        r#"[{"args":{"dir":"stage"},"missing":true,"n":1,"tool":"publish_files","write":true}]"#
+    );
+    let before = fs::read_dir(Path::new(&order).join("results"))
+        .unwrap()
+        .count();
+    // A result saved from standard input.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sitesync"))
+        .args(["result", &order, "1"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"slug\":\"abc\"}")
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(before, 0, "order show wrote a result");
+    let o = t.run(&["order", "show", &order]);
+    let v = parse(String::from_utf8_lossy(&o.stdout).trim());
+    assert!(
+        get(&v, "calls").contains(r#""missing":false"#),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn order_show_refuses_an_edited_order() {
+    let (t, _, _, order) = applied_with_state("order-show-edited");
+    let p = Path::new(&order).join("order.json");
+    let text = fs::read_to_string(&p)
+        .unwrap()
+        .replace("publish_files", "share_artifact");
+    fs::write(&p, text).unwrap();
+    let o = t.run(&["order", "show", &order]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(o.stdout.is_empty());
+}

@@ -3,10 +3,12 @@
 //! [`Ctx::ask`] sends one request to a copy's adapter and checks the answer.
 //! When the adapter needs tool calls that only an AI agent's session can
 //! make, the core checks each call against the adapter's allowlist, writes a
-//! work order under `<site>/.sitesync/work/<id>/`, keeps the order's hash in
-//! `<site>/.sitesync/orders/<id>`, and stops. The agent saves each call's raw
-//! output with `sitesync result`, and `sitesync resume` sends the results
-//! back to the adapter and continues the command that stopped.
+//! work order under `<state>/work/<id>/`, keeps the order's hash in
+//! `<state>/orders/<id>`, and stops. The state folder is `<site>/.sitesync/`,
+//! or the folder given with `--state`. The agent saves each call's raw
+//! output with `sitesync result`, and the program the order names
+//! (`sitesync` or `sitesync-live`) sends the results back to the adapter and
+//! continues the command that stopped.
 
 use crate::adapter::{self, Adapters, Entry};
 use crate::digest::{hex, sha256};
@@ -114,6 +116,77 @@ pub enum Reply {
     Needs(Vec<Call>),
 }
 
+/// The program that resumes a work order.
+pub const CORE: &str = "sitesync";
+/// The live harness, which resumes the orders written during its runs.
+pub const LIVE: &str = "sitesync-live";
+
+/// Who resumes a work order: the program, and for `sitesync-live` the run
+/// or deploy the order belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct By {
+    pub program: String,
+    pub run: Option<String>,
+}
+
+impl By {
+    /// Orders that `sitesync resume` continues.
+    pub fn core() -> By {
+        By {
+            program: CORE.into(),
+            run: None,
+        }
+    }
+    /// Orders that `sitesync-live resume` continues, for run or deploy `run`.
+    pub fn live(run: &str) -> By {
+        By {
+            program: LIVE.into(),
+            run: Some(run.into()),
+        }
+    }
+}
+
+/// The tools of the claude-artifacts connector that an order may name; an
+/// order of only these needs Claude Code.
+pub const CLAUDE_CODE_TOOLS: &[&str] = &[
+    "list_artifacts",
+    "get_artifact",
+    "list_files",
+    "read_declaration",
+    "db_list",
+    "db_whoami",
+    "publish_files",
+    "declare_capabilities",
+    "db_write",
+    "delete_artifact",
+];
+
+/// The tools of the Sites plugin, and the `package_site` step, that an
+/// order may name; an order of only these needs Codex.
+pub const CODEX_TOOLS: &[&str] = &[
+    "list_sites",
+    "list_site_versions",
+    "get_environment_variables",
+    "get_deployment_status",
+    "read_database_table_rows",
+    "package_site",
+    "update_environment_variables",
+    "save_site_version",
+    "deploy_site_version",
+    "save_version_and_deploy_private",
+];
+
+/// The agent an order's calls need: `claude-code`, `codex`, or `unknown`
+/// when the calls name tools of neither or of both.
+pub fn agent_for(calls: &[Call]) -> &'static str {
+    let all = |list: &[&str]| calls.iter().all(|c| list.contains(&c.tool.as_str()));
+    match (all(CLAUDE_CODE_TOOLS), all(CODEX_TOOLS)) {
+        (true, false) => "claude-code",
+        (false, true) => "codex",
+        _ => "unknown",
+    }
+}
+
 /// What a command needs to talk to the adapters of one site.
 pub struct Ctx<'a> {
     pub site: &'a Site,
@@ -121,6 +194,10 @@ pub struct Ctx<'a> {
     pub site_dir: PathBuf,
     pub adapters: &'a Adapters,
     pub timeout: Duration,
+    /// The program that resumes the orders this command writes.
+    pub by: By,
+    /// The `--default-branch` the command ran with, kept in its orders.
+    pub default_branch: Option<String>,
     described: BTreeMap<String, Describe>,
 }
 
@@ -137,6 +214,8 @@ impl<'a> Ctx<'a> {
             site_dir,
             adapters,
             timeout,
+            by: By::core(),
+            default_branch: None,
             described: BTreeMap::new(),
         })
     }
@@ -251,6 +330,9 @@ impl<'a> Ctx<'a> {
                     .collect();
                 let order = Order {
                     id: random_id(),
+                    by: self.by.clone(),
+                    state: self.site.state.clone(),
+                    default_branch: self.default_branch.clone(),
                     site_dir: self.site_dir.clone(),
                     copy: copy.to_string(),
                     command: command.to_string(),
@@ -302,7 +384,8 @@ pub fn check_calls(entry: &Entry, op: Op, writes: bool, calls: &[Call]) -> Resul
     Ok(())
 }
 
-fn random_id() -> String {
+/// 32 random hexadecimal digits, from the standard library's hasher seeds.
+pub fn random_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut seed = Vec::new();
     for i in 0..4u64 {
@@ -330,9 +413,14 @@ fn real_dir(p: &Path) -> Result<(), String> {
     }
 }
 
-/// `<site>/.sitesync/`, made if missing, with a `.gitignore` that tells git
-/// to ignore all of it. It may not be a symbolic link.
+/// The site's state folder: the `--state` folder when the site has one,
+/// else `<site>/.sitesync/`, made if missing, with a `.gitignore` that tells
+/// git to ignore all of it. It may not be a symbolic link.
 pub fn state_dir(site: &Site) -> Result<PathBuf, String> {
+    if let Some(d) = &site.state {
+        real_dir(d)?;
+        return Ok(d.clone());
+    }
     let d = site.dir.join(".sitesync");
     if fs::symlink_metadata(&d).is_err() {
         fs::create_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -359,6 +447,12 @@ pub fn state_sub(site: &Site, name: &str) -> Result<PathBuf, String> {
 #[derive(Debug, Clone)]
 pub struct Order {
     pub id: String,
+    /// The program that resumes it.
+    pub by: By,
+    /// The `--state` folder, or `None` for `<site>/.sitesync/`.
+    pub state: Option<PathBuf>,
+    /// The `--default-branch` the command ran with.
+    pub default_branch: Option<String>,
     pub site_dir: PathBuf,
     pub copy: String,
     pub command: String,
@@ -374,9 +468,18 @@ pub struct Order {
 
 impl Order {
     fn to_value(&self) -> Value {
+        let opt = |s: &Option<String>| s.clone().map_or(Value::Null, Value::Str);
         obj([
-            ("v", Value::Int(1)),
+            ("v", Value::Int(ORDER_VERSION)),
             ("id", Value::Str(self.id.clone())),
+            ("by", Value::Str(self.by.program.clone())),
+            ("run", opt(&self.by.run)),
+            ("agent", Value::Str(agent_for(&self.calls).into())),
+            (
+                "state",
+                opt(&self.state.as_ref().map(|p| p.display().to_string())),
+            ),
+            ("default_branch", opt(&self.default_branch)),
             ("site", Value::Str(self.site_dir.display().to_string())),
             ("copy", Value::Str(self.copy.clone())),
             ("command", Value::Str(self.command.clone())),
@@ -412,6 +515,25 @@ impl Order {
         let Value::Obj(o) = v else {
             return Err(bad("text"));
         };
+        if o.get("v") != Some(&Value::Int(ORDER_VERSION)) {
+            return Err(
+                "the order was written by an older sitesync; run the command that wrote it again"
+                    .into(),
+            );
+        }
+        let opt = |k: &str| match o.get(k) {
+            Some(Value::Null) => Ok(None),
+            Some(Value::Str(s)) => Ok(Some(s.clone())),
+            _ => Err(bad(k)),
+        };
+        let by = match o.get("by") {
+            Some(Value::Str(p)) if p == CORE || p == LIVE => p.clone(),
+            _ => return Err(bad("by")),
+        };
+        let run = opt("run")?;
+        if (by == LIVE) != run.is_some() {
+            return Err(bad("run"));
+        }
         let s = |k: &str| match o.get(k) {
             Some(Value::Str(s)) => Ok(s.clone()),
             _ => Err(bad(k)),
@@ -432,6 +554,9 @@ impl Order {
         };
         Ok(Order {
             id: s("id")?,
+            by: By { program: by, run },
+            state: opt("state")?.map(PathBuf::from),
+            default_branch: opt("default_branch")?,
             site_dir: PathBuf::from(s("site")?),
             copy: s("copy")?,
             command: s("command")?,
@@ -457,13 +582,20 @@ impl Order {
     }
 }
 
+/// The order format's version. Version 1 orders, written before an order
+/// named who resumes it, are refused.
+const ORDER_VERSION: i64 = 2;
+
 const ORDER_LIMITS: Limits = Limits {
     max_bytes: 1 << 30,
     max_depth: 64,
     max_values: 50_000_000,
 };
 
-fn write_order(
+/// Write a work order under the site's state folder, with extra files and
+/// their digests, and keep its hash. The live harness writes its own orders
+/// with this, so they are checked like the core's.
+pub fn write_order(
     site: &Site,
     mut order: Order,
     files: &[(String, Vec<u8>)],
@@ -491,9 +623,9 @@ fn write_order(
     Ok(fs::canonicalize(&dir).unwrap_or(dir))
 }
 
-/// The site folder that holds a work order's folder
-/// (`<site>/.sitesync/work/<id>`), and the order's id.
-pub fn order_site(dir: &Path) -> Result<(PathBuf, String), String> {
+/// The state folder that holds a work order's folder (`<state>/work/<id>`),
+/// and the order's id.
+fn order_root(dir: &Path) -> Result<(PathBuf, String), String> {
     let real = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let id = real
         .file_name()
@@ -501,35 +633,35 @@ pub fn order_site(dir: &Path) -> Result<(PathBuf, String), String> {
         .filter(|n| valid_id(n))
         .ok_or_else(|| format!("{}: not a work order folder", dir.display()))?
         .to_string();
-    let work = real.parent().filter(|p| p.ends_with(".sitesync/work"));
-    let site = work
+    let root = real
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "work"))
         .and_then(Path::parent)
-        .and_then(Path::parent)
-        .ok_or_else(|| format!("{}: not under <site>/.sitesync/work/", dir.display()))?;
-    Ok((site.to_path_buf(), id))
+        .ok_or_else(|| format!("{}: not under <state>/work/", dir.display()))?;
+    Ok((root.to_path_buf(), id))
 }
 
 /// A work order, read and checked against the hash the core kept.
 pub struct Loaded {
     pub dir: PathBuf,
+    /// The state folder that holds the order.
+    pub root: PathBuf,
     pub order: Order,
 }
 
-/// Read a work order and check it against its hash.
-pub fn load_order(site: &Site, dir: &Path) -> Result<Loaded, String> {
-    let (site_dir, id) = order_site(dir)?;
-    let here = fs::canonicalize(&site.dir).map_err(|e| format!("{}: {e}", site.dir.display()))?;
-    if site_dir != here {
-        return Err(format!("{}: not a work order of this site", dir.display()));
-    }
-    let state = state_dir(site)?;
-    let dir = state.join("work").join(&id);
-    real_dir(&state.join("work"))?;
+/// Read a work order and check it against the hash kept beside it, in
+/// `<state>/orders/<id>`. The order must name the state folder it lies in.
+/// This needs no site, so `sitesync order show` and the live harness can
+/// read an order before they open its site.
+pub fn read_order(dir: &Path) -> Result<Loaded, String> {
+    let (root, id) = order_root(dir)?;
+    real_dir(&root.join("work"))?;
+    let dir = root.join("work").join(&id);
     real_dir(&dir)?;
-    let hash_path = state.join("orders").join(&id);
+    let hash_path = root.join("orders").join(&id);
     let kept = fs::read_to_string(&hash_path).map_err(|_| {
         format!(
-            "{}: the core keeps no hash for this order; it was finished already or was not written by sitesync",
+            "{}: no hash is kept for this order; it was finished already or was not written by sitesync",
             dir.display()
         )
     })?;
@@ -550,10 +682,60 @@ pub fn load_order(site: &Site, dir: &Path) -> Result<Loaded, String> {
     let v =
         json::parse_bytes(&bytes, ORDER_LIMITS).map_err(|e| format!("{}: {e}", path.display()))?;
     let order = Order::from_value(&v)?;
-    if order.id != id || order.site_dir != here {
-        return Err(format!("{}: names another order or site", path.display()));
+    let expected_root = match &order.state {
+        Some(s) => s.clone(),
+        None => order.site_dir.join(".sitesync"),
+    };
+    if order.id != id || expected_root != root {
+        return Err(format!(
+            "{}: names another order or state folder",
+            path.display()
+        ));
     }
-    Ok(Loaded { dir, order })
+    Ok(Loaded { dir, root, order })
+}
+
+/// The site folder and state folder a work order names, after its hash
+/// check.
+pub fn order_site(dir: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let l = read_order(dir)?;
+    Ok((l.order.site_dir, l.order.state))
+}
+
+/// Read a work order of this site and check it against its hash.
+pub fn load_order(site: &Site, dir: &Path) -> Result<Loaded, String> {
+    let l = read_order(dir)?;
+    let here = fs::canonicalize(&site.dir).map_err(|e| format!("{}: {e}", site.dir.display()))?;
+    if l.order.site_dir != here || l.order.state != site.state {
+        return Err(format!("{}: not a work order of this site", dir.display()));
+    }
+    Ok(l)
+}
+
+/// One call of an order, as `sitesync order show` prints it.
+pub fn show(l: &Loaded) -> Result<Value, String> {
+    let mut calls = Vec::new();
+    for (i, c) in l.order.calls.iter().enumerate() {
+        let n = i + 1;
+        let saved = [false, true]
+            .iter()
+            .any(|f| fs::symlink_metadata(l.result_path(n, *f)).is_ok());
+        calls.push(obj([
+            ("n", Value::Int(n as i64)),
+            ("tool", Value::Str(c.tool.clone())),
+            ("args", c.args.clone()),
+            (
+                "write",
+                Value::Bool(l.order.writes.get(i).copied().unwrap_or(true)),
+            ),
+            ("missing", Value::Bool(!saved)),
+        ]));
+    }
+    Ok(obj([
+        ("by", Value::Str(l.order.by.program.clone())),
+        ("agent", Value::Str(agent_for(&l.order.calls).into())),
+        ("calls", Value::Arr(calls)),
+    ]))
 }
 
 impl Loaded {
@@ -624,8 +806,8 @@ impl Loaded {
 
     /// Mark the order finished: its hash is removed, so it cannot be
     /// resumed twice.
-    pub fn finish(&self, site: &Site) -> Result<(), String> {
-        let p = state_dir(site)?.join("orders").join(&self.order.id);
+    pub fn finish(&self, _site: &Site) -> Result<(), String> {
+        let p = self.root.join("orders").join(&self.order.id);
         fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))
     }
 }
@@ -684,11 +866,31 @@ pub enum Resumed {
     WriteMissing { copy: String, progress: Value },
 }
 
-/// Load a work order for `resume`: check its hash, check its calls against
-/// the allowlist again, and read its results.
-pub fn resume(site: &Site, adapters: &Adapters, dir: &Path) -> Result<(Loaded, Resumed), String> {
+/// Load a work order for `resume`: check its hash and that `by` resumes
+/// it, check its calls against the allowlist again, and read its results.
+pub fn resume(
+    site: &Site,
+    adapters: &Adapters,
+    dir: &Path,
+    by: &By,
+) -> Result<(Loaded, Resumed), String> {
     let l = load_order(site, dir)?;
     let o = &l.order;
+    if o.by.program != by.program {
+        return Err(format!(
+            "{}: the order is resumed by {}, not {}; run `{} resume ORDER`",
+            dir.display(),
+            o.by.program,
+            by.program,
+            o.by.program
+        ));
+    }
+    if o.command == "harness" {
+        return Err(format!(
+            "{}: a harness order is continued by sitesync-live, not by the core",
+            dir.display()
+        ));
+    }
     let writes = o.command == "apply";
     let entry = adapters.entry(&o.site_dir, &o.copy).ok_or_else(|| {
         format!(
