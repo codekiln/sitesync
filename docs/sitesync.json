@@ -1,0 +1,61 @@
+{
+  "site": "docs",
+  "copies": ["claude", "chatgpt", "pages"],
+  "collections": {
+    "blocks": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {
+        "block": {"type": "text", "required": true, "pattern": "b[0-9]{1,4}"},
+        "order": {"type": "int", "required": true, "min": 1},
+        "kind": {"type": "text", "required": true, "pattern": "heading|paragraph|item"},
+        "text": {"type": "text", "required": true, "max": 4000}
+      },
+      "on": {
+        "claude": {"none": true, "reason": "The document's starting text is written in git. Readers suggest changes as edits."},
+        "chatgpt": {"none": true, "reason": "The document's starting text is written in git. Readers suggest changes as edits."},
+        "pages": {"none": true, "reason": "The document's starting text is written in git. Readers suggest changes as edits."}
+      }
+    },
+    "edits": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {
+        "block": {"type": "text", "required": true, "pattern": "b[0-9]{1,4}"},
+        "op": {"type": "text", "required": true, "pattern": "insert-after|replace|remove"},
+        "text": {"type": "text", "max": 4000},
+        "new_block": {"type": "text", "pattern": "b[0-9]{1,4}"}
+      },
+      "on": {
+        "claude": "write",
+        "chatgpt": "write",
+        "pages": {"form": "doc-edit"}
+      }
+    },
+    "comments": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {
+        "block": {"type": "text", "required": true, "pattern": "b[0-9]{1,4}"},
+        "text": {"type": "text", "required": true, "max": 2000}
+      },
+      "on": {
+        "claude": "write",
+        "chatgpt": "write",
+        "pages": {"form": "doc-comment"}
+      }
+    },
+    "cursors": {
+      "kind": "state",
+      "reach": "host",
+      "fields": {
+        "block": {"type": "text", "required": true, "pattern": "b[0-9]{1,4}"}
+      },
+      "on": {
+        "claude": "write",
+        "chatgpt": "write",
+        "pages": {"none": true, "reason": "GitHub Pages serves files and keeps no live connection, so this copy cannot show who else is editing."}
+      }
+    }
+  }
+}

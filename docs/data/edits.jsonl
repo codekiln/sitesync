@@ -1,0 +1,6 @@
+{"author_name":"Tomas Berg","block":"b5","created_at":"2026-12-10T16:20:00Z","host":"chatgpt","host_id":"e1","id":"chatgpt:e1","new_block":"b10","op":"insert-after","text":"Seedlings in their first two weeks need a second, smaller watering in the evening."}
+{"author_name":"Ana Ruiz","block":"b10","created_at":"2026-12-12T08:05:00Z","host":"chatgpt","host_id":"e2","id":"chatgpt:e2","op":"replace","text":"Seedlings in their first two weeks need a second, smaller watering in the early evening."}
+{"author_name":"Ana Ruiz","block":"b4","created_at":"2026-12-10T14:03:00Z","host":"claude","host_id":"e1","id":"claude:e1","op":"replace","text":"Water in the early morning, before 8:00, so less water evaporates and the leaves dry before midday."}
+{"author_name":"Leo Okafor","block":"b9","created_at":"2026-12-11T18:40:00Z","host":"claude","host_id":"e2","id":"claude:e2","op":"remove"}
+{"author_name":"Tomas Berg","block":"b4","created_at":"2026-12-12T10:30:00Z","host":"claude","host_id":"e3","id":"claude:e3","op":"replace","text":"Water in the early morning, before 8:00, so less water evaporates."}
+{"author_name":"Priya Nand","block":"b6","created_at":"2026-12-11T09:12:00Z","host":"pages","host_id":"41","id":"pages:41","op":"replace","text":"Volunteers sign up for one week at a time on the board by the shed or in the group calendar."}
