@@ -1,0 +1,19 @@
+[package]
+name = "sitesync"
+description = "Publish one web application to several hosts and keep its readers' data in git"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sitesync"
+path = "src/main.rs"
+
+[dependencies]
+# The library this CLI wraps; it adds nothing to the dependency tree.
+sitesync-sdk = { path = "../sitesync-sdk", version = "0.0.0" }
+
+[lints]
+workspace = true

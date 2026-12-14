@@ -1,0 +1,6 @@
+# Pinned to an exact release so two builds of the same commit produce the
+# same binary. Move it forward deliberately, in its own pull request.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
