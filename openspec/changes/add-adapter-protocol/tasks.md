@@ -2,8 +2,8 @@
 
 ## 1. Digest
 
-- [ ] 1.1 SHA-256 in the SDK with the standard library; verify with the NIST short and long message vectors in a test
-- [ ] 1.2 Build-folder digest over sorted `<path>\0<file digest>\n` lines, refusing links, non-regular files, control characters in paths and the size limits; verify with tests named for each refusal and a same-digest-after-copy test
+- [x] 1.1 SHA-256 in the SDK with the standard library; verify with the NIST short and long message vectors in a test
+- [x] 1.2 Build-folder digest over sorted `<path>\0<file digest>\n` lines, refusing links, non-regular files, control characters in paths and the size limits; verify with tests named for each refusal and a same-digest-after-copy test
 
 ## 2. Protocol messages
 
