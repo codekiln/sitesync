@@ -647,10 +647,17 @@ pub struct ApplyResume {
     pub step: usize,
     phase: Phase,
     pending: Option<(Value, Vec<Round>)>,
+    /// The step starts again because a write call has no saved result, so
+    /// it asks for `status` first whatever the adapter checks itself.
+    restart: bool,
+    /// `apply` skipped its `status` read for the step, leaving the check
+    /// against the plan to an adapter that says `checks_from`.
+    delegated: bool,
 }
 
-/// Read an apply order's progress. With `restart`, the step starts again
-/// from its `status` request, because a write call has no saved result.
+/// Read an apply order's progress. With no `pending` request, a write call
+/// has no saved result, so the step starts again from its `status` request,
+/// even through an adapter that checks `from` itself.
 pub fn apply_resume(
     progress: &Value,
     pending: Option<Pending>,
@@ -674,16 +681,26 @@ pub fn apply_resume(
         return Err(bad());
     };
     let phase = Phase::from_name(phase).ok_or_else(bad)?;
+    // An order written before `delegated` existed always read status first.
+    let delegated = match o.get("delegated") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad()),
+    };
     let r = match pending {
         Some(p) => ApplyResume {
             step: *step as usize,
             phase,
             pending: Some((p.request, p.rounds)),
+            restart: false,
+            delegated,
         },
         None => ApplyResume {
             step: *step as usize,
             phase: Phase::Status,
             pending: None,
+            restart: true,
+            delegated: false,
         },
     };
     Ok((PathBuf::from(plan), digest.clone(), r))
@@ -706,7 +723,7 @@ pub fn apply(
 ) -> Result<ApplyReport, Stop> {
     let site = ctx.site;
     let checked = check_apply(site, git, plan_path, default_branch)?;
-    let (start, mut phase, mut pend) = match resume {
+    let (start, mut phase, mut pend, mut restart, mut delegated) = match resume {
         Some((digest, r)) => {
             if digest != checked.plan_digest {
                 return Err(Stop::Failed(format!(
@@ -714,9 +731,9 @@ pub fn apply(
                     plan_path.display()
                 )));
             }
-            (r.step, r.phase, r.pending)
+            (r.step, r.phase, r.pending, r.restart, r.delegated)
         }
-        None => (0, Phase::Status, None),
+        None => (0, Phase::Status, None, false, false),
     };
     let plan = &checked.plan;
     let mut report = ApplyReport::default();
@@ -731,7 +748,7 @@ pub fn apply(
         }
         let dir = stage(site, copy, &build, &step.to)?;
         let rec = record::read(site, copy)?;
-        let progress = |ph: Phase| {
+        let progress = |ph: Phase, delegated: bool| {
             let plan_path = checked.plan_path.display().to_string();
             let digest = checked.plan_digest.clone();
             move || {
@@ -740,6 +757,7 @@ pub fn apply(
                     ("plan_digest", Value::Str(digest)),
                     ("step", Value::Int(i as i64)),
                     ("phase", Value::Str(ph.name().into())),
+                    ("delegated", Value::Bool(delegated)),
                 ])
             }
         };
@@ -773,6 +791,31 @@ pub fn apply(
         if step.op == StepOp::Publish {
             refuse_unserved(ctx, copy)?;
         }
+        // An adapter that checks `from` itself reads the copy at the start
+        // of its publish, the read closest to the first write, so asking
+        // for `status` here as well would only read the same copy twice.
+        // Only a step that starts fresh skips it: a restarted step still
+        // asks, because only `status` tells whether a write with no saved
+        // result took place, and a step resumed with a pending `status`
+        // request carries on with that request.
+        if phase == Phase::Status
+            && step.op == StepOp::Publish
+            && pend.is_none()
+            && !restart
+            && ctx.describe(copy)?.checks_from
+        {
+            phase = Phase::Publish;
+            delegated = true;
+        }
+        restart = false;
+        // A step resumed after its status read was skipped goes on only
+        // while the adapter still checks `from` itself; otherwise nothing
+        // would check the copy against the plan before the write.
+        if delegated && phase == Phase::Publish && !ctx.describe(copy)?.checks_from {
+            return Err(Stop::Failed(format!(
+                "{copy}: apply left the check against the plan to the adapter, which no longer says checks_from; run plan again"
+            )));
+        }
         if phase == Phase::Status {
             let fresh = copy_request(ctx, "status", copy, rec.as_ref())?;
             let (req, rounds) = take(&mut pend, fresh);
@@ -782,7 +825,7 @@ pub fn apply(
                 &req,
                 &rounds,
                 false,
-                progress(Phase::Status),
+                progress(Phase::Status, false),
                 &[],
             )?)?;
             match live {
@@ -826,7 +869,7 @@ pub fn apply(
                 &req,
                 &rounds,
                 true,
-                progress(Phase::Publish),
+                progress(Phase::Publish, delegated),
                 &[],
             )? {
                 Answer::Published { .. } => {}
@@ -834,6 +877,7 @@ pub fn apply(
             }
             report.lines.push(format!("{copy}: published {}", step.to));
         }
+        delegated = false;
         let fresh = copy_request(ctx, "status", copy, rec.as_ref())?;
         let (req, rounds) = take(&mut pend, fresh);
         let live = status_of(ctx.ask_or_stop(
@@ -842,7 +886,7 @@ pub fn apply(
             &req,
             &rounds,
             false,
-            progress(Phase::After),
+            progress(Phase::After, false),
             &[],
         )?)?;
         match live {

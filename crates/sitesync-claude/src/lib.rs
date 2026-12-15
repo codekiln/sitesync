@@ -49,7 +49,7 @@ pub const WRITE_TOOLS: [&str; 2] = ["publish_files", "declare_capabilities"];
 /// The answer to `describe`.
 pub fn describe() -> String {
     format!(
-        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai","presence","speech","dictation","upload","connectors"]}}"#,
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true}}"#,
         artifact::MAX_TOTAL_BYTES
     )
 }
@@ -200,9 +200,19 @@ fn publish(
             p
         }
         Some((slug, _)) => {
-            // Check the artifact against the plan before any write.
+            // Check the artifact against the plan before any write. apply
+            // asks for no status before a publish through this adapter
+            // (`checks_from`), so this read is the only one, and an
+            // artifact that already shows the build gets no write.
             let shown = artifact::inspect(sess, &slug, cfg)?;
             let now = artifact::shown_digest(&shown, uses);
+            if now == digest {
+                return Ok(vec![json::to_string(&obj([
+                    ("ok", Value::Bool(true)),
+                    ("address", Value::Str(shown.url)),
+                    ("host_id", Value::Str(shown.slug)),
+                ]))]);
+            }
             if Some(now.as_str()) != from {
                 return Err(Flow::Fail(format!(
                     "the copy changed after the plan (the plan saw {}, the artifact shows {now}); run plan again",
@@ -316,6 +326,7 @@ mod tests {
         let d = one(r#"{"v":1,"op":"describe"}"#);
         assert_eq!(d, describe());
         assert!(d.contains(r#""agent":true"#) && d.contains(r#""access":["write"]"#));
+        assert!(d.contains(r#""checks_from":true"#), "{d}");
         assert!(
             d.contains(
                 r#""abilities":["ai","presence","speech","dictation","upload","connectors"]"#

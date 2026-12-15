@@ -47,7 +47,7 @@ pub const WRITE_TOOLS: [&str; 5] = [
 /// The answer to `describe`.
 pub fn describe() -> String {
     format!(
-        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai"]}}"#,
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai"],"checks_from":true}}"#,
         publish::MAX_BYTES
     )
 }
@@ -123,6 +123,18 @@ fn answer(
             let from = opt_text(o, "from")?;
             let st = publish::stage(dir, digest, &project)?;
             let shown = site::inspect(&mut sess, &project, &cfg)?;
+            // apply asks for no status before a publish through this
+            // adapter (`checks_from`), so this read is the check against
+            // the plan, and a Site that already shows the build gets no
+            // write.
+            if shown.digest == digest {
+                sess.done()?;
+                return Ok(vec![json::to_string(&obj([
+                    ("ok", Value::Bool(true)),
+                    ("address", Value::Str(shown.listed.url)),
+                    ("host_id", Value::Str(project.clone())),
+                ]))]);
+            }
             if from != Some(shown.digest.as_str()) {
                 return Err(Flow::Fail(format!(
                     "the Site changed after the plan (the plan saw {}, the Site shows {}); run plan again",
@@ -236,6 +248,7 @@ mod tests {
         let d = one(r#"{"v":1,"op":"describe"}"#);
         assert!(d.contains(r#""agent":true"#) && d.contains(r#""access":["write"]"#));
         assert!(d.contains(r#""abilities":["ai"]"#), "{d}");
+        assert!(d.contains(r#""checks_from":true"#), "{d}");
     }
 
     #[test]
