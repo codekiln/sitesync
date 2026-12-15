@@ -380,13 +380,26 @@ impl<'a> Deploy<'a> {
 }
 
 /// The writes a deploy may make, for the person to agree to.
-fn writes(jobs: &[Job], repo: &str) -> Vec<String> {
+fn writes(jobs: &[Job], file: &File, repo: &str) -> Vec<String> {
     jobs.iter()
         .map(|j| {
-            let site = Site::open(&j.site_dir).map(|s| s.manifest.site).unwrap_or_default();
+            let site = Site::open(&j.site_dir)
+                .map(|s| s.manifest.site)
+                .unwrap_or_default();
             match j.copy.as_str() {
-                "pages" => format!("{site} pages: create missing labels in {repo}, publish to its Pages branch"),
-                "claude" => format!("{site} claude: publish to the artifact \"sitesync demo: {site}\", creating it if missing"),
+                "pages" => format!(
+                    "{site} pages: create missing labels in {repo}, publish to its Pages branch"
+                ),
+                "claude" => {
+                    // The adapter's default title is the site's name.
+                    let title = file
+                        .get(&format!("{}#claude", text(&j.site_dir)))
+                        .and_then(|e| env_of(e, "SITESYNC_CLAUDE_TITLE"))
+                        .unwrap_or_else(|| site.clone());
+                    format!(
+                        "{site} claude: publish to the artifact {title:?}, creating it if missing"
+                    )
+                }
                 _ => format!("{site} chatgpt: deploy the ChatGPT Site of its adapter entry"),
             }
         })
@@ -408,7 +421,7 @@ pub fn start(
         jobs.retain(|j| h.contains(&j.copy));
     }
     let mut sink = Vec::new();
-    let agreed = crate::confirm::ask(&writes(&jobs, &repo), yes, env.tty, input, &mut sink)?;
+    let agreed = crate::confirm::ask(&writes(&jobs, &file, &repo), yes, env.tty, input, &mut sink)?;
     lines.insert(0, String::from_utf8_lossy(&sink).into_owned());
     if !agreed {
         lines.push("nothing was written".into());

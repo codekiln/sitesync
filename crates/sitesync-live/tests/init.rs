@@ -274,3 +274,109 @@ fn init_refuses_a_test_site_that_is_a_demo_site() {
     let e = init(&w.env, &w.checkout, &w.opts, &mut input).unwrap_err();
     assert!(e.contains("a Site of its own"), "{e}");
 }
+
+fn claude_title_of(w: &World, site: &Path) -> Option<String> {
+    let f = File::read(&w.env.adapters_file()).unwrap();
+    let e = f.get(&format!("{}#claude", site.display()))?;
+    sitesync_live::adapters::env_of(e, "SITESYNC_CLAUDE_TITLE")
+}
+
+#[test]
+fn init_titles_each_demo_claude_copy_with_its_page_title() {
+    let mut w = world(
+        "titles",
+        "sam/reading-list",
+        "sam",
+        "WRITE\ttrue\tsam",
+        true,
+    );
+    // The repository's own demos, in place of the test site.
+    let site = w.checkout.join("site");
+    fs::remove_dir_all(&site).unwrap();
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site"),
+        &site,
+    );
+    w.opts.hosts = Some(vec!["claude".into()]);
+    let mut input: &[u8] = b"";
+    let (ok, out) = init(&w.env, &w.checkout, &w.opts, &mut input).unwrap();
+    assert!(ok, "{out:?}");
+    let mut demos = 0;
+    for (dir, s) in sitesync_live::init::sites(&w.checkout).unwrap() {
+        if !s.manifest.copies.iter().any(|c| c == "claude") {
+            assert_eq!(claude_title_of(&w, &dir), None, "{}", dir.display());
+            continue;
+        }
+        demos += 1;
+        let page = sitesync_claude::page::title_of_file(&dir.join("index.html")).unwrap();
+        assert!(!page.starts_with("sitesync demo: "), "{page}");
+        assert_eq!(
+            claude_title_of(&w, &dir).as_deref(),
+            Some(page.as_str()),
+            "{}",
+            dir.display()
+        );
+    }
+    assert!(demos >= 4, "only {demos} demos have a Claude copy");
+}
+
+#[test]
+fn init_names_a_kept_claude_entry_whose_title_differs_from_the_page() {
+    let mut w = world(
+        "stale-title",
+        "sam/reading-list",
+        "sam",
+        "WRITE\ttrue\tsam",
+        true,
+    );
+    w.opts.hosts = Some(vec!["claude".into()]);
+    let key = format!("{}/site#claude", w.checkout.display());
+    let mut f = File::empty();
+    f.add(
+        &key,
+        sitesync_live::adapters::claude_entry(
+            &w.root
+                .join("programs/sitesync-claude")
+                .display()
+                .to_string(),
+            "sitesync demo: live-test",
+        ),
+    );
+    fs::create_dir_all(w.env.config_dir()).unwrap();
+    fs::set_permissions(w.env.config_dir(), fs::Permissions::from_mode(0o700)).unwrap();
+    f.write(&w.env.adapters_file()).unwrap();
+    let mut input: &[u8] = b"";
+    let (_, out) = init(&w.env, &w.checkout, &w.opts, &mut input).unwrap();
+    let warning = out
+        .iter()
+        .find(|l| l.starts_with("warning: the existing entry"))
+        .unwrap_or_else(|| panic!("no warning in {out:?}"));
+    assert!(
+        warning.contains("\"sitesync demo: live-test\"")
+            && warning.contains("\"sitesync live test\""),
+        "{warning}"
+    );
+    // The entry is kept as it was.
+    let after = File::read(&w.env.adapters_file()).unwrap();
+    assert_eq!(after.get(&key), f.get(&key));
+}
+
+#[test]
+fn init_refuses_a_demo_page_without_a_readable_title() {
+    let mut w = world(
+        "no-title",
+        "sam/reading-list",
+        "sam",
+        "WRITE\ttrue\tsam",
+        true,
+    );
+    w.opts.hosts = Some(vec!["claude".into()]);
+    fs::write(w.checkout.join("site/index.html"), "<p>no title</p>").unwrap();
+    let mut input: &[u8] = b"";
+    let e = init(&w.env, &w.checkout, &w.opts, &mut input).unwrap_err();
+    assert!(e.contains("no complete <title>"), "{e}");
+    assert!(
+        !w.env.adapters_file().exists(),
+        "init wrote before refusing"
+    );
+}

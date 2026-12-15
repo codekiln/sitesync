@@ -3,7 +3,7 @@
 //! entries keyed to this checkout to the person's adapters file, never
 //! changing an entry that exists.
 
-use crate::adapters::{self, File, Live, PagesEntry};
+use crate::adapters::{self, File, Live, PagesEntry, env_of};
 use crate::run::origin_repo;
 use crate::{Env, UPSTREAM, cmd, fsx, ids, text};
 use sitesync_sdk::site::Site;
@@ -41,6 +41,15 @@ pub fn sites(checkout: &Path) -> Result<Vec<(PathBuf, Site)>, String> {
         out.push((d, s));
     }
     Ok(out)
+}
+
+/// The title a site's Claude copy must have: the `<title>` of its
+/// `index.html`, read the way the Claude adapter reads the build's page,
+/// since the adapter refuses a publish whose page title differs from the
+/// artifact's.
+pub fn claude_title(dir: &Path) -> Result<String, String> {
+    sitesync_claude::page::title_of_file(&dir.join("index.html"))
+        .map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 /// The folder of `prog` on `path`, if it is there.
@@ -256,6 +265,14 @@ pub fn init(
             projects.push((name.clone(), id));
         }
     }
+    let mut titles: Vec<(PathBuf, String)> = Vec::new();
+    if chosen.iter().any(|h| h == "claude") {
+        for (dir, s) in &sites {
+            if s.manifest.copies.iter().any(|c| c == "claude") {
+                titles.push((dir.clone(), claude_title(dir)?));
+            }
+        }
+    }
     let path_dirs = {
         let mut v: Vec<String> = ["git", "gh"]
             .iter()
@@ -276,6 +293,7 @@ pub fn init(
     let (owner, name) = repo.split_once('/').unwrap_or((&repo, ""));
     let mut added = Vec::new();
     let mut skipped = Vec::new();
+    let mut stale = Vec::new();
     for (dir, s) in &sites {
         for h in &chosen {
             if !s.manifest.copies.iter().any(|c| c == h) {
@@ -293,10 +311,25 @@ pub fn init(
                     root_site: Some("home"),
                     branch: None,
                 }),
-                "claude" => adapters::claude_entry(
-                    &program("sitesync-claude"),
-                    &format!("sitesync demo: {site_name}"),
-                ),
+                "claude" => {
+                    let Some((_, title)) = titles.iter().find(|(d, _)| d == dir) else {
+                        continue;
+                    };
+                    // An entry kept from an earlier run may name another
+                    // title, such as the `sitesync demo: <site>` that init
+                    // wrote before; the adapter would refuse its publish.
+                    if let Some(had) = file
+                        .get(&key)
+                        .map(|e| env_of(e, "SITESYNC_CLAUDE_TITLE").unwrap_or(site_name.clone()))
+                        .filter(|had| had != title)
+                    {
+                        stale.push(format!(
+                            "warning: the existing entry {key} titles the artifact {had:?}, but the page is titled {title:?}, so the Claude adapter will refuse to publish it. Set its SITESYNC_CLAUDE_TITLE to {title:?} in {}, or remove the entry and run adapters:init again",
+                            env.adapters_file().display()
+                        ));
+                    }
+                    adapters::claude_entry(&program("sitesync-claude"), title)
+                }
                 _ => {
                     let Some((_, id)) = projects.iter().find(|(k, _)| k == site_name) else {
                         continue;
@@ -361,6 +394,7 @@ pub fn init(
     for k in &skipped {
         out.push(format!("kept the existing entry {k}"));
     }
+    out.extend(stale);
     if chosen.iter().any(|h| h == "claude") {
         out.push("claude: start Claude Code in this checkout with the claude-artifacts connector, and add the state folder: `claude --add-dir ~/.local/state/sitesync`".into());
     }
