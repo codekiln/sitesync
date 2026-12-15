@@ -13,16 +13,48 @@
 </head>
 <body>
   <header class="site-head">
-    <a class="home" href="../">sitesync</a>
-    <span class="sitesync-muted">AI demo</span>
-    <a href="https://github.com/codekiln/sitesync/tree/main/site/coach">Source on GitHub</a>
+    <div class="site-head-in">
+      <a class="home" href="../"><svg class="site-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h5l7-6.5M10 12h9M10 12l7 6.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5" cy="12" r="3.2" fill="currentColor"/></svg>sitesync</a>
+      <span class="site-head-demo">Bike price coach</span>
+      <a class="site-head-src" href="https://github.com/codekiln/sitesync/tree/main/site/coach">Source on GitHub</a>
+    </div>
   </header>
   <main>
     <h1>Bike price coach</h1>
-    <p>Practice negotiating a price. Rowan, a made-up seller, has listed a 2019 steel touring bike for $480: 56 cm frame, rear rack, new tires last spring, a scratch on the top tube and a slightly worn chain. Try to buy it for less, and see how small, reasoned offers move the price.</p>
+    <p class="lede">Practice negotiating a price. Try to buy the bike for less, and see how small, reasoned offers move the price.</p>
 
     <div class="coach-layout">
-      <section class="card" aria-labelledby="chat-head">
+      <section class="listing card" aria-labelledby="listing-head">
+        <svg class="bike" viewBox="0 0 320 190" role="img" aria-labelledby="bike-title">
+          <title id="bike-title">A steel touring bike with a rear rack and a price tag of $480</title>
+          <g class="wheel"><circle cx="70" cy="128" r="50"/><circle cx="70" cy="128" r="5" class="hub"/></g>
+          <g class="wheel"><circle cx="232" cy="128" r="50"/><circle cx="232" cy="128" r="5" class="hub"/></g>
+          <path class="frame" d="M70 128 L118 62 H206 L232 128 M118 62 L150 128 L206 62 M70 128 H150"/>
+          <path class="frame" d="M206 62 L200 40 M188 38 H214"/>
+          <path class="frame" d="M118 62 L112 44 M98 44 H126"/>
+          <path class="rack" d="M70 128 L60 76 M50 72 H110 L118 62"/>
+          <circle cx="150" cy="128" r="9" class="crank"/>
+          <g class="tag" transform="rotate(12 262 34)">
+            <path d="M226 14 H296 V58 H226 L212 36 Z"/>
+            <circle cx="224" cy="36" r="4" class="tag-hole"/>
+            <text x="262" y="44" text-anchor="middle">$480</text>
+          </g>
+          <path class="string" d="M224 36 C 214 44, 208 46, 204 42"/>
+        </svg>
+        <div class="listing-text">
+          <h2 id="listing-head">2019 steel touring bike</h2>
+          <p class="sitesync-muted">Listed by Rowan, a made-up seller, for <strong class="price">$480</strong></p>
+          <ul class="specs">
+            <li>56 cm frame</li>
+            <li>Rear rack</li>
+            <li>New tires last spring</li>
+            <li>A scratch on the top tube</li>
+            <li>A slightly worn chain</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="talk card" aria-labelledby="chat-head">
         <h2 id="chat-head">Talk to the seller</h2>
         <p id="who" class="who"></p>
         <div id="chat-box"><p class="sitesync-muted">Loading...</p></div>
