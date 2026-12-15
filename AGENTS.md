@@ -23,6 +23,7 @@ sitesync publishes one web application to several hosts (GitHub Pages, Claude ar
 - Every crate forbids unsafe code. No build scripts and no procedural macros.
 - The core opens no network connection, reads no environment variable that carries a credential, and never reads the clock.
 - Treat every row, manifest and adapter answer as hostile input. Add a test named for the attack when you add a refusal.
+- A change to row merging (`crates/sitesync-sdk/src/merge.rs`, or how `pull` calls it) names the requirement in `openspec/specs/row-merge/spec.md` it affects, and runs `cargo test -p sitesync-sdk --test merge` along with `mise run ci`. A pull from one host must leave rows written in git and every other host's rows unchanged.
 
 ## Public repository
 
