@@ -436,6 +436,95 @@ fn text_at_its_maximum_that_the_email_mask_lengthens_is_refused_and_the_file_pas
     assert!(ok(&c), "{}", out(&c));
 }
 
+fn pull_names(s: &Site, names: &[&str]) -> String {
+    let rows: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let mut n = String::new();
+            json::write(&Value::Str((*name).to_string()), &mut n);
+            format!(r#"{{"id":"r{i}","book":"b","text":"t","author_name":{n}}}"#)
+        })
+        .collect();
+    let o = s.pull("claude", "comments", &format!("[{}]", rows.join(",")), &[]);
+    assert!(ok(&o), "{}", out(&o));
+    assert!(
+        out(&o).contains(&format!("{} new", names.len())),
+        "{}",
+        out(&o)
+    );
+    let c = s.run(&["check"]);
+    assert!(ok(&c), "{}", out(&c));
+    s.rows("comments")
+}
+
+#[test]
+fn an_oversized_author_name_is_dropped_and_its_row_kept() {
+    let s = Site::new("name-long");
+    let file = pull_names(&s, &[&"x".repeat(101), &"y".repeat(100)]);
+    assert!(!file.contains(&"x".repeat(101)), "{file}");
+    assert!(
+        file.contains(&format!(r#""author_name":"{}""#, "y".repeat(100))),
+        "{file}"
+    );
+}
+
+#[test]
+fn an_author_name_with_a_control_or_formatting_character_is_dropped_and_its_row_kept() {
+    let s = Site::new("name-control");
+    let file = pull_names(
+        &s,
+        &[
+            "Im\tani",
+            "\u{1b}[2JImani",
+            "Imani\u{202e}nimda",
+            "Im\u{2028}ani",
+        ],
+    );
+    assert!(!file.contains("author_name"), "{file}");
+    assert_eq!(file.lines().count(), 4, "{file}");
+}
+
+#[test]
+fn an_author_name_with_markup_is_stored_as_escaped_text() {
+    let s = Site::new("name-markup");
+    let file = pull_names(&s, &["<img src=x onerror=alert(1)>"]);
+    assert!(
+        file.contains("author_name") && !file.contains('<') && !file.contains('>'),
+        "{file}"
+    );
+}
+
+#[test]
+fn an_author_name_holding_an_email_is_dropped_and_its_row_kept() {
+    let s = Site::new("name-email");
+    let file = pull_names(&s, &["Sam <sam@example.org>"]);
+    assert!(
+        !file.contains("author_name") && !file.contains('@'),
+        "{file}"
+    );
+}
+
+#[test]
+fn check_reports_a_hand_edited_author_name_that_breaks_the_rule() {
+    for (dir, name) in [
+        ("name-edit-long", "x".repeat(101)),
+        ("name-edit-tab", "Im\\tani".into()),
+    ] {
+        let s = Site::new(dir);
+        fs::write(
+            s.dir.join("data/comments.jsonl"),
+            format!(
+                "{{\"author_name\":\"{name}\",\"book\":\"b\",\"host\":\"claude\",\"host_id\":\"a\",\"id\":\"claude:a\",\"text\":\"t\"}}\n"
+            ),
+        )
+        .unwrap();
+        let c = s.run(&["check"]);
+        assert!(!ok(&c), "{dir}: {}", out(&c));
+        assert!(out(&c).contains("claude:a"), "{}", out(&c));
+    }
+}
+
 #[test]
 fn collection_kept_on_its_host_is_never_read() {
     let s = Site::new("hostonly");

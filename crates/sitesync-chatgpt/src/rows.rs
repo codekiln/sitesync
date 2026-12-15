@@ -176,7 +176,7 @@ pub fn page(
             }
         };
         let name = match opt_text(r, "member_name", tool) {
-            Ok(Some(m)) if plain(m, 200) => Some(m),
+            Ok(Some(m)) => sitesync_sdk::text::author_name(m),
             _ => None,
         };
         let created = match opt_text(r, "created_at", tool) {
@@ -353,6 +353,42 @@ mod tests {
         let r = &p.rows[0];
         assert_eq!(get(r, "id"), &Value::Str("m1".into()));
         assert_eq!(get(get(r, "author"), "id"), &Value::Str("m_b".into()));
+    }
+
+    #[test]
+    fn a_member_name_that_breaks_the_author_name_rule_is_dropped_and_the_row_kept() {
+        let named = |id: &str, name: &str| {
+            json::to_string(&obj([
+                ("collection", Value::Str("messages".into())),
+                ("id", Value::Str(id.into())),
+                ("member_id", Value::Str("m_a".into())),
+                ("member_name", Value::Str(name.into())),
+                ("data", Value::Str(r#"{"text":"t"}"#.into())),
+                ("created_at", Value::Str("2026-12-14T10:00:00Z".into())),
+                ("updated_at", Value::Str("2026-12-14T10:00:00Z".into())),
+            ]))
+        };
+        let long = "x".repeat(101);
+        let at = "\u{3042}".repeat(100);
+        let o = result(
+            &[named("m1", &long), named("m2", "Sa\tm"), named("m3", &at)].join(","),
+            0,
+            3,
+            false,
+        );
+        let p = page(&o, P, "DB", "rows", 0, "messages").unwrap();
+        assert!(p.skipped.is_empty(), "{:?}", p.skipped);
+        assert_eq!(p.rows.len(), 3);
+        let name = |r: &Value| {
+            let Value::Obj(a) = get(r, "author") else {
+                panic!()
+            };
+            a.get("name").cloned()
+        };
+        assert_eq!(name(&p.rows[0]), None);
+        assert_eq!(name(&p.rows[1]), None);
+        // 100 letters of 3 bytes each: the limit counts characters.
+        assert_eq!(name(&p.rows[2]), Some(Value::Str(at)));
     }
 
     #[test]

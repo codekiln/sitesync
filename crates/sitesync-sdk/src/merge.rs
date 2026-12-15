@@ -5,7 +5,7 @@
 
 use crate::json::{self, Value};
 use crate::manifest::{Collection, GIT_ORIGIN, Kind, Reach, Type};
-use crate::text::{bad_control, has_email, mask_email, strip, timestamp_shape};
+use crate::text::{author_name, bad_control, mask_email, strip, timestamp_shape};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Row = BTreeMap<String, Value>;
@@ -117,6 +117,14 @@ pub fn clean(row: &Row, col: &Collection) -> Result<Row, String> {
     }
     for k in KEEP {
         if let Some(Value::Str(t)) = row.get(k) {
+            // A name is optional display text: one that breaks the rule is
+            // dropped and the row kept, so a name never costs a row.
+            if k == "author_name" {
+                if let Some(n) = author_name(t) {
+                    out.insert(k.to_string(), Value::Str(n.to_string()));
+                }
+                continue;
+            }
             let t = strip(t);
             if t.is_empty() {
                 continue;
@@ -127,16 +135,8 @@ pub fn clean(row: &Row, col: &Collection) -> Result<Row, String> {
             if k == "created_at" && !timestamp_shape(t) {
                 return Err("created_at is not a UTC timestamp".into());
             }
-            let v = if k == "author_name" && has_email(t) {
-                String::new()
-            } else {
-                mask_email(t)
-            };
-            out.insert(k.to_string(), Value::Str(v));
+            out.insert(k.to_string(), Value::Str(mask_email(t)));
         }
-    }
-    if s(&out, "author_name").is_empty() {
-        out.remove("author_name");
     }
     Ok(out)
 }

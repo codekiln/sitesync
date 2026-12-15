@@ -15,7 +15,7 @@ Each line is one row, as compact JSON with its keys sorted. Rows are sorted by o
 | `id` | `<host>:<host_id>`. |
 | `host` | The copy the row came from, or `git` for a row written by hand in git. |
 | `host_id` | The row's id on that host. |
-| `author_id`, `author_name` | Optional. The host's opaque id for the author, and a display name. |
+| `author_id`, `author_name` | Optional. The host's opaque id for the author, and a display name; see [Author names](#author-names). |
 | `created_at` | Optional. The time the host recorded, in UTC, such as `2026-12-10T14:03:00Z`. |
 | `source_url` | Optional. Where the row can be seen on its host. |
 
@@ -33,11 +33,20 @@ The merge works the same way for both:
 - `append`: rows git lacks are added. A row already in git is left alone, so pulling twice adds nothing.
 - `state`: the host's rows in git are replaced by the rows given, but only when the read says it is complete (`--complete`, or `"complete": true` in the file, or an adapter's last page with `complete: true`). Otherwise nothing changes.
 - Removal guard: a complete read that is empty, while git holds rows from that host, stops. So does a read that would remove more than one row and more than half of the host's rows. `--allow-removal` accepts the read.
-- Only declared fields are kept. A row that breaks a field's type, length or pattern, or holds a control character, is skipped with the reason. Email addresses in text become `[email removed]`, and an author name that holds one is dropped. A field's length and pattern are checked after that change, on the text as it is stored, so a text near its maximum that holds an address can be skipped as too long.
+- Only declared fields are kept. A row that breaks a field's type, length or pattern, or holds a control character, is skipped with the reason. Email addresses in text become `[email removed]`. A field's length and pattern are checked after that change, on the text as it is stored, so a text near its maximum that holds an address can be skipped as too long.
+- An author name that breaks the rule in [Author names](#author-names) is dropped, and its row is kept.
 
 A rows file is a JSON list of rows, or an object `{"rows": [...], "complete": true}`. Each row has `id` and the fields; it may have the author, time and source keys.
 
 `pull` writes only `data/<collection>.jsonl`, through a temporary file and a rename. It refuses to run on the default branch: commit the result on a branch and merge it through a pull request, so a person or CI reviews every row before it reaches the default branch. sitesync finds the default branch from `--default-branch NAME`, or else from `refs/remotes/origin/HEAD`, and refuses when it has neither.
+
+### Author names
+
+`author_id` is the only identity a row carries: the adapter takes it from the host, never from the row. `author_name` is display text that the reader or the host chose, and any reader can choose another reader's name. Show it as text, never as markup, and never use it to decide who wrote a row.
+
+`pull` keeps an author name only when, with white space trimmed from each end, it has at most 100 characters (Unicode code points) and holds no control character (tab and newline included), no bidirectional formatting character, no line or paragraph separator (U+2028, U+2029), no invisible U+200B, U+2060 or U+FEFF, and no email address. Otherwise it drops the name and keeps the row. `check` reports a row in `data/` whose name breaks this rule; remove or shorten the name in git.
+
+A name reaches the rows file, the repository's history and every copy that shows the collection, so a page that asks for a name should say so. An `append` pull leaves a row git already holds alone, so a name added or changed on the host later does not reach that row.
 
 ## Rows written in git
 

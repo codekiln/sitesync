@@ -193,7 +193,7 @@ readers/<reader id>
    "ratings":  [{"id": "dune", "book": "dune", "stars": 4}]}
 ```
 
-- The document's id is the reader's user id in the artifact, and each key is a collection holding a list of rows. A row has an `id` of letters, digits, `_` and `-` (at most 64), an optional `created_at`, and the collection's fields as text, numbers or true and false.
+- The document's id is the reader's user id in the artifact, and each key is a collection holding a list of rows. A row has an `id` of letters, digits, `_` and `-` (at most 64), an optional `created_at`, an optional `author_name` the reader chose, and the collection's fields as text, numbers or true and false.
 
 - The page saves a row by reading the reader's document, changing that collection's list, and writing the document back. For a `state` collection, the page replaces or removes the reader's row with the same id.
 
@@ -207,7 +207,7 @@ readers/<reader id>
 
   A publish declares these when the page declares no database, keeping the page's other capabilities. `pull` refuses an artifact whose rules let a reader write another reader's document. Everyone who can view the artifact can read every reader's document.
 
-`pull --from claude` reads `readers` ten documents at a time. Each row's id becomes `<reader id>-<row id>`, and its author is the reader, whatever the row says. `created_at` is the time the reader's page wrote. A document that is too large to list, or a row sitesync cannot read, is skipped and makes the read incomplete, so a `state` collection keeps its rows in git until the artifact's owner fixes or removes that reader's document.
+`pull --from claude` reads `readers` ten documents at a time. Each row's id becomes `<reader id>-<row id>`, and its author is the reader, whatever the row's `author_id` or `author` says. The row's `author_name` becomes the author's name when it meets the rule in [Author names](rows.md#author-names); any other name is dropped and the row kept. A reader can type any name, so the name is never an identity. `created_at` is the time the reader's page wrote. A document that is too large to list, or a row sitesync cannot read, is skipped and makes the read incomplete, so a `state` collection keeps its rows in git until the artifact's owner fixes or removes that reader's document.
 
 ## Set up the ChatGPT Sites adapter
 
@@ -305,7 +305,7 @@ CREATE TABLE rows (
 - The Worker must take `member_id` only from the header Sites adds for a signed-in visitor, never from the request's body. A row's author is whatever `member_id` holds, so this rule is what keeps a reader from writing as another reader. The adapter cannot check the Worker's code.
 - The Worker should change a row with `INSERT … ON CONFLICT DO UPDATE`, which keeps the row in its place, and limit the length of each field, since the Sites plugin shortens a long value and sitesync then stops the pull.
 
-`pull --from chatgpt` reads the table 25 rows at a time with `read_database_table_rows` and keeps the rows of each collection. A row's id is the table's `id`, its author is `member_id` and `member_name`, and its time is `created_at`. A row whose `data` is not an object of text, numbers, true, false or null is skipped and makes the read incomplete.
+`pull --from chatgpt` reads the table 25 rows at a time with `read_database_table_rows` and keeps the rows of each collection. A row's id is the table's `id`, its author is `member_id` and `member_name`, and its time is `created_at`. A `member_name` that breaks the rule in [Author names](rows.md#author-names) is dropped and the row kept. A row whose `data` is not an object of text, numbers, true, false or null is skipped and makes the read incomplete.
 
 The pages are read one after another, and a row deleted between two pages moves later rows back one place. An `append` collection picks up a missed row at the next pull. A `state` collection is replaced from a complete read, so it is updated only when the whole table fits in one page; with more rows, the pull leaves it unchanged and says so. The Sites plugin reads at most 10,025 rows of a table.
 

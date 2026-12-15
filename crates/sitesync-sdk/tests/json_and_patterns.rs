@@ -3,7 +3,9 @@
 //! tries and what must happen.
 
 use sitesync_sdk::json::{self, Value};
-use sitesync_sdk::text::{Pattern, mask_email, strip, timestamp_shape};
+use sitesync_sdk::text::{
+    MAX_AUTHOR_NAME, Pattern, author_name, mask_email, strip, timestamp_shape,
+};
 use std::time::Instant;
 
 #[test]
@@ -177,4 +179,57 @@ fn timestamps_must_be_utc_with_seconds() {
     ] {
         assert!(!timestamp_shape(bad), "{bad}");
     }
+}
+
+#[test]
+fn an_author_name_over_100_characters_is_dropped_and_one_at_100_is_kept() {
+    // Each letter is 3 bytes, so the limit counts characters, not bytes.
+    let at = "\u{3042}".repeat(MAX_AUTHOR_NAME);
+    assert_eq!(author_name(&format!("  {at} ")), Some(at.as_str()));
+    let over = "x".repeat(MAX_AUTHOR_NAME + 1);
+    assert_eq!(author_name(&over), None);
+    assert_eq!(author_name(&"y".repeat(1 << 20)), None);
+}
+
+#[test]
+fn an_author_name_that_is_blank_gives_no_name() {
+    assert_eq!(author_name(""), None);
+    assert_eq!(author_name(" \n\t "), None);
+    assert_eq!(author_name("\nImani\n"), Some("Imani"));
+}
+
+#[test]
+fn an_author_name_with_a_control_or_hidden_character_is_dropped() {
+    for bad in [
+        "Im\tani",
+        "Im\nani",
+        "Im\rani",
+        "\u{1b}[2JImani",
+        "Im\u{7f}ani",
+        "Im\u{9b}ani",
+        "Imani\u{202e}nimda",
+        "Im\u{2066}ani",
+        "Im\u{200f}ani",
+        "Im\u{2028}ani",
+        "Im\u{2029}ani",
+        "Im\u{200b}ani",
+        "Im\u{2060}ani",
+        "Im\u{feff}ani",
+    ] {
+        assert_eq!(author_name(bad), None, "{bad:?}");
+    }
+    // Joiners that scripts and emoji need stay.
+    assert!(author_name("\u{645}\u{200c}\u{6cc}").is_some());
+}
+
+#[test]
+fn an_author_name_holding_an_email_is_dropped() {
+    assert_eq!(author_name("sam@example.org"), None);
+    assert_eq!(author_name("Sam <sam@example.org>"), None);
+}
+
+#[test]
+fn an_author_name_with_markup_stays_text() {
+    let n = "<img src=x onerror=alert(1)>";
+    assert_eq!(author_name(n), Some(n));
 }
