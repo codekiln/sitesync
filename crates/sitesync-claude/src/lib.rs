@@ -1,30 +1,33 @@
 #![forbid(unsafe_code)]
 //! A sitesync host adapter for Claude artifacts.
 //!
-//! A Claude artifact can be read and published only through the
-//! claude-artifacts connector's tools in an AI agent's session, so this
-//! adapter never talks to a host. It answers every request but `describe`
-//! with the exact tool calls it needs (`{"ok":true,"needs":[…]}`); the agent
-//! makes them and saves their raw output, and `sitesync resume` sends the
-//! request again with the results in `rounds`. The adapter reads them with
-//! the core's strict JSON reader and answers. See `docs/adapters.md`.
+//! A Claude artifact can be read and published only through Claude Code's
+//! artifact tools in an AI agent's session, so this adapter never talks to
+//! a host. It answers every request but `describe` with the operations it
+//! needs (`{"ok":true,"needs":[…]}`), each with arguments for the built-in
+//! `Artifact` and `ArtifactData` tools and for the claude-artifacts
+//! connector; the agent makes them with the set its session has and saves
+//! their raw output, and `sitesync resume` sends the request again with the
+//! results in `rounds`. See `docs/adapters.md`.
 //!
-//! - [`artifact`]: finding the artifact, its build digest from `list_files`,
-//!   and the conditional `publish_files` call.
+//! - [`artifact`]: finding the artifact, its build digest, and the publish
+//!   calls in each tool set.
+//! - [`builtin`]: reading the built-in tools' text results.
 //! - [`page`]: the `<title>` of the build's `index.html`.
 //! - [`rows`]: rows from one database document per reader.
-//! - [`results`]: reading saved tool output.
+//! - [`results`]: reading the connector's JSON results.
 //! - [`session`]: the agent rounds of one request, from the
 //!   `sitesync-agent-step` crate the agent-step adapters share.
 
 pub mod artifact;
+pub mod builtin;
 pub mod config;
 pub mod page;
 pub mod results;
 pub mod rows;
 pub use sitesync_agent_step::session;
 
-use artifact::{READERS, Source};
+use artifact::{READERS, Set, Target};
 use config::{Config, valid_slug};
 use session::{Flow, Session};
 use sitesync_agent_step::request::{self, abilities_of, kind_of, name_of, opt_text};
@@ -36,15 +39,17 @@ use std::collections::BTreeMap;
 /// The largest request line the adapter reads.
 pub const MAX_REQUEST: usize = request::MAX_REQUEST;
 
-/// The tools the adapter may ask for, as the adapters file should list them.
-pub const READ_TOOLS: [&str; 5] = [
-    "list_artifacts",
-    "get_artifact",
-    "list_files",
-    "read_declaration",
-    "db_list",
+/// The operations the adapter may ask for, as the adapters file should list
+/// them. `sitesync_sdk::agent::CLAUDE_OPS` maps each to its tools.
+pub const READ_TOOLS: [&str; 6] = [
+    "find_artifact",
+    "read_artifact",
+    "list_artifact_files",
+    "read_artifact_files",
+    "read_artifact_declaration",
+    "list_rows",
 ];
-pub const WRITE_TOOLS: [&str; 2] = ["publish_files", "declare_capabilities"];
+pub const WRITE_TOOLS: [&str; 2] = ["publish_artifact", "declare_artifact_capabilities"];
 
 /// The answer to `describe`.
 pub fn describe() -> String {
@@ -54,12 +59,14 @@ pub fn describe() -> String {
     )
 }
 
-/// The slug in the request's record, if it has one.
-fn record_slug(o: &BTreeMap<String, Value>) -> Result<Option<String>, String> {
+/// The slug and address in the request's record, if it has one.
+fn record_of(o: &BTreeMap<String, Value>) -> Result<Option<(String, String)>, String> {
     match o.get("record") {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::Obj(r)) => match r.get("host_id") {
-            Some(Value::Str(h)) if valid_slug(h) => Ok(Some(h.clone())),
+        Some(Value::Obj(r)) => match (r.get("host_id"), r.get("address")) {
+            (Some(Value::Str(h)), Some(Value::Str(a))) if valid_slug(h) => {
+                Ok(Some((h.clone(), a.clone())))
+            }
             _ => Err(
                 "the record's host_id is not an artifact slug; was the record written by another adapter?"
                     .into(),
@@ -95,7 +102,8 @@ fn answer(
     let site = name_of(o, "site")?;
     name_of(o, "copy")?;
     let cfg = Config::from_env(env, &site)?;
-    let known = artifact::known_slug(record_slug(o)?.as_deref(), &cfg)?;
+    let rec = record_of(o)?;
+    let known = artifact::known(rec.as_ref().map(|(h, a)| (h.as_str(), a.as_str())), &cfg)?;
     let mut sess = Session::new(session::rounds_of(o.get("rounds"))?, results::max_result);
     let out = match req.op.as_str() {
         "status" => status(&mut sess, &cfg, known, &uses)?,
@@ -121,21 +129,21 @@ fn answer(
 fn status(
     sess: &mut Session,
     cfg: &Config,
-    known: Option<(String, Source)>,
+    known: Option<Target>,
     uses: &Uses,
 ) -> Result<Vec<String>, Flow> {
-    let slug = match known {
-        Some((s, _)) => s,
+    let t = match known {
+        Some(t) => t,
         None => {
             let found = artifact::lookup(sess, &cfg.title)?;
-            match found.len() {
+            match found.matches.len() {
                 0 => return Ok(vec![r#"{"ok":true,"live":null}"#.to_string()]),
-                1 => found[0].clone(),
-                _ => return Err(Flow::Fail(many(&cfg.title, &found))),
+                1 => found.matches[0].clone(),
+                _ => return Err(Flow::Fail(many(&cfg.title, &found.matches))),
             }
         }
     };
-    let shown = artifact::inspect(sess, &slug, cfg)?;
+    let shown = artifact::inspect(sess, &t, cfg, true)?;
     Ok(vec![json::to_string(&obj([
         ("ok", Value::Bool(true)),
         ("live", Value::Str(artifact::shown_digest(&shown, uses))),
@@ -144,19 +152,28 @@ fn status(
     ]))])
 }
 
-fn many(title: &str, found: &[String]) -> String {
+fn many(title: &str, found: &[Target]) -> String {
+    let names: Vec<String> = found.iter().map(Target::name).collect();
     format!(
-        "{} of your artifacts are titled {title:?} ({}); set SITESYNC_CLAUDE_SLUG to this copy's slug",
+        "{} of your artifacts are titled {title:?} ({}); set SITESYNC_CLAUDE_SLUG or SITESYNC_CLAUDE_URL to this copy's artifact",
         found.len(),
-        found.join(", ")
+        names.join(", ")
     )
+}
+
+fn answer_at(url: String, slug: String) -> Vec<String> {
+    vec![json::to_string(&obj([
+        ("ok", Value::Bool(true)),
+        ("address", Value::Str(url)),
+        ("host_id", Value::Str(slug)),
+    ]))]
 }
 
 #[allow(clippy::too_many_arguments)]
 fn publish(
     sess: &mut Session,
     cfg: &Config,
-    known: Option<(String, Source)>,
+    known: Option<Target>,
     uses: &Uses,
     dir: &str,
     digest: &str,
@@ -172,116 +189,237 @@ fn publish(
             st.title, cfg.title
         )));
     }
-    let p = match known {
-        None => {
-            let found = artifact::lookup(sess, &cfg.title)?;
-            if !found.is_empty() {
-                return Err(Flow::Fail(format!(
-                    "an artifact of yours is titled {:?} ({}), but no record or SITESYNC_CLAUDE_SLUG names it, so sitesync will not replace it. If it is this copy, set SITESYNC_CLAUDE_SLUG to its slug",
-                    cfg.title,
-                    found.join(", ")
-                )));
+    let Some(t) = known else {
+        return create(sess, cfg, uses, &st, digest, from, notes);
+    };
+    // Check the artifact against the plan before any write. apply asks for
+    // no status before a publish through this adapter (`checks_from`), so
+    // this read is the only one, and an artifact that already shows the
+    // build gets no write.
+    let shown = artifact::inspect(sess, &t, cfg, true)?;
+    let now = artifact::shown_digest(&shown, uses);
+    if now == digest {
+        return Ok(answer_at(shown.url, shown.slug));
+    }
+    if Some(now.as_str()) != from {
+        return Err(Flow::Fail(format!(
+            "the copy changed after the plan (the plan saw {}, the artifact shows {now}); run plan again",
+            from.unwrap_or("no copy"),
+        )));
+    }
+    let caps = artifact::wanted_caps(Some(&shown.capabilities), uses);
+    match shown.set {
+        Set::Connector => {
+            // An existing artifact whose declaration changes: declare
+            // first, then publish on the version the declare returned, so
+            // the publish stays conditional on what was read.
+            let mut base = shown.clone();
+            if artifact::needs_declare(Some(&shown.capabilities), uses) {
+                let c = artifact::declare_call(&shown.slug, &shown.version, caps);
+                let out = sess.ask(vec![c])?;
+                base.version = artifact::declared_version(&out[0])?;
             }
-            if from.is_some() {
-                return Err(Flow::Fail(
-                    "the plan saw a copy, and now no artifact has the title; run plan again".into(),
-                ));
+            let out = sess.ask(vec![artifact::republish_call(&base, &st)])?;
+            let p = artifact::published(&out[0], Some(&shown.slug))?;
+            Ok(answer_at(p.url, p.slug))
+        }
+        Set::Builtin => {
+            // One write that declares too, then a read that decides: the
+            // result's wording is not relied on to say what happened.
+            let call = artifact::builtin_republish_call(&shown, &st, caps.clone());
+            let said = match sess.ask_one_lenient(call)? {
+                Ok(out) => {
+                    artifact::check_republished(&out, &shown.url)?;
+                    None
+                }
+                Err(e) => Some(e),
+            };
+            let t = Target {
+                slug: Some(shown.slug.clone()),
+                url: Some(shown.url.clone()),
+            };
+            match artifact::confirm(sess, &t, cfg, Some(&shown), digest, &caps) {
+                Ok(c) => Ok(answer_at(c.url, c.slug)),
+                Err(Flow::Fail(e)) => Err(Flow::Fail(match said {
+                    Some(s) => format!("the publish failed ({s}), and {e}"),
+                    None => e,
+                })),
+                Err(f) => Err(f),
             }
-            // A new artifact: publish first, then declare on the version
-            // the publish returned.
-            let out = sess.ask(vec![artifact::create_call(cfg, &st)])?;
+        }
+    }
+}
+
+/// A publish with no record and no configured artifact: create one, only
+/// when none of the user's artifacts has the title.
+fn create(
+    sess: &mut Session,
+    cfg: &Config,
+    uses: &Uses,
+    st: &artifact::Staged,
+    digest: &str,
+    from: Option<&str>,
+    notes: &mut Vec<String>,
+) -> Result<Vec<String>, Flow> {
+    let found = artifact::lookup(sess, &cfg.title)?;
+    if !found.matches.is_empty() {
+        let names: Vec<String> = found.matches.iter().map(Target::name).collect();
+        return Err(Flow::Fail(format!(
+            "an artifact of yours is titled {:?} ({}), but no record, SITESYNC_CLAUDE_SLUG or SITESYNC_CLAUDE_URL names it, so sitesync will not replace it. If it is this copy, set SITESYNC_CLAUDE_SLUG or SITESYNC_CLAUDE_URL to it",
+            cfg.title,
+            names.join(", ")
+        )));
+    }
+    if from.is_some() {
+        return Err(Flow::Fail(
+            "the plan saw a copy, and now no artifact has the title; run plan again".into(),
+        ));
+    }
+    let caps = artifact::wanted_caps(None, uses);
+    match found.set {
+        Set::Connector => {
+            // Publish first, then declare on the version the publish
+            // returned.
+            let out = sess.ask(vec![artifact::create_call(cfg, st)])?;
             let p = artifact::published(&out[0], None)?;
-            let c = artifact::declare_call(&p.slug, &p.version, artifact::wanted_caps(None, uses));
+            let c = artifact::declare_call(&p.slug, &p.version, caps);
             if let Err(e) = sess.ask_one_lenient(c)? {
                 notes.push(format!(
                     "published, but declaring the capabilities failed: {e}. The next plan lists this copy again; declare the database as docs/adapters.md shows before readers write rows"
                 ));
             }
-            p
+            Ok(answer_at(p.url, p.slug))
         }
-        Some((slug, _)) => {
-            // Check the artifact against the plan before any write. apply
-            // asks for no status before a publish through this adapter
-            // (`checks_from`), so this read is the only one, and an
-            // artifact that already shows the build gets no write.
-            let shown = artifact::inspect(sess, &slug, cfg)?;
-            let now = artifact::shown_digest(&shown, uses);
-            if now == digest {
-                return Ok(vec![json::to_string(&obj([
-                    ("ok", Value::Bool(true)),
-                    ("address", Value::Str(shown.url)),
-                    ("host_id", Value::Str(shown.slug)),
-                ]))]);
+        Set::Builtin => {
+            let call = artifact::builtin_create_call(cfg, st, caps.clone());
+            let out = match sess.ask_one_lenient(call)? {
+                Ok(out) => out,
+                Err(e) => {
+                    return Err(Flow::Fail(format!(
+                        "the publish that creates the artifact failed: {e}. Nothing was recorded; if an artifact titled {:?} now exists, set SITESYNC_CLAUDE_URL to its address and run plan again",
+                        cfg.title
+                    )));
+                }
+            };
+            let url = artifact::created_address(&out, &found.seen)?;
+            let t = Target {
+                slug: None,
+                url: Some(url.clone()),
+            };
+            match artifact::confirm(sess, &t, cfg, None, digest, &caps) {
+                Ok(c) => Ok(answer_at(c.url, c.slug)),
+                Err(Flow::Fail(e)) => Err(Flow::Fail(format!(
+                    "published {url}, but {e}. Nothing was recorded; set SITESYNC_CLAUDE_URL to {url} and run plan again"
+                ))),
+                Err(f) => Err(f),
             }
-            if Some(now.as_str()) != from {
-                return Err(Flow::Fail(format!(
-                    "the copy changed after the plan (the plan saw {}, the artifact shows {now}); run plan again",
-                    from.unwrap_or("no copy"),
-                )));
-            }
-            // An existing artifact whose declaration changes: declare first,
-            // then publish on the version the declare returned, so the
-            // publish stays conditional on what was read.
-            let mut base = shown.clone();
-            if artifact::needs_declare(Some(&shown.capabilities), uses) {
-                let c = artifact::declare_call(
-                    &slug,
-                    &shown.version,
-                    artifact::wanted_caps(Some(&shown.capabilities), uses),
-                );
-                let out = sess.ask(vec![c])?;
-                base.version = artifact::declared_version(&out[0])?;
-            }
-            let out = sess.ask(vec![artifact::republish_call(&base, &st)])?;
-            artifact::published(&out[0], Some(&slug))?
         }
-    };
-    Ok(vec![json::to_string(&obj([
-        ("ok", Value::Bool(true)),
-        ("address", Value::Str(p.url)),
-        ("host_id", Value::Str(p.slug)),
-    ]))])
+    }
+}
+
+/// The `list_rows` call in tool set `set`: the connector pages ten
+/// documents at a time, the built-in tool reads up to 1,000 in one page.
+fn rows_call(
+    set: Set,
+    t: &Target,
+    cursor: Option<&str>,
+) -> Result<sitesync_sdk::protocol::Call, String> {
+    Ok(match set {
+        Set::Connector => {
+            let slug = t
+                .slug
+                .as_ref()
+                .ok_or("the copy's slug is not known; set SITESYNC_CLAUDE_SLUG")?;
+            let mut args = vec![
+                ("slug", Value::Str(slug.clone())),
+                ("collection", Value::Str(READERS.into())),
+                ("limit", Value::Int(rows::PAGE_DOCS)),
+            ];
+            if let Some(n) = cursor {
+                args.push(("cursor", Value::Str(n.to_string())));
+            }
+            artifact::op(
+                "list_rows",
+                Some(Value::Obj(
+                    args.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+                )),
+                None,
+            )
+        }
+        Set::Builtin => {
+            let url = t
+                .url
+                .as_ref()
+                .ok_or("the copy's address is not known; set SITESYNC_CLAUDE_URL")?;
+            artifact::op(
+                "list_rows",
+                None,
+                Some(obj([
+                    ("action", Value::Str("list".into())),
+                    ("url", Value::Str(url.clone())),
+                    ("collection", Value::Str(READERS.into())),
+                    (
+                        "query",
+                        obj([("limit", Value::Int(rows::BUILTIN_PAGE_DOCS))]),
+                    ),
+                ])),
+            )
+        }
+    })
 }
 
 fn pull(
     sess: &mut Session,
     cfg: &Config,
-    known: Option<(String, Source)>,
+    known: Option<Target>,
     collection: &str,
     cursor: Option<&str>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<String>, Flow> {
-    let Some((slug, _)) = known else {
+    let Some(t) = known else {
         return Err(Flow::Fail(
-            "the copy has no record and SITESYNC_CLAUDE_SLUG is not set; publish the copy first"
+            "the copy has no record and neither SITESYNC_CLAUDE_SLUG nor SITESYNC_CLAUDE_URL is set; publish the copy first"
                 .into(),
         ));
     };
     let (whole, next) = rows::cursor_of(cursor)?;
     // On the first page, check that the artifact is this copy and that its
     // rules keep each reader to their own document, so a row's author can
-    // be trusted.
-    if cursor.is_none() {
-        let shown = artifact::inspect_owner(sess, &slug, cfg)?;
-        artifact::check_rules(&shown.capabilities)?;
-    }
-    let mut args = vec![
-        ("slug", Value::Str(slug.clone())),
-        ("collection", Value::Str(READERS.into())),
-        ("limit", Value::Int(rows::PAGE_DOCS)),
-    ];
-    if let Some(n) = &next {
-        args.push(("cursor", Value::Str(n.clone())));
-    }
-    let c = sitesync_sdk::protocol::Call {
-        tool: "db_list".into(),
-        args: Value::Obj(args.into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
+    // be trusted. Only the connector pages, so a later page is the
+    // connector's.
+    let (set, out) = match &next {
+        None => {
+            let shown = artifact::inspect(sess, &t, cfg, false)?;
+            artifact::check_rules(&shown.capabilities)?;
+            let out = sess.ask(vec![rows_call(shown.set, &t, None)?])?;
+            artifact::one_set(&out, Some(shown.set))?;
+            (shown.set, out[0].clone())
+        }
+        Some(n) => {
+            let out = sess.ask(vec![rows_call(Set::Connector, &t, Some(n))?])?;
+            artifact::one_set(&out, Some(Set::Connector))?;
+            (Set::Connector, out[0].clone())
+        }
     };
-    let out = sess.ask(vec![c])?;
-    let page = results::db_page(&out[0]).map_err(|e| format!("the db_list result: {e}"))?;
+    let page = match set {
+        Set::Connector => {
+            results::db_page(&out).map_err(|e| format!("the list_rows result: {e}"))?
+        }
+        Set::Builtin => {
+            let p = builtin::rows_page(&out, READERS)
+                .map_err(|e| format!("the list_rows result: {e}"))?;
+            if p.docs.len() as i64 >= rows::BUILTIN_PAGE_DOCS {
+                return Err(Flow::Fail(format!(
+                    "the artifact holds {} or more reader documents, more than sitesync reads through the built-in tools; run the pull from a session with the claude-artifacts connector",
+                    rows::BUILTIN_PAGE_DOCS
+                )));
+            }
+            p
+        }
+    };
     if page.next.is_some() && page.next == next {
         return Err(Flow::Fail(
-            "db_list returned the cursor it was given".into(),
+            "list_rows returned the cursor it was given".into(),
         ));
     }
     let m = rows::map(&page, collection);
@@ -355,7 +493,7 @@ mod tests {
         let a = one(r#"{"v":1,"op":"status","site":"chat","copy":"claude","record":null}"#);
         assert_eq!(
             a,
-            r#"{"needs":[{"args":{"limit":50,"query":"chat"},"tool":"list_artifacts"}],"ok":true}"#
+            r#"{"needs":[{"args":{"builtin":{"action":"list","limit":200},"connector":{"limit":50,"query":"chat"}},"tool":"find_artifact"}],"ok":true}"#
         );
     }
 

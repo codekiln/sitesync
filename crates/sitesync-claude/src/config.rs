@@ -10,6 +10,9 @@ pub struct Config {
     pub title: String,
     /// The artifact's slug, when the user pins it.
     pub slug: Option<String>,
+    /// The artifact's address, when the user pins it; the built-in tools
+    /// name an artifact by it.
+    pub url: Option<String>,
     /// The tab icon a first publish passes.
     pub icon: String,
 }
@@ -36,6 +39,16 @@ impl Config {
                 );
             }
         };
+        let url = match get("SITESYNC_CLAUDE_URL") {
+            None => None,
+            Some(u) if valid_artifact_url(u) => Some(u.clone()),
+            Some(_) => {
+                return Err(
+                    "SITESYNC_CLAUDE_URL is not an artifact address such as https://claude.ai/artifact/<id>"
+                        .into(),
+                );
+            }
+        };
         let icon = get("SITESYNC_CLAUDE_ICON").map_or("page", |v| v.as_str());
         if icon.is_empty() || icon.len() > 32 || !icon.bytes().all(|b| b.is_ascii_lowercase()) {
             return Err("SITESYNC_CLAUDE_ICON must be 1 to 32 lowercase letters".into());
@@ -43,6 +56,7 @@ impl Config {
         Ok(Config {
             title: title.to_string(),
             slug,
+            url,
             icon: icon.to_string(),
         })
     }
@@ -80,6 +94,15 @@ pub fn valid_version(s: &str) -> bool {
 /// An artifact's address: the protocol's address rules, on `claude.ai`.
 pub fn valid_url(s: &str) -> bool {
     sitesync_sdk::protocol::valid_address(s) && s.starts_with("https://claude.ai/")
+}
+
+/// An artifact's address as the built-in tools name it:
+/// `https://claude.ai/artifact/` and 1 to 64 letters and digits.
+pub fn valid_artifact_url(s: &str) -> bool {
+    s.strip_prefix("https://claude.ai/artifact/")
+        .is_some_and(|id| {
+            !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
 }
 
 /// A cursor from the connector: 1 to 4,000 printable ASCII characters
@@ -163,6 +186,24 @@ mod tests {
         let ok = "7d3e9a10-5b2c-4f6e-8a1d-0c9b8e7f6a5c";
         let c = Config::from_env(&env(&[("SITESYNC_CLAUDE_SLUG", ok)]), "chat").unwrap();
         assert_eq!(c.slug.as_deref(), Some(ok));
+    }
+
+    #[test]
+    fn an_address_that_is_not_an_artifact_is_refused() {
+        for u in [
+            "https://claude.ai/chat/x",
+            "https://claude.ai/artifact/a/b",
+            "https://claude.ai/artifact/",
+            "http://claude.ai/artifact/fake000000000000000001",
+        ] {
+            assert!(
+                Config::from_env(&env(&[("SITESYNC_CLAUDE_URL", u)]), "chat").is_err(),
+                "{u}"
+            );
+        }
+        let ok = "https://claude.ai/artifact/fake000000000000000001";
+        let c = Config::from_env(&env(&[("SITESYNC_CLAUDE_URL", ok)]), "chat").unwrap();
+        assert_eq!(c.url.as_deref(), Some(ok));
     }
 
     #[test]

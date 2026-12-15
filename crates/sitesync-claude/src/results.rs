@@ -13,11 +13,19 @@ use sitesync_sdk::json::{self, Value};
 use std::collections::BTreeMap;
 
 /// The largest saved result the adapter reads for a tool.
-pub fn max_result(tool: &str) -> usize {
-    match tool {
-        "db_list" => 4 << 20,
+pub fn max_result(op: &str) -> usize {
+    match op {
+        "list_rows" => 4 << 20,
+        // The built-in tools give the page's HTML and small text files'
+        // content with these.
+        "read_artifact" | "read_artifact_files" => 16 << 20,
         _ => 1 << 20,
     }
+}
+
+/// Where the result's JSON starts, if it is a connector result.
+pub fn connector_start(text: &str) -> Option<usize> {
+    json_start(text)
 }
 
 /// The line the connector puts first when others wrote to an artifact.
@@ -74,7 +82,8 @@ pub struct DbPage {
     pub next: Option<String>,
 }
 
-fn doc_of(v: &Value) -> Doc {
+/// One document line, read as the connector and the built-in tools give it.
+pub fn doc_of(v: &Value) -> Doc {
     let Value::Obj(o) = v else {
         return Doc::Unreadable("a document is not an object".into());
     };

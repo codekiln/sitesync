@@ -1,11 +1,19 @@
 //! Finding an artifact, reading which build it holds, and publishing a build
-//! to it.
+//! to it, through either of Claude Code's tool sets.
+//!
+//! Every call names an operation and carries the arguments for each tool
+//! set the adapter can address: `connector` for the claude-artifacts server,
+//! `builtin` for the `Artifact` and `ArtifactData` tools. The first round's
+//! results say which set the agent used, and every later round of the
+//! request asks only in that set.
 
+use crate::builtin;
 use crate::config::{
-    Config, valid_cursor, valid_path, valid_slug, valid_title, valid_url, valid_version,
+    Config, valid_artifact_url, valid_cursor, valid_path, valid_slug, valid_title, valid_url,
+    valid_version,
 };
-use crate::results::first_object;
-use crate::session::{Flow, Session, call, cut};
+use crate::results::{connector_start, first_object};
+use crate::session::{Flow, Session, cut};
 use sitesync_sdk::digest::{Sha256, digest_folder, hex};
 use sitesync_sdk::json::Value;
 use sitesync_sdk::manifest::{Ability, Uses};
@@ -14,14 +22,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-/// The connector's limits for one `publish_files` call.
+/// The connector's limits for one `publish_files` call, which the built-in
+/// publish keeps too.
 pub const MAX_FILES: usize = 256;
 pub const MAX_FILE_BYTES: u64 = 32 << 20;
 pub const MAX_TOTAL_BYTES: u64 = 64 << 20;
-/// The most `list_artifacts` pages a lookup reads.
+/// The most `find_artifact` pages a lookup reads.
 pub const MAX_LOOKUP_PAGES: usize = 6;
-/// The page size of a lookup.
+/// The page size of a lookup: the connector filters by title, the built-in
+/// list does not.
 const LOOKUP_LIMIT: i64 = 50;
+const BUILTIN_LOOKUP_LIMIT: i64 = 200;
 /// The database collection that holds one document per reader.
 pub const READERS: &str = "readers";
 
@@ -36,101 +47,255 @@ fn text<'a>(o: &'a BTreeMap<String, Value>, k: &str, what: &str) -> Result<&'a s
     }
 }
 
-/// Where the slug a request uses came from.
+/// Which of Claude Code's tool sets answered a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    /// The copy's record, written by an earlier apply.
-    Record,
-    /// `SITESYNC_CLAUDE_SLUG`.
-    Pinned,
+pub enum Set {
+    /// The claude-artifacts MCP server: JSON results.
+    Connector,
+    /// The built-in `Artifact` and `ArtifactData` tools: text results.
+    Builtin,
 }
 
-/// The slug a request names, from its record or the configuration.
-pub fn known_slug(record: Option<&str>, cfg: &Config) -> Result<Option<(String, Source)>, String> {
-    match (record, &cfg.slug) {
-        (Some(r), Some(p)) if r != p => Err(format!(
-            "the record names artifact {r} and SITESYNC_CLAUDE_SLUG names {p}; remove one"
-        )),
-        (Some(r), _) => Ok(Some((r.to_string(), Source::Record))),
-        (None, Some(p)) => Ok(Some((p.clone(), Source::Pinned))),
-        (None, None) => Ok(None),
+/// The set a saved result comes from: a connector result starts with a JSON
+/// object, after the connector's notice if any; anything else is read as a
+/// built-in result.
+pub fn set_of(out: &str) -> Set {
+    if connector_start(out).is_some() {
+        Set::Connector
+    } else {
+        Set::Builtin
     }
 }
 
-/// The slugs of the user's own artifacts titled `title`, read over every
-/// page of `list_artifacts`.
-pub fn lookup(sess: &mut Session, title: &str) -> Result<Vec<String>, Flow> {
+/// The one set every result of a round comes from, which must be `want`
+/// when an earlier round fixed it.
+pub fn one_set(outs: &[String], want: Option<Set>) -> Result<Set, Flow> {
+    let first = set_of(&outs[0]);
+    if outs.iter().any(|o| set_of(o) != first) || want.is_some_and(|w| w != first) {
+        return Err(Flow::Fail(
+            "the results of one request come from both the claude-artifacts connector and the built-in Artifact tools; carry out the whole order with one tool set and run the command again"
+                .into(),
+        ));
+    }
+    Ok(first)
+}
+
+/// A call to operation `name` with arguments for each set that has them.
+pub fn op(name: &str, connector: Option<Value>, builtin: Option<Value>) -> Call {
+    let mut args = BTreeMap::new();
+    if let Some(c) = connector {
+        args.insert("connector".to_string(), c);
+    }
+    if let Some(b) = builtin {
+        args.insert("builtin".to_string(), b);
+    }
+    Call {
+        tool: name.to_string(),
+        args: Value::Obj(args),
+    }
+}
+
+/// What names the artifact to each tool set: the slug for the connector,
+/// the address for the built-in tools.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Target {
+    pub slug: Option<String>,
+    pub url: Option<String>,
+}
+
+impl Target {
+    fn connector(&self, extra: Vec<(&str, Value)>) -> Option<Value> {
+        let slug = self.slug.as_ref()?;
+        let mut v = vec![("slug", s(slug))];
+        v.extend(extra);
+        Some(Value::Obj(
+            v.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        ))
+    }
+
+    fn builtin(&self, action: &str, extra: Vec<(&str, Value)>) -> Option<Value> {
+        let url = self.url.as_ref()?;
+        let mut v = vec![("action", s(action)), ("url", s(url))];
+        v.extend(extra);
+        Some(Value::Obj(
+            v.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        ))
+    }
+
+    /// The slug or else the address, to name the artifact in a message.
+    pub fn name(&self) -> String {
+        self.slug
+            .clone()
+            .or_else(|| self.url.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The artifact a request names, from its record (`host_id` and
+/// `address`) or the configuration. A record's address names the artifact
+/// to the built-in tools when it is an artifact address.
+pub fn known(record: Option<(&str, &str)>, cfg: &Config) -> Result<Option<Target>, String> {
+    match record {
+        Some((slug, address)) => {
+            if let Some(p) = &cfg.slug
+                && p != slug
+            {
+                return Err(format!(
+                    "the record names artifact {slug} and SITESYNC_CLAUDE_SLUG names {p}; remove one"
+                ));
+            }
+            if let Some(u) = &cfg.url
+                && u != address
+            {
+                return Err(format!(
+                    "the record names artifact {address} and SITESYNC_CLAUDE_URL names {u}; remove one"
+                ));
+            }
+            Ok(Some(Target {
+                slug: Some(slug.to_string()),
+                url: valid_artifact_url(address).then(|| address.to_string()),
+            }))
+        }
+        None if cfg.slug.is_none() && cfg.url.is_none() => Ok(None),
+        None => Ok(Some(Target {
+            slug: cfg.slug.clone(),
+            url: cfg.url.clone(),
+        })),
+    }
+}
+
+/// What a lookup found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub set: Set,
+    /// The user's own artifacts titled as configured.
+    pub matches: Vec<Target>,
+    /// Every artifact address the built-in list showed, so a create can
+    /// tell its new artifact from one that already existed.
+    pub seen: BTreeSet<String>,
+}
+
+/// The user's own artifacts titled `title`, read over every page of
+/// `find_artifact`.
+pub fn lookup(sess: &mut Session, title: &str) -> Result<Found, Flow> {
+    let mut set: Option<Set> = None;
     let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_LOOKUP_PAGES {
-        let mut args = vec![("query", s(title)), ("limit", Value::Int(LOOKUP_LIMIT))];
-        if let Some(c) = &cursor {
-            args.push(("cursor", s(c)));
-        }
-        let c = Call {
-            tool: "list_artifacts".into(),
-            args: Value::Obj(args.into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
-        };
-        let out = sess.ask(vec![c])?;
-        let (o, _) =
-            first_object(&out[0]).map_err(|e| format!("the list_artifacts result: {e}"))?;
-        let Some(Value::Arr(list)) = o.get("artifacts") else {
-            return Err(Flow::Fail(
-                "the list_artifacts result has no artifacts list".into(),
-            ));
-        };
-        for a in list {
-            let Value::Obj(a) = a else { continue };
-            let mine = a.get("rel") == Some(&s("mine"));
-            let deleted = a.get("soft_deleted") == Some(&Value::Bool(true));
-            if !mine || deleted || a.get("title") != Some(&s(title)) {
-                continue;
+        let connector = (set != Some(Set::Builtin)).then(|| {
+            let mut a = vec![("query", s(title)), ("limit", Value::Int(LOOKUP_LIMIT))];
+            if let Some(c) = &cursor {
+                a.push(("cursor", s(c)));
             }
-            match a.get("slug") {
-                Some(Value::Str(slug)) if valid_slug(slug) => {
-                    if !found.contains(slug) {
-                        found.push(slug.clone());
+            Value::Obj(a.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        });
+        let builtin = (set != Some(Set::Connector)).then(|| {
+            let mut a = vec![
+                ("action", s("list")),
+                ("limit", Value::Int(BUILTIN_LOOKUP_LIMIT)),
+            ];
+            if let Some(c) = &cursor {
+                a.push(("page_token", s(c)));
+            }
+            Value::Obj(a.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        });
+        let out = sess.ask(vec![op("find_artifact", connector, builtin)])?;
+        let now = one_set(&out, set)?;
+        set = Some(now);
+        cursor = match now {
+            Set::Connector => connector_page(&out[0], title, &mut found)?,
+            Set::Builtin => {
+                let page = builtin::list_page(&out[0])
+                    .map_err(|e| format!("the find_artifact result: {e}"))?;
+                for a in page.artifacts {
+                    seen.insert(a.url.clone());
+                    if a.rel == "mine" && a.title == title {
+                        let t = Target {
+                            slug: None,
+                            url: Some(a.url),
+                        };
+                        if !found.contains(&t) {
+                            found.push(t);
+                        }
                     }
                 }
-                _ => {
-                    return Err(Flow::Fail(
-                        "the list_artifacts result names an artifact whose slug is not a slug"
-                            .into(),
-                    ));
-                }
-            }
-        }
-        cursor = match o.get("next_cursor") {
-            Some(Value::Str(c)) if c.is_empty() => None,
-            Some(Value::Str(c)) if valid_cursor(c) => Some(c.clone()),
-            None | Some(Value::Null) => None,
-            _ => {
-                return Err(Flow::Fail(
-                    "the list_artifacts result's next_cursor is not a cursor".into(),
-                ));
+                page.next
             }
         };
         if cursor.is_none() {
-            return Ok(found);
+            return Ok(Found {
+                set: now,
+                matches: found,
+                seen,
+            });
         }
     }
     Err(Flow::Fail(format!(
-        "more than {MAX_LOOKUP_PAGES} pages of artifacts match the title {title:?}; set SITESYNC_CLAUDE_SLUG to the copy's slug"
+        "more than {MAX_LOOKUP_PAGES} pages of artifacts to look through for the title {title:?}; set SITESYNC_CLAUDE_SLUG or SITESYNC_CLAUDE_URL to the copy's artifact"
     )))
+}
+
+/// Read one connector `list_artifacts` page into `found`; the next cursor.
+fn connector_page(out: &str, title: &str, found: &mut Vec<Target>) -> Result<Option<String>, Flow> {
+    let (o, _) = first_object(out).map_err(|e| format!("the find_artifact result: {e}"))?;
+    let Some(Value::Arr(list)) = o.get("artifacts") else {
+        return Err(Flow::Fail(
+            "the find_artifact result has no artifacts list".into(),
+        ));
+    };
+    for a in list {
+        let Value::Obj(a) = a else { continue };
+        let mine = a.get("rel") == Some(&s("mine"));
+        let deleted = a.get("soft_deleted") == Some(&Value::Bool(true));
+        if !mine || deleted || a.get("title") != Some(&s(title)) {
+            continue;
+        }
+        match a.get("slug") {
+            Some(Value::Str(slug)) if valid_slug(slug) => {
+                let t = Target {
+                    slug: Some(slug.clone()),
+                    url: None,
+                };
+                if !found.contains(&t) {
+                    found.push(t);
+                }
+            }
+            _ => {
+                return Err(Flow::Fail(
+                    "the find_artifact result names an artifact whose slug is not a slug".into(),
+                ));
+            }
+        }
+    }
+    match o.get("next_cursor") {
+        Some(Value::Str(c)) if c.is_empty() => Ok(None),
+        Some(Value::Str(c)) if valid_cursor(c) => Ok(Some(c.clone())),
+        None | Some(Value::Null) => Ok(None),
+        _ => Err(Flow::Fail(
+            "the find_artifact result's next_cursor is not a cursor".into(),
+        )),
+    }
 }
 
 /// What the artifact shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
+    pub set: Set,
     pub slug: String,
+    /// The build digest of its files; empty when the read did not ask.
     pub digest: String,
     pub url: String,
     pub version: String,
-    /// Who it is shared with: `owner`, `users`, `org` or `public`.
+    /// Who it is shared with: `owner`, `users`, `org` or `public`, as the
+    /// connector says; empty with the built-in tools, whose publish never
+    /// changes sharing.
     pub read: String,
     pub title: String,
     /// The capabilities the page declares.
     pub capabilities: BTreeMap<String, Value>,
+    /// The paths of its files, as the built-in listing shows them.
+    pub paths: Vec<String>,
 }
 
 /// The digest of `(path, hex sha256)` pairs, as the core computes a build's.
@@ -155,34 +320,34 @@ fn hex64(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Read `list_files`: the digest of its files and its version.
+/// Read `list_artifact_files`: the digest of its files and its version.
 pub fn files_digest(out: &str, slug: &str) -> Result<(String, String), String> {
-    let (o, _) = first_object(out).map_err(|e| format!("the list_files result: {e}"))?;
-    if text(&o, "slug", "list_files")? != slug {
+    let (o, _) = first_object(out).map_err(|e| format!("the list_artifact_files result: {e}"))?;
+    if text(&o, "slug", "list_artifact_files")? != slug {
         return Err(format!(
-            "the list_files result names another artifact than {slug}; refusing it"
+            "the list_artifact_files result names another artifact than {slug}; refusing it"
         ));
     }
-    let version = text(&o, "version", "list_files")?;
+    let version = text(&o, "version", "list_artifact_files")?;
     if !valid_version(version) {
-        return Err("the list_files result's version is not a version".into());
+        return Err("the list_artifact_files result's version is not a version".into());
     }
     let Some(Value::Arr(files)) = o.get("files") else {
-        return Err("the list_files result has no files list".into());
+        return Err("the list_artifact_files result has no files list".into());
     };
     if files.len() > 10_000 {
-        return Err("the list_files result lists more than 10,000 files".into());
+        return Err("the list_artifact_files result lists more than 10,000 files".into());
     }
     let mut seen = BTreeSet::new();
     let mut items = Vec::new();
     for f in files {
         let Value::Obj(f) = f else {
-            return Err("the list_files result holds a file that is not an object".into());
+            return Err("the list_artifact_files result holds a file that is not an object".into());
         };
-        let path = text(f, "path", "list_files")?;
+        let path = text(f, "path", "list_artifact_files")?;
         if !valid_path(path) {
             return Err(format!(
-                "the list_files result lists a path sitesync cannot publish: {}",
+                "the list_artifact_files result lists a path sitesync cannot publish: {}",
                 sitesync_sdk::text::printable(&cut(path, 200))
             ));
         }
@@ -196,90 +361,102 @@ pub fn files_digest(out: &str, slug: &str) -> Result<(String, String), String> {
             Some(Value::Str(h)) if hex64(h) => h.as_str(),
             Some(_) => {
                 return Err(format!(
-                    "the list_files result's hash of {path} is malformed"
+                    "the list_artifact_files result's hash of {path} is malformed"
                 ));
             }
         };
         if !seen.insert(path.to_string()) {
-            return Err(format!("the list_files result lists {path} twice"));
+            return Err(format!("the list_artifact_files result lists {path} twice"));
         }
         items.push((path.to_string(), hash.to_string()));
     }
     Ok((digest_of(items), version.to_string()))
 }
 
-/// The calls that read what an artifact shows.
-/// With `files`, also `list_files`, for the build digest; a pull needs
-/// only the title, the owner and the declaration.
-pub fn inspect_calls(slug: &str, files: bool) -> Vec<Call> {
-    let mut v = vec![call("get_artifact", [("slug", s(slug))])];
-    if files {
-        v.push(call("list_files", [("slug", s(slug))]));
-    }
-    v.push(call("read_declaration", [("slug", s(slug))]));
-    v
+/// The first round of a read: the artifact and its files, which both sets
+/// answer.
+pub fn first_round(t: &Target) -> Vec<Call> {
+    vec![
+        op(
+            "read_artifact",
+            t.connector(vec![]),
+            t.builtin("read", vec![]),
+        ),
+        op(
+            "list_artifact_files",
+            t.connector(vec![]),
+            t.builtin("list", vec![("scope", s("files"))]),
+        ),
+    ]
 }
 
 /// Read what an artifact shows, and check that it is this copy: the user's
-/// own (`read_declaration` serves only the owner) and titled as configured.
-pub fn inspect(sess: &mut Session, slug: &str, cfg: &Config) -> Result<Shown, Flow> {
-    inspect_with(sess, slug, cfg, true)
-}
-
-/// [`inspect`] without `list_files`: the digest is left empty.
-pub fn inspect_owner(sess: &mut Session, slug: &str, cfg: &Config) -> Result<Shown, Flow> {
-    inspect_with(sess, slug, cfg, false)
-}
-
-fn inspect_with(sess: &mut Session, slug: &str, cfg: &Config, files: bool) -> Result<Shown, Flow> {
-    let mut out = sess.ask(inspect_calls(slug, files))?;
-    if !files {
-        out.insert(1, String::new());
+/// own and titled as configured. With `digest`, also the build digest of its
+/// files.
+pub fn inspect(sess: &mut Session, t: &Target, cfg: &Config, digest: bool) -> Result<Shown, Flow> {
+    let out = sess.ask(first_round(t))?;
+    match one_set(&out, None)? {
+        Set::Connector => inspect_connector(sess, t, cfg, &out),
+        Set::Builtin => inspect_builtin(sess, t, cfg, &out, digest),
     }
-    let (a, _) = first_object(&out[0]).map_err(|e| format!("the get_artifact result: {e}"))?;
-    if text(&a, "slug", "get_artifact")? != slug {
+}
+
+fn inspect_connector(
+    sess: &mut Session,
+    t: &Target,
+    cfg: &Config,
+    out: &[String],
+) -> Result<Shown, Flow> {
+    let Some(slug) = t.slug.as_deref() else {
+        return Err(Flow::Fail(
+            "the order asked the connector for an artifact whose slug sitesync does not know; set SITESYNC_CLAUDE_SLUG".into(),
+        ));
+    };
+    let (a, _) = first_object(&out[0]).map_err(|e| format!("the read_artifact result: {e}"))?;
+    if text(&a, "slug", "read_artifact")? != slug {
         return Err(Flow::Fail(format!(
-            "the get_artifact result names another artifact than {slug}; refusing it"
+            "the read_artifact result names another artifact than {slug}; refusing it"
         )));
     }
-    let url = text(&a, "url", "get_artifact")?;
+    let url = text(&a, "url", "read_artifact")?;
     if !valid_url(url) {
         return Err(Flow::Fail(
-            "the get_artifact result's url is not a plain https://claude.ai/ address".into(),
+            "the read_artifact result's url is not a plain https://claude.ai/ address".into(),
         ));
     }
-    let version = text(&a, "version", "get_artifact")?;
-    let read = text(&a, "read", "get_artifact")?;
+    if let Some(u) = &t.url
+        && u != url
+    {
+        return Err(Flow::Fail(format!(
+            "artifact {slug} is at {url}, but the record or SITESYNC_CLAUDE_URL names {u}; refusing it"
+        )));
+    }
+    let version = text(&a, "version", "read_artifact")?;
+    let read = text(&a, "read", "read_artifact")?;
     if !["owner", "users", "org", "public"].contains(&read) {
         return Err(Flow::Fail(
-            "the get_artifact result's read is not owner, users, org or public".into(),
+            "the read_artifact result's read is not owner, users, org or public".into(),
         ));
     }
-    let title = text(&a, "title", "get_artifact")?;
+    let title = text(&a, "title", "read_artifact")?;
     if !valid_title(title) {
         return Err(Flow::Fail(
-            "the get_artifact result's title is malformed".into(),
+            "the read_artifact result's title is malformed".into(),
         ));
     }
-    if title != cfg.title {
+    check_title(slug, title, cfg)?;
+    let (digest, files_version) = files_digest(&out[1], slug)?;
+    let calls = vec![op("read_artifact_declaration", t.connector(vec![]), None)];
+    let out2 = sess.ask(calls)?;
+    one_set(&out2, Some(Set::Connector))?;
+    let (d, _) =
+        first_object(&out2[0]).map_err(|e| format!("the read_artifact_declaration result: {e}"))?;
+    if text(&d, "slug", "read_artifact_declaration")? != slug {
         return Err(Flow::Fail(format!(
-            "artifact {slug} is titled {:?}, not {:?}; it may be another artifact. If it is this copy, set SITESYNC_CLAUDE_TITLE to its title",
-            sitesync_sdk::text::printable(title),
-            cfg.title
+            "the read_artifact_declaration result names another artifact than {slug}; refusing it"
         )));
     }
-    let (digest, files_version) = if files {
-        files_digest(&out[1], slug)?
-    } else {
-        (String::new(), version.to_string())
-    };
-    let (d, _) = first_object(&out[2]).map_err(|e| format!("the read_declaration result: {e}"))?;
-    if text(&d, "slug", "read_declaration")? != slug {
-        return Err(Flow::Fail(format!(
-            "the read_declaration result names another artifact than {slug}; refusing it"
-        )));
-    }
-    let decl_version = text(&d, "version", "read_declaration")?;
+    let decl_version = text(&d, "version", "read_artifact_declaration")?;
     if version != files_version || version != decl_version {
         return Err(Flow::Fail(format!(
             "artifact {slug} changed while it was read (versions {version}, {files_version} and {decl_version}); run the command again"
@@ -289,11 +466,12 @@ fn inspect_with(sess: &mut Session, slug: &str, cfg: &Config, files: bool) -> Re
         Some(Value::Obj(c)) => c.clone(),
         _ => {
             return Err(Flow::Fail(
-                "the read_declaration result has no capabilities object".into(),
+                "the read_artifact_declaration result has no capabilities object".into(),
             ));
         }
     };
     Ok(Shown {
+        set: Set::Connector,
         slug: slug.to_string(),
         digest,
         url: url.to_string(),
@@ -301,6 +479,109 @@ fn inspect_with(sess: &mut Session, slug: &str, cfg: &Config, files: bool) -> Re
         read: read.to_string(),
         title: title.to_string(),
         capabilities,
+        paths: Vec::new(),
+    })
+}
+
+fn check_title(name: &str, title: &str, cfg: &Config) -> Result<(), Flow> {
+    if title != cfg.title {
+        return Err(Flow::Fail(format!(
+            "artifact {name} is titled {:?}, not {:?}; it may be another artifact. If it is this copy, set SITESYNC_CLAUDE_TITLE to its title",
+            sitesync_sdk::text::printable(title),
+            cfg.title
+        )));
+    }
+    Ok(())
+}
+
+fn inspect_builtin(
+    sess: &mut Session,
+    t: &Target,
+    cfg: &Config,
+    out: &[String],
+    digest: bool,
+) -> Result<Shown, Flow> {
+    let Some(url) = t.url.as_deref() else {
+        return Err(Flow::Fail(
+            "the order asked the built-in Artifact tool for an artifact whose address sitesync does not know; set SITESYNC_CLAUDE_URL".into(),
+        ));
+    };
+    let p = builtin::page(&out[0]).map_err(|e| format!("the read_artifact result: {e}"))?;
+    if let Some(slug) = &t.slug
+        && &p.slug != slug
+    {
+        return Err(Flow::Fail(format!(
+            "the artifact at {url} is {}, but the record or SITESYNC_CLAUDE_SLUG names {slug}; refusing it",
+            p.slug
+        )));
+    }
+    check_title(url, &p.title, cfg)?;
+    let l = builtin::listing(&out[1], url)
+        .map_err(|e| format!("the list_artifact_files result: {e}"))?;
+    if l.version != p.version {
+        return Err(Flow::Fail(format!(
+            "artifact {url} changed while it was read (versions {} and {}); run the command again",
+            p.version, l.version
+        )));
+    }
+    let paths: Vec<String> = l.files.iter().map(|f| f.path.clone()).collect();
+    let mut d = String::new();
+    if digest {
+        if paths.is_empty() || paths.len() > MAX_FILES {
+            return Err(Flow::Fail(format!(
+                "artifact {url} lists {} files; sitesync reads 1 to {MAX_FILES}",
+                paths.len()
+            )));
+        }
+        let list = Value::Arr(paths.iter().map(|p| s(p)).collect());
+        let out2 = sess.ask(vec![op(
+            "read_artifact_files",
+            None,
+            t.builtin("read", vec![("paths", list)]),
+        )])?;
+        one_set(&out2, Some(Set::Builtin))?;
+        let h = builtin::hashes(&out2[0], url, &paths)
+            .map_err(|e| format!("the read_artifact_files result: {e}"))?;
+        if h.version != l.version {
+            return Err(Flow::Fail(format!(
+                "artifact {url} changed while it was read (versions {} and {}); run the command again",
+                l.version, h.version
+            )));
+        }
+        let mut items = Vec::new();
+        for f in &l.files {
+            let Some((bytes, hash)) = h.files.get(&f.path) else {
+                return Err(Flow::Fail(format!(
+                    "the read_artifact_files result has no SHA-256 for {}",
+                    f.path
+                )));
+            };
+            let Some(prefix) = &f.prefix else {
+                return Err(Flow::Fail(format!(
+                    "the list_artifact_files result shows no SHA-256 for {}",
+                    f.path
+                )));
+            };
+            if !hash.starts_with(prefix.as_str()) || *bytes != f.bytes {
+                return Err(Flow::Fail(format!(
+                    "the SHA-256 or size that read_artifact_files reports for {} differs from the listing's; refusing both",
+                    f.path
+                )));
+            }
+            items.push((f.path.clone(), hash.clone()));
+        }
+        d = digest_of(items);
+    }
+    Ok(Shown {
+        set: Set::Builtin,
+        slug: p.slug,
+        digest: d,
+        url: url.to_string(),
+        version: p.version,
+        read: String::new(),
+        title: p.title,
+        capabilities: l.capabilities,
+        paths,
     })
 }
 
@@ -326,7 +607,7 @@ pub fn reader_rules() -> Value {
 /// their own document under `readers/`.
 pub fn check_rules(caps: &BTreeMap<String, Value>) -> Result<(), String> {
     let fix = format!(
-        "declare the database once with declare_capabilities and the rules in docs/adapters.md: {}",
+        "declare the database once, with the rules in docs/adapters.md: {}",
         sitesync_sdk::json::to_string(&reader_rules())
     );
     let Some(Value::Obj(db)) = caps.get("db") else {
@@ -448,10 +729,10 @@ fn files_value(st: &Staged) -> Value {
     )
 }
 
-/// The `publish_files` call that replaces an artifact's files with the
-/// build, conditional on the version that was read. It passes the sharing
-/// it read as `shared_live`, which the connector requires and which changes
-/// nothing.
+/// The connector's `publish_artifact` call that replaces an artifact's
+/// files with the build, conditional on the version that was read. It
+/// passes the sharing it read as `shared_live`, which the connector
+/// requires and which changes nothing.
 pub fn republish_call(shown: &Shown, st: &Staged) -> Call {
     let mut args = BTreeMap::new();
     args.insert("slug".to_string(), s(&shown.slug));
@@ -464,25 +745,148 @@ pub fn republish_call(shown: &Shown, st: &Staged) -> Call {
     if shown.read == "public" {
         args.insert("artifact_title".to_string(), s(&shown.title));
     }
-    Call {
-        tool: "publish_files".into(),
-        args: Value::Obj(args),
-    }
+    op("publish_artifact", Some(Value::Obj(args)), None)
 }
 
-/// The `publish_files` call that creates the artifact.
+/// The connector's `publish_artifact` call that creates the artifact.
 pub fn create_call(cfg: &Config, st: &Staged) -> Call {
-    call(
-        "publish_files",
-        [
+    op(
+        "publish_artifact",
+        Some(obj([
             ("title", s(&cfg.title)),
             ("icon", s(&cfg.icon)),
             ("files", files_value(st)),
-        ],
+        ])),
+        None,
     )
 }
 
-/// What a publish returned.
+/// The built-in publish's page and other files: `index.html` as
+/// `file_path`, every other staged file by absolute path, and each path the
+/// artifact holds that the build does not set to `null`, which removes it.
+fn builtin_files(st: &Staged, held: &[String]) -> (String, Value) {
+    let mut page = String::new();
+    let mut files = BTreeMap::new();
+    for (served, path) in &st.files {
+        if served == "index.html" {
+            page = path.clone();
+        } else {
+            files.insert(served.clone(), s(path));
+        }
+    }
+    for p in held {
+        if p != "index.html" && !st.files.iter().any(|(served, _)| served == p) {
+            files.insert(p.clone(), Value::Null);
+        }
+    }
+    (page, Value::Obj(files))
+}
+
+/// The built-in `Artifact` `publish` over an existing artifact, declaring
+/// `caps` in the same call. It names no sharing, so sharing stays as it is.
+pub fn builtin_republish_call(shown: &Shown, st: &Staged, caps: BTreeMap<String, Value>) -> Call {
+    let (page, files) = builtin_files(st, &shown.paths);
+    op(
+        "publish_artifact",
+        None,
+        Some(obj([
+            ("action", s("publish")),
+            ("url", s(&shown.url)),
+            ("file_path", s(&page)),
+            ("files", files),
+            ("capabilities", Value::Obj(caps)),
+        ])),
+    )
+}
+
+/// The built-in `Artifact` `publish` that creates the artifact.
+pub fn builtin_create_call(cfg: &Config, st: &Staged, caps: BTreeMap<String, Value>) -> Call {
+    let (page, files) = builtin_files(st, &[]);
+    op(
+        "publish_artifact",
+        None,
+        Some(obj([
+            ("action", s("publish")),
+            ("title", s(&cfg.title)),
+            ("icon", s(&cfg.icon)),
+            ("file_path", s(&page)),
+            ("files", files),
+            ("capabilities", Value::Obj(caps)),
+        ])),
+    )
+}
+
+/// The address a built-in create made: the one artifact address its result
+/// holds, which no earlier list showed.
+pub fn created_address(out: &str, seen: &BTreeSet<String>) -> Result<String, String> {
+    let all = builtin::addresses(out);
+    let all: Vec<&String> = all.iter().collect();
+    match all.as_slice() {
+        [one] if valid_artifact_url(one) && !seen.contains(*one) => Ok((*one).clone()),
+        [one] if seen.contains(*one) => Err(format!(
+            "the publish result names {one}, an artifact that existed before the publish; refusing it"
+        )),
+        [] => Err("the publish result names no artifact address".into()),
+        _ => Err(format!(
+            "the publish result names {} artifact addresses, not one",
+            all.len()
+        )),
+    }
+}
+
+/// Check a built-in republish's result: any artifact address it names must
+/// be the one published to.
+pub fn check_republished(out: &str, url: &str) -> Result<(), String> {
+    match builtin::addresses(out).into_iter().find(|a| a != url) {
+        Some(a) => Err(format!(
+            "the publish result names {a}, not {url}; refusing it"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Read the artifact again after a built-in publish, and check that it
+/// shows the build: this copy, a version other than `before`'s, the
+/// request's digest and the declaration the publish asked for.
+pub fn confirm(
+    sess: &mut Session,
+    t: &Target,
+    cfg: &Config,
+    before: Option<&Shown>,
+    digest: &str,
+    caps: &BTreeMap<String, Value>,
+) -> Result<Shown, Flow> {
+    let c = inspect(sess, t, cfg, true)?;
+    if c.set != Set::Builtin {
+        return Err(Flow::Fail(
+            "the read after a built-in publish came from the connector; carry out the whole order with one tool set"
+                .into(),
+        ));
+    }
+    if let Some(b) = before
+        && c.version == b.version
+    {
+        return Err(Flow::Fail(format!(
+            "after the publish, artifact {} still shows version {}, so the publish did not take effect. The built-in Artifact tool publishes only over a version the same agent session has read; run apply again and carry out its orders in one agent session",
+            c.url, c.version
+        )));
+    }
+    if c.digest != digest {
+        return Err(Flow::Fail(format!(
+            "after the publish, artifact {} shows digest {}, not the build's {digest}",
+            c.url, c.digest
+        )));
+    }
+    if &c.capabilities != caps {
+        return Err(Flow::Fail(format!(
+            "after the publish, artifact {} declares other capabilities than the publish asked for",
+            c.url
+        )));
+    }
+    Ok(c)
+}
+
+/// What a connector publish returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Published {
     pub slug: String,
@@ -490,30 +894,30 @@ pub struct Published {
     pub version: String,
 }
 
-/// Read a `publish_files` result. A republish must name the slug it was
-/// given.
+/// Read a connector `publish_files` result. A republish must name the slug
+/// it was given.
 pub fn published(out: &str, want: Option<&str>) -> Result<Published, String> {
-    let (o, _) = first_object(out).map_err(|e| format!("the publish_files result: {e}"))?;
-    let slug = text(&o, "slug", "publish_files")?;
+    let (o, _) = first_object(out).map_err(|e| format!("the publish_artifact result: {e}"))?;
+    let slug = text(&o, "slug", "publish_artifact")?;
     if !valid_slug(slug) {
-        return Err("the publish_files result's slug is not a slug".into());
+        return Err("the publish_artifact result's slug is not a slug".into());
     }
     if let Some(w) = want
         && slug != w
     {
         return Err(format!(
-            "the publish_files result names another artifact than {w}; refusing it"
+            "the publish_artifact result names another artifact than {w}; refusing it"
         ));
     }
-    let url = text(&o, "url", "publish_files")?;
+    let url = text(&o, "url", "publish_artifact")?;
     if !valid_url(url) {
         return Err(
-            "the publish_files result's url is not a plain https://claude.ai/ address".into(),
+            "the publish_artifact result's url is not a plain https://claude.ai/ address".into(),
         );
     }
-    let version = text(&o, "version", "publish_files")?;
+    let version = text(&o, "version", "publish_artifact")?;
     if !valid_version(version) {
-        return Err("the publish_files result's version is not a version".into());
+        return Err("the publish_artifact result's version is not a version".into());
     }
     Ok(Published {
         slug: slug.to_string(),
@@ -617,24 +1021,27 @@ pub fn shown_digest(shown: &Shown, uses: &Uses) -> String {
     }
 }
 
-/// The `declare_capabilities` call for an artifact at `version`.
+/// The `declare_artifact_capabilities` call for an artifact at `version`,
+/// which only the connector has.
 pub fn declare_call(slug: &str, version: &str, caps: BTreeMap<String, Value>) -> Call {
-    call(
-        "declare_capabilities",
-        [
+    op(
+        "declare_artifact_capabilities",
+        Some(obj([
             ("slug", s(slug)),
             ("base_version", s(version)),
             ("capabilities", Value::Obj(caps)),
-        ],
+        ])),
+        None,
     )
 }
 
-/// Read a `declare_capabilities` result: the artifact's new version.
+/// Read a `declare_artifact_capabilities` result: the artifact's new version.
 pub fn declared_version(out: &str) -> Result<String, String> {
-    let (o, _) = first_object(out).map_err(|e| format!("the declare_capabilities result: {e}"))?;
-    let version = text(&o, "version", "declare_capabilities")?;
+    let (o, _) =
+        first_object(out).map_err(|e| format!("the declare_artifact_capabilities result: {e}"))?;
+    let version = text(&o, "version", "declare_artifact_capabilities")?;
     if !valid_version(version) {
-        return Err("the declare_capabilities result's version is not a version".into());
+        return Err("the declare_artifact_capabilities result's version is not a version".into());
     }
     Ok(version.to_string())
 }
@@ -792,6 +1199,8 @@ mod tests {
     #[test]
     fn a_declaration_that_differs_gives_a_digest_no_build_has() {
         let shown = Shown {
+            set: Set::Connector,
+            paths: Vec::new(),
             slug: SLUG.into(),
             digest: format!("sha256:{}", "a".repeat(64)),
             url: String::new(),

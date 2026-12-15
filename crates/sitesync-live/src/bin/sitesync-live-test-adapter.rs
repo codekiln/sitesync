@@ -20,6 +20,14 @@ fn get<'a>(o: &'a BTreeMap<String, Value>, k: &str) -> &'a str {
 }
 
 fn needs(tool: &str, args: Value) -> String {
+    // A Claude operation carries its arguments per tool set.
+    let args = if sitesync_sdk::agent::claude_op(tool).is_some() {
+        let mut a = BTreeMap::new();
+        a.insert("connector".to_string(), args);
+        Value::Obj(a)
+    } else {
+        args
+    };
     let mut c = BTreeMap::new();
     c.insert("tool".to_string(), Value::Str(tool.into()));
     c.insert("args".to_string(), args);
@@ -46,7 +54,7 @@ fn answer(line: &str, host: &Path, env: &BTreeMap<String, String>) -> Vec<String
     let (read, write, pull) = if copy == "chatgpt" {
         ("list_sites", "package_site", "read_database_table_rows")
     } else {
-        ("get_artifact", "publish_files", "db_list")
+        ("read_artifact", "publish_artifact", "list_rows")
     };
     let (address, host_id) = if copy == "chatgpt" {
         (
