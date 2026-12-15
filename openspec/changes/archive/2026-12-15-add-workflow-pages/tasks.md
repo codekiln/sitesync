@@ -32,5 +32,5 @@
 
 ## Workflow follow-up
 
-- Run a live `plan` and `apply` against a repository that deploys Pages from a workflow, outside this repository, and note the result on issue #70.
-- Archive the change after the pull request is merged.
+- [x] Run a live `plan` and `apply` against a repository that deploys Pages from a workflow, outside this repository, and note the result on issue #70.
+- [x] Archive the change after the pull request is merged.
