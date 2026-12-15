@@ -75,20 +75,25 @@ pub fn clean(row: &Row, col: &Collection) -> Result<Row, String> {
             (_, None) => {}
             (_, Some(Value::Str(t))) if t.is_empty() => {}
             (Type::Text { max, pattern }, Some(Value::Str(t))) => {
+                if t.chars().any(bad_control) {
+                    return Err(format!("{f} holds a control character"));
+                }
+                // The checks apply to the text as stored, after the mask,
+                // so a row this function keeps passes it again unchanged:
+                // the mask can make a text longer than its maximum or
+                // stop it matching its pattern.
+                let t = mask_email(t);
                 if let Some(m) = max
                     && t.chars().count() > *m
                 {
                     return Err(format!("{f} is longer than {m}"));
                 }
                 if let Some(p) = pattern
-                    && !p.full_match(t)
+                    && !p.full_match(&t)
                 {
                     return Err(format!("{f} does not match {}", p.source()));
                 }
-                if t.chars().any(bad_control) {
-                    return Err(format!("{f} holds a control character"));
-                }
-                v = Some(Value::Str(mask_email(t)));
+                v = Some(Value::Str(t));
             }
             // An int or bool field takes only its type, within its range.
             (Type::Int { min, max }, Some(Value::Int(n))) => {

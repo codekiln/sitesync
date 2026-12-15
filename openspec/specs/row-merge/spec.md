@@ -45,12 +45,17 @@ For an `append` collection, `pull` SHALL add only rows git lacks. For a `state` 
 
 ### Requirement: Only declared, checked fields reach git
 
-`pull` SHALL keep only declared fields and the origin, author and time keys, SHALL skip a row that breaks a field's rules or holds a control character, and SHALL mask email addresses in text.
+`pull` SHALL keep only declared fields and the origin, author and time keys, SHALL skip a row that breaks a field's rules or holds a control character, and SHALL mask email addresses in text. It SHALL check a text field's `max` and `pattern` against the text as stored, after the mask, so every rows file `pull` writes passes `check`.
 
 #### Scenario: An email in a comment
 
 - **WHEN** a row's text holds an email address
 - **THEN** the written text holds `[email removed]` in its place
+
+#### Scenario: The mask would push a text past its maximum
+
+- **WHEN** a row's text is at its field's `max` and holds an email address, so the masked text would be longer than `max`
+- **THEN** `pull` skips the row with the reason that the field is longer than `max`, and `check` passes on the file `pull` wrote
 
 ### Requirement: Paths come only from checked names
 

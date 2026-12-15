@@ -33,7 +33,7 @@ The merge works the same way for both:
 - `append`: rows git lacks are added. A row already in git is left alone, so pulling twice adds nothing.
 - `state`: the host's rows in git are replaced by the rows given, but only when the read says it is complete (`--complete`, or `"complete": true` in the file, or an adapter's last page with `complete: true`). Otherwise nothing changes.
 - Removal guard: a complete read that is empty, while git holds rows from that host, stops. So does a read that would remove more than one row and more than half of the host's rows. `--allow-removal` accepts the read.
-- Only declared fields are kept. A row that breaks a field's type, length or pattern, or holds a control character, is skipped with the reason. Email addresses in text become `[email removed]`, and an author name that holds one is dropped.
+- Only declared fields are kept. A row that breaks a field's type, length or pattern, or holds a control character, is skipped with the reason. Email addresses in text become `[email removed]`, and an author name that holds one is dropped. A field's length and pattern are checked after that change, on the text as it is stored, so a text near its maximum that holds an address can be skipped as too long.
 
 A rows file is a JSON list of rows, or an object `{"rows": [...], "complete": true}`. Each row has `id` and the fields; it may have the author, time and source keys.
 

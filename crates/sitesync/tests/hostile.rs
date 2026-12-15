@@ -413,6 +413,30 @@ fn undeclared_fields_and_emails_never_reach_git() {
 }
 
 #[test]
+fn text_at_its_maximum_that_the_email_mask_lengthens_is_refused_and_the_file_passes_check() {
+    let s = Site::new("mask-then-max");
+    // `text` has a maximum of 200. Masking `a@b.co` (6 characters) writes
+    // `[email removed]` (15), so the first row would be stored at 209.
+    let at_max = format!("{} a@b.co", "x".repeat(193));
+    let fits = format!("{} a@b.co", "y".repeat(184));
+    assert_eq!(at_max.chars().count(), 200);
+    let body = format!(
+        r#"[{{"id":"long","book":"b","text":"{at_max}"}},{{"id":"short","book":"b","text":"{fits}"}}]"#
+    );
+    let o = s.pull("claude", "comments", &body, &[]);
+    assert!(ok(&o), "{}", out(&o));
+    assert!(out(&o).contains("text is longer than 200"), "{}", out(&o));
+    let file = s.rows("comments");
+    assert!(!file.contains("claude:long"), "{file}");
+    assert!(
+        file.contains("claude:short") && file.contains("[email removed]"),
+        "{file}"
+    );
+    let c = s.run(&["check"]);
+    assert!(ok(&c), "{}", out(&c));
+}
+
+#[test]
 fn collection_kept_on_its_host_is_never_read() {
     let s = Site::new("hostonly");
     let o = s.pull("claude", "secrets", r#"[{"id":"a","k":"v"}]"#, &[]);
