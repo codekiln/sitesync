@@ -12,22 +12,26 @@
 </head>
 <body>
   <header class="site-head">
-    <a class="home" href="../">sitesync</a>
-    <span class="sitesync-muted">Document editor demo</span>
-    <a href="https://github.com/codekiln/sitesync">Source on GitHub</a>
+    <div class="site-head-in">
+      <a class="home" href="../"><svg class="site-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h5l7-6.5M10 12h9M10 12l7 6.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5" cy="12" r="3.2" fill="currentColor"/></svg>sitesync</a>
+      <span class="site-head-demo">Document editor</span>
+      <a class="site-head-src" href="https://github.com/codekiln/sitesync">Source on GitHub</a>
+    </div>
   </header>
   <main>
-    <section class="card">
+    <section class="doc-intro">
       <h1>A shared document, edited by suggestion</h1>
       <p>The document's starting text is written in git. Readers suggest edits one block at a time: replace a block's text, insert a block after it, or remove it. The page applies every suggested edit in the order it was made and shows who made it and on which copy.</p>
-      <p class="sitesync-muted">Select a block's text, or its Edit button, to change it in place.</p>
+    </section>
+    <div class="doc-toolbar">
       <fieldset class="doc-view">
         <legend>Show</legend>
         <label><input type="radio" name="view" value="edited" checked> Edited text</label>
         <label><input type="radio" name="view" value="changes"> Edited text with changes marked</label>
         <label><input type="radio" name="view" value="original"> Original text</label>
       </fieldset>
-    </section>
+      <p class="sitesync-muted doc-hint">Select a block's text, or its Edit button, to change it in place.</p>
+    </div>
 
     <p id="status" role="status" class="sitesync-muted">Loading the document...</p>
     <div id="doc" class="card doc" aria-label="Document"></div>

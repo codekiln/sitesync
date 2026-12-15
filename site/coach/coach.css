@@ -1,21 +1,99 @@
-/* Layout for the coach demo; colors come from ../shared/site.css. */
-.coach-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(16rem, 2fr); gap: 1rem; align-items: start; }
-@media (max-width: 52rem) { .coach-layout { grid-template-columns: 1fr; } }
-.side .card h2, .coach-layout .card h2 { margin-top: 0; }
-.who { margin-top: 0; }
-.transcript { list-style: none; padding: 0; margin: 0 0 0.75rem; max-height: 28rem; overflow-y: auto; }
-.transcript li { padding: 0.5rem 0.75rem; border-radius: 8px; margin: 0.35rem 0; max-width: 85%; white-space: pre-wrap; }
-.transcript .buyer { background: var(--here); margin-left: auto; }
-.transcript .seller { background: var(--wash); border: 1px solid var(--line); }
-.transcript .lesson { background: var(--note); font-size: 0.92em; max-width: 100%; }
-.transcript .who-line { display: block; font-size: 0.8em; color: var(--muted); }
-.compose { display: flex; gap: 0.5rem; align-items: flex-end; flex-wrap: wrap; }
+/*
+  VOICE everyday: practice for a real conversation
+  IDEA a used-bike listing with a hang tag, and a message thread with the seller beside it
+  PICTURE the bike, drawn in line, with its yellow $480 tag
+  COLOUR white ground, deep teal for the seller's shop and the buyer's messages, tag yellow for prices and lessons
+  TYPE the system sans; the price and headings heavy
+  LAYOUT laptop: the conversation on the left, the listing and buyers' tips on the right; phone: a compact listing, then the conversation, then tips
+*/
+:root {
+  --bg: light-dark(#f4f7f7, #0b1414);
+  --surface: light-dark(#ffffff, #111e1e);
+  --surface-2: light-dark(#eaf1f1, #1a2a2a);
+  --ink: light-dark(#0f2222, #e5efee);
+  --muted: light-dark(#4f6262, #9fb3b2);
+  --line: light-dark(#d4e0e0, #253838);
+  --accent: light-dark(#0b5a5f, #5cc8c2);
+  --accent-ink: light-dark(#ffffff, #041717);
+  --accent-soft: light-dark(#dff0ef, #143333);
+  --bar: light-dark(#083e42, #061010);
+  --tag: #f2c230;
+  --tag-ink: #2a2000;
+  --note: light-dark(#fff5cf, #2e2810);
+  --note-line: light-dark(#ecd27a, #514620);
+}
+h1 { margin-bottom: var(--space-1); }
+.lede { color: var(--muted); max-width: 40rem; margin-bottom: var(--space-5); }
+
+.coach-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(18rem, 2fr);
+  grid-template-areas: "talk listing" "talk side";
+  grid-template-rows: auto 1fr;
+  gap: 0 var(--space-5);
+  align-items: start;
+}
+.coach-layout .card h2 { margin-top: 0; }
+.talk { grid-area: talk; }
+.listing { grid-area: listing; }
+.coach-layout > .side { grid-area: side; }
+@media (max-width: 52rem) {
+  .coach-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "listing" "talk" "side"; grid-template-rows: auto; }
+}
+
+/* The listing. */
+.listing { display: grid; gap: var(--space-3); }
+.bike { width: 100%; height: auto; max-height: 13rem; }
+.bike .wheel circle { fill: none; stroke: var(--ink); stroke-width: 6; }
+.bike .wheel .hub { fill: var(--ink); stroke: none; }
+.bike .frame { fill: none; stroke: var(--accent); stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; }
+.bike .rack { fill: none; stroke: var(--muted); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.bike .crank { fill: var(--surface); stroke: var(--ink); stroke-width: 4; }
+.bike .tag path { fill: var(--tag); }
+.bike .tag-hole { fill: var(--surface); }
+.bike .tag text { font: 800 24px var(--font-sans); fill: var(--tag-ink); }
+.bike .string { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.listing h2 { font-size: var(--text-lg); margin-bottom: var(--space-1); }
+.listing-text > p { margin-bottom: var(--space-2); }
+.price { color: var(--ink); background: var(--tag); color: var(--tag-ink); padding: 0 0.35em; border-radius: 4px; font-size: var(--text-md); }
+.specs { display: flex; flex-wrap: wrap; gap: var(--space-1); list-style: none; padding: 0; margin: 0; }
+.specs li { font-size: var(--text-xs); background: var(--surface-2); border-radius: 999px; padding: 2px var(--space-3); }
+@media (max-width: 52rem) {
+  .listing { grid-template-columns: minmax(7rem, 2fr) minmax(0, 3fr); align-items: center; }
+}
+@media (max-width: 34rem) {
+  .listing { grid-template-columns: 6.5rem minmax(0, 1fr); gap: var(--space-2) var(--space-3); }
+  .listing-text { display: contents; }
+  .bike { grid-row: span 2; align-self: start; }
+  .listing h2 { font-size: var(--text-md); margin: 0; align-self: end; }
+  .listing-text > p { margin: 0; align-self: start; font-size: var(--text-xs); }
+  .specs { grid-column: 1 / -1; flex-wrap: nowrap; overflow-x: auto; padding-bottom: var(--space-1); }
+  .specs li { white-space: nowrap; }
+  .lede { margin-bottom: var(--space-3); }
+}
+
+/* The conversation. */
+.who { margin-top: 0; color: var(--muted); font-size: var(--text-sm); }
+.who:empty { display: none; }
+#chat-box h3 { margin-top: var(--space-4); font-size: var(--text-md); }
+.transcript { list-style: none; padding: 0; margin: 0 0 var(--space-4); max-height: 30rem; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-2); }
+.transcript:empty { display: none; }
+.transcript li { padding: var(--space-2) var(--space-3); border-radius: 16px; max-width: 85%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.transcript .buyer { background: var(--accent); color: var(--accent-ink); margin-left: auto; border-bottom-right-radius: 4px; }
+.transcript .seller { background: var(--surface-2); border-bottom-left-radius: 4px; }
+.transcript .lesson { background: var(--note); border: 1px solid var(--note-line); font-size: var(--text-sm); max-width: 100%; border-radius: var(--radius); }
+.transcript .who-line { display: block; font-size: var(--text-xs); font-weight: 700; opacity: 0.8; }
+.compose { display: flex; gap: var(--space-2); align-items: flex-end; flex-wrap: wrap; margin-top: var(--space-2); }
 .compose textarea { flex: 1 1 16rem; }
-.status { min-height: 1.5em; margin: 0.5rem 0; }
-.quiet { background: var(--wash); color: var(--ink); border: 1px solid var(--line); }
-.tips { list-style: none; padding: 0; margin: 0 0 0.75rem; }
-.tips li { border-bottom: 1px solid var(--line); padding: 0.5rem 0; }
-.tips li p { margin: 0 0 0.25rem; }
-textarea { width: 100%; font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 0.4rem; }
-#tip-count { margin: 0.25rem 0; }
-.sitesync-model { margin-top: 0.5rem; }
+.status { min-height: 1.5em; margin: var(--space-2) 0; }
+button.quiet { background: var(--surface-2); color: var(--ink); border-color: var(--line); }
+button.quiet:hover { background: var(--accent-soft); }
+
+/* Tips. */
+.tips { list-style: none; padding: 0; margin: 0 0 var(--space-4); display: grid; gap: var(--space-2); }
+.tips li { background: var(--surface-2); border-radius: var(--radius); padding: var(--space-2) var(--space-3); }
+.tips li p { margin: 0 0 var(--space-1); }
+.side label { display: block; margin-bottom: var(--space-1); font-size: var(--text-sm); }
+#tip-count { margin: var(--space-1) 0; text-align: right; font-variant-numeric: tabular-nums; }
+
+details.model { margin-top: var(--space-3); }
