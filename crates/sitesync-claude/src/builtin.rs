@@ -393,7 +393,13 @@ pub fn page(text: &str) -> Result<Page, String> {
     }
     let html = ls[i.min(ls.len())..].join("\n");
     let lower = html.as_bytes()[..html.len().min(crate::page::MAX_HEAD)].to_ascii_lowercase();
-    if lower.windows(6).filter(|w| w == b"<title").count() != 1 {
+    // An inline SVG may hold its own <title>, its accessible name; only the
+    // titles before the first <svg can be the page's.
+    let svg = lower
+        .windows(4)
+        .position(|w| w == b"<svg")
+        .unwrap_or(lower.len());
+    if lower[..svg].windows(6).filter(|w| w == b"<title").count() != 1 {
         return Err("its page does not hold exactly one <title> element where Claude puts the artifact's title".into());
     }
     let title = crate::page::title_of(html.as_bytes()).map_err(|e| format!("its page: {e}"))?;
@@ -732,6 +738,25 @@ mod tests {
             "<head><!-- <title>Reading list</title> -->",
             1,
         );
+        assert!(page(&t).unwrap_err().contains("exactly one <title>"));
+    }
+
+    #[test]
+    fn a_title_inside_an_inline_svg_is_not_the_page_title() {
+        let t = fixture("builtin-read.txt");
+        let i = t.find("</title>").unwrap() + "</title>".len();
+        let svg = format!(
+            "{}<svg role=\"img\"><title>A bike</title></svg>{}",
+            &t[..i],
+            &t[i..]
+        );
+        let want = page(&t).unwrap();
+        assert_eq!(page(&svg).unwrap(), want);
+    }
+
+    #[test]
+    fn a_svg_in_a_comment_cannot_hide_the_real_title() {
+        let t = fixture("builtin-read.txt").replacen("<head>", "<head><!-- <svg> -->", 1);
         assert!(page(&t).unwrap_err().contains("exactly one <title>"));
     }
 
