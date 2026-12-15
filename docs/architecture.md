@@ -120,6 +120,8 @@ flowchart TB
 
 A rerun after a crash is safe: `plan` sees a host that already shows the new build and only writes its missing record.
 
+`apply` reads the copy's status before each step and refuses a copy that no longer shows the plan's `from`. An adapter whose `describe` says `checks_from: true` makes that check itself, at the start of its `publish`, so `apply` skips its own read before a publish through it; the check closest to the first write is the one that matters. A `record` step, a step `resume` restarts after a write call with no saved result, and every other adapter still get the read first. [Adapters](adapters.md#requests-and-answers) gives the promise such an adapter makes.
+
 ### Features in plan and apply
 
 A copy whose features `use` an ability needs an adapter that serves it. `plan` checks every copy in scope before it asks any adapter for status, and `apply` checks again before each publish, so skipping `check` skips nothing.

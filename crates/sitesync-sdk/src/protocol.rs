@@ -123,6 +123,12 @@ pub struct Describe {
     /// `abilities` key: an adapter that predates abilities serves none and
     /// gets requests without the key.
     pub abilities: Option<Vec<Ability>>,
+    /// Whether `publish` reads the copy before its first write, refuses a
+    /// copy that shows neither `from` nor `digest`, and writes nothing to a
+    /// copy that already shows `digest`. `false` when the answer has no
+    /// `checks_from` key. `apply` then leaves the check against the plan to
+    /// the adapter and asks for no `status` before a publish.
+    pub checks_from: bool,
 }
 
 impl Describe {
@@ -420,6 +426,7 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                     "agent",
                     "limits",
                     "abilities",
+                    "checks_from",
                 ],
                 &["ok", "versions", "publish", "access", "agent"],
             )?;
@@ -494,6 +501,11 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                 }
                 Some(_) => return Err(format!("{what}: abilities is not a short list")),
             };
+            let checks_from = match o.get("checks_from") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err(format!("{what}: checks_from is not true or false")),
+            };
             Ok(Answer::Describe(Describe {
                 versions,
                 publish: publish.to_string(),
@@ -501,6 +513,7 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                 agent,
                 limit_bytes,
                 abilities,
+                checks_from,
             }))
         }
         Op::Status => match o.get("live") {

@@ -344,3 +344,30 @@ fn a_repeated_ability_in_a_describe_answer_is_refused() {
     assert!(describe_with(r#","abilities":"ai""#).is_err());
     assert!(describe_with(r#","abilities":[1]"#).is_err());
 }
+
+// ---------- checks_from in a describe answer ----------
+
+#[test]
+fn an_adapter_without_checks_from_does_not_check_from() {
+    let Answer::Describe(d) = describe_with("").unwrap() else {
+        panic!()
+    };
+    assert!(!d.checks_from);
+    let Answer::Describe(d) = describe_with(r#","checks_from":true"#).unwrap() else {
+        panic!()
+    };
+    assert!(d.checks_from);
+}
+
+#[test]
+fn a_checks_from_that_is_not_true_or_false_is_refused() {
+    for bad in [
+        r#","checks_from":"yes""#,
+        r#","checks_from":1"#,
+        r#","checks_from":null"#,
+        r#","checks_from":[true]"#,
+    ] {
+        let e = describe_with(bad).unwrap_err();
+        assert!(e.contains("checks_from"), "{bad}: {e}");
+    }
+}

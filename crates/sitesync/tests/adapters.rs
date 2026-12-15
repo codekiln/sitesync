@@ -1615,6 +1615,172 @@ fn a_write_call_without_a_result_is_not_repeated_blindly_resume_asks_for_status_
     assert!(t.record("claude").unwrap().contains(&d));
 }
 
+// ---------- an adapter that checks the plan's from itself ----------
+
+const DESCRIBE_CHECKS_FROM: &str = r#"{"ok":true,"versions":[1],"publish":"files","access":["write","form"],"agent":true,"checks_from":true}"#;
+
+/// The ops of the requests the adapter received after the log was cleared.
+fn ops(t: &T) -> Vec<String> {
+    t.requests().iter().map(|r| get(r, "op")).collect()
+}
+
+#[test]
+fn an_adapter_that_checks_from_gets_no_status_before_its_publish() {
+    let (t, d) = publishable("checks-from");
+    let mut rules = vec![rule(r#"{"op":"describe"}"#, &[DESCRIBE_CHECKS_FROM])];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    t.clear_log();
+    let o = apply(&t);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(ops(&t), vec!["publish", "status"]);
+    let publish = t
+        .requests()
+        .into_iter()
+        .find(|r| get(r, "op") == "publish")
+        .unwrap();
+    assert_eq!(get(&publish, "from"), "null");
+    assert!(t.record("claude").unwrap().contains(&d));
+}
+
+#[test]
+fn an_adapter_without_checks_from_still_gets_status_before_its_publish() {
+    let (t, d) = publishable("no-checks-from");
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    t.clear_log();
+    let o = apply(&t);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(ops(&t), vec!["status", "publish", "status"]);
+    assert!(t.record("claude").unwrap().contains(&d));
+}
+
+#[test]
+fn a_record_step_through_an_adapter_that_checks_from_still_reads_status() {
+    let (t, d) = publishable("checks-from-record");
+    let mut rules = vec![rule(r#"{"op":"describe"}"#, &[DESCRIBE_CHECKS_FROM])];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    // The copy already shows the build, but has no record: a record step.
+    t.set_state("recovered");
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let plan = fs::read_to_string(t.plan_file()).unwrap();
+    assert!(plan.contains(r#""op":"record""#), "{plan}");
+    // The copy changes before apply: the record step must see it.
+    t.set_state("");
+    t.clear_log();
+    let o = apply(&t);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert_eq!(ops(&t), vec!["status"]);
+    assert!(t.record("claude").is_none());
+}
+
+#[test]
+fn an_adapter_that_stops_saying_checks_from_while_its_publish_waits_is_refused() {
+    let (t, d) = publishable("checks-from-dropped");
+    let publish_needs_read = set(
+        rule(r#"{"op":"publish"}"#, &[NEEDS_READ]),
+        "round",
+        Value::Int(0),
+    );
+    let mut rules = vec![
+        rule(r#"{"op":"describe"}"#, &[DESCRIBE_CHECKS_FROM]),
+        publish_needs_read.clone(),
+    ];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let order = order_of(&apply(&t));
+    assert_eq!(code(&save(&t, &order, 1, "{\"slug\":\"a\"}")), 0);
+    // The adapter is replaced by one that leaves the check to apply.
+    let mut rules = vec![publish_needs_read];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    t.clear_log();
+    let o = t.with(&["resume", &order, "--default-branch", "main"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("no longer says checks_from"),
+        "{}",
+        out(&o)
+    );
+    assert!(!ops(&t).contains(&"publish".to_string()), "{:?}", ops(&t));
+    assert!(t.record("claude").is_none());
+}
+
+#[test]
+fn a_restarted_publish_through_an_adapter_that_checks_from_asks_for_status_first() {
+    let (t, d) = publishable("checks-from-restart");
+    let mut rules = vec![
+        rule(r#"{"op":"describe"}"#, &[DESCRIBE_CHECKS_FROM]),
+        set(
+            rule(
+                r#"{"op":"publish"}"#,
+                &[r#"{"ok":true,"needs":[{"tool":"publish_files","args":{"dir":"stage"}}]}"#],
+            ),
+            "round",
+            Value::Int(0),
+        ),
+    ];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    t.clear_log();
+    let order = order_of(&apply(&t));
+    assert_eq!(ops(&t), vec!["publish"]);
+    // The host took the write, and the agent stopped before saving its
+    // result: only status can tell, so resume asks for it first.
+    t.set_state("published");
+    t.clear_log();
+    let o = t.with(&["resume", &order, "--default-branch", "main"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(ops(&t), vec!["status"], "resume must not publish again");
+    assert!(t.record("claude").unwrap().contains(&d));
+}
+
+#[test]
+fn a_restarted_publish_whose_status_needs_the_agent_carries_on_with_that_status() {
+    let (t, d) = publishable("checks-from-restart-agent");
+    let needs_read = r#"{"ok":true,"needs":[{"tool":"get_artifact","args":{"slug":"a"}}]}"#;
+    let mut rules = vec![
+        rule(r#"{"op":"describe"}"#, &[DESCRIBE_CHECKS_FROM]),
+        set(
+            rule(
+                r#"{"op":"publish"}"#,
+                &[r#"{"ok":true,"needs":[{"tool":"publish_files","args":{"dir":"stage"}}]}"#],
+            ),
+            "round",
+            Value::Int(0),
+        ),
+        // Once the host took the write, status needs the agent too.
+        set(
+            set(
+                rule(r#"{"op":"status","copy":"claude"}"#, &[needs_read]),
+                "round",
+                Value::Int(0),
+            ),
+            "if_state",
+            Value::Str("published".into()),
+        ),
+    ];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let order = order_of(&apply(&t));
+    t.set_state("published");
+    t.clear_log();
+    // The restart asks for status, which stops for the agent.
+    let status_order = order_of(&t.with(&["resume", &order, "--default-branch", "main"]));
+    assert_eq!(ops(&t), vec!["status"]);
+    assert_eq!(code(&save(&t, &status_order, 1, "{\"slug\":\"a\"}")), 0);
+    t.clear_log();
+    // Resumed, the step goes on with that status request, not a publish.
+    let o = t.with(&["resume", &status_order, "--default-branch", "main"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(ops(&t), vec!["status"], "resume must not publish again");
+    assert!(t.record("claude").unwrap().contains(&d));
+}
+
 #[test]
 fn an_adapter_that_keeps_asking_is_stopped_after_ten_rounds() {
     let t = T::new("agent-rounds");

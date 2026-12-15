@@ -629,9 +629,70 @@ fn a_copy_someone_changed_after_the_plan_is_not_overwritten() {
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("changed after the plan"), "{}", text(&o));
     assert!(w.host.arts[&slug].files.contains_key("extra.html"));
+    let (reads, _) = reads_before_first_write(&w.host.calls);
+    assert_eq!(reads.get("get_artifact"), Some(&1), "{:?}", w.host.calls);
     for c in ["declare_capabilities", "publish_files"] {
         assert!(!w.host.calls.contains(&c.to_string()), "{:?}", w.host.calls);
     }
+}
+
+/// How many times each read tool ran before the first write call, and
+/// whether a write call ran at all.
+fn reads_before_first_write(calls: &[String]) -> (BTreeMap<&str, usize>, bool) {
+    let mut reads = BTreeMap::new();
+    for c in calls {
+        if c == "publish_files" || c == "declare_capabilities" {
+            return (reads, true);
+        }
+        *reads.entry(c.as_str()).or_insert(0) += 1;
+    }
+    (reads, false)
+}
+
+#[test]
+fn a_publish_reads_the_artifact_once_before_its_first_write() {
+    let mut w = World::new("one-read");
+    w.publish();
+    fs::write(w.site.join("dist/claude/index.html"), page("<p>v2</p>")).unwrap();
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 1);
+    w.host.calls.clear();
+    let a = w.apply();
+    assert_eq!(a.status.code(), Some(0), "{}", text(&a));
+    let (reads, wrote) = reads_before_first_write(&w.host.calls);
+    assert!(wrote, "{:?}", w.host.calls);
+    for tool in ["get_artifact", "list_files", "read_declaration"] {
+        assert_eq!(reads.get(tool), Some(&1), "{tool}: {:?}", w.host.calls);
+    }
+    // apply still reads the artifact after the publish, before the record.
+    assert_eq!(
+        w.host.calls.iter().filter(|c| *c == "get_artifact").count(),
+        2,
+        "{:?}",
+        w.host.calls
+    );
+    let h = hex(&sha256(page("<p>v2</p>").as_bytes()));
+    assert_eq!(w.host.arts[&Host::slug(1)].files["index.html"], h);
+}
+
+#[test]
+fn applying_the_same_plan_twice_writes_nothing_the_second_time() {
+    let mut w = World::new("twice");
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    let a = w.apply();
+    assert_eq!(a.status.code(), Some(0), "{}", text(&a));
+    let record = w.record();
+    assert!(record.is_some());
+    let version = w.host.arts[&Host::slug(1)].version;
+    w.host.calls.clear();
+    let a = w.apply();
+    assert_eq!(a.status.code(), Some(0), "{}", text(&a));
+    let (_, wrote) = reads_before_first_write(&w.host.calls);
+    assert!(!wrote, "{:?}", w.host.calls);
+    assert_eq!(w.host.arts[&Host::slug(1)].version, version);
+    assert_eq!(w.record(), record);
 }
 
 #[test]

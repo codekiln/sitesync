@@ -402,6 +402,7 @@ Each request is one JSON object on one line. The adapter answers with one JSON o
 - `status` with `record: null` must still find a copy the adapter made earlier for this site and copy, so a publish that stopped before its record was written is found, not made twice. Name your copies so you can find them.
 - `live` is the build digest the host shows: SHA-256 over one line per file, `<path>\0<hex sha256 of the file>\n`, sorted by path. Compute it the same way from what the host serves, or keep it beside the copy when you publish.
 - `publish` gives a folder holding exactly the planned files. `from` is the digest `plan` saw (or `null`); a host that can update conditionally should use it, so a copy someone changed after `plan` is refused instead of overwritten.
+- `checks_from: true` in `describe` (optional, `false` when missing) tells `apply` that `publish` checks the copy against the plan itself, so `apply` sends `publish` without asking for `status` first. An adapter that says it promises three things. Its `publish` reads the copy before its first write and answers `ok:false`, with no write, when the copy shows neither `from` nor `digest`. When the copy already shows `digest`, it writes nothing and answers the copy's address and host id. With `record: null`, it finds an earlier copy the way `status` does and never makes a second one. `apply` still asks for `status` before a `record` step and after every publish, and writes a record only for the digest `status` shows. The Claude artifact and ChatGPT Sites adapters say `checks_from: true`; for them it saves the agent one read of the host per publish.
 - A pull row is `{"id":"…","at":"2026-12-14T15:04:05Z","author":{"id":"…","name":"…"},"fields":{…}}`. Only `id` is required. sitesync stamps the row with the copy's name, whatever the row says; see [Rows in git](rows.md#how-pull-merges).
 - A pull's last page says `complete: true` only when it returned everything the host holds. A `state` collection whose last page says `complete: false` is left unchanged.
 - An error is `{"ok":false,"error":"…"}`, with at most 4 KiB of text. A host that cannot be reached answers this way.
@@ -473,7 +474,7 @@ A work order names the program that resumes it, inside the part its hash covers.
 
 The adapter turns the results into its answer, or asks for another round. `resume` then continues the command where it stopped: a pull that needed the agent on its first page goes on to the next page and the next collection, and merges once at the end.
 
-When a call has no saved result, `resume` lists the missing calls so the agent makes only those. When a write call has none, `resume` does not repeat it: it asks the adapter for `status` first, and the adapter decides from that whether the write took place.
+When a call has no saved result, `resume` lists the missing calls so the agent makes only those. When a write call has none, `resume` does not repeat it: it asks the adapter for `status` first, even one that says `checks_from`, and the adapter decides from that whether the write took place.
 
 Keep each tool's output small enough to pass through an agent's context; ask for smaller pages if it is not. A call names files by path, such as the files in the publish folder, never by content.
 
