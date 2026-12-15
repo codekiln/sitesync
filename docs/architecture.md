@@ -26,7 +26,7 @@ flowchart TB
 
 - **`crates/sitesync`** parses arguments, calls the library and prints. It holds no logic of its own. `src/bin/sitesync-fake-adapter.rs` is an adapter driven by a script file, used only by tests.
 - **`crates/sitesync-sdk`** does everything else, with the Rust standard library alone.
-- **`crates/sitesync-pages`** is the GitHub Pages adapter. It runs `git` and `gh` itself.
+- **`crates/sitesync-pages`** is the GitHub Pages adapter. It runs `git` and `gh` itself. `src/branch.rs` publishes to a Pages branch; `src/workflow.rs` serves workflow mode, where the repository's GitHub Actions workflow deploys Pages and the adapter reads what it deployed and waits for it.
 - **`crates/sitesync-claude`** is the Claude artifact adapter. It talks to no host: it answers with tool calls for an agent and reads the results the agent saves.
 - **`crates/sitesync-chatgpt`** is the ChatGPT Sites adapter. Like the Claude adapter, it answers with tool calls, here for a Codex session with the Sites plugin.
 - **`crates/sitesync-agent-step`** holds what the two agent-step adapters share: reading a request strictly, walking its rounds and checking each round holds the calls the adapter asks for, size limits per tool, and finding the JSON object a saved result starts with.

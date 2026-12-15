@@ -7,11 +7,75 @@ use sitesync_sdk::protocol::valid_address;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
+/// How the copy reaches Pages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    /// The adapter pushes each build to a branch that Pages serves.
+    Branch,
+    /// A GitHub Actions workflow deploys Pages; the adapter only reads
+    /// what it deployed and waits for it.
+    Workflow {
+        /// The deploy workflow's file name in `.github/workflows/`.
+        file: String,
+        /// How many seconds `publish` waits for the deployment.
+        wait: u64,
+    },
+}
+
+/// The shortest and longest wait `SITESYNC_PAGES_WAIT` may set, and the
+/// default, under the core's 300-second adapter time limit.
+pub const WAIT_MIN: u64 = 15;
+pub const WAIT_MAX: u64 = 1800;
+pub const WAIT_DEFAULT: u64 = 240;
+
+/// A workflow file name: letters, digits, `.`, `_` and `-`, ending in
+/// `.yml` or `.yaml`, not starting with `.` or `-`.
+pub fn valid_workflow(s: &str) -> bool {
+    part_ok(s, 100, b"._-") && (s.ends_with(".yml") || s.ends_with(".yaml"))
+}
+
+/// Read the mode settings alone: no other setting and no network call,
+/// so `describe` can check them.
+pub fn mode_from_env(env: &BTreeMap<String, String>) -> Result<Mode, String> {
+    let get = |k: &str| env.get(k).map(String::as_str).filter(|v| !v.is_empty());
+    match get("SITESYNC_PAGES_MODE") {
+        None | Some("branch") => Ok(Mode::Branch),
+        Some("workflow") => {
+            let file = get("SITESYNC_PAGES_WORKFLOW").ok_or(
+                "SITESYNC_PAGES_MODE is workflow, but SITESYNC_PAGES_WORKFLOW is not set; give the deploy workflow's file name, such as pages.yml",
+            )?;
+            if !valid_workflow(file) {
+                return Err("SITESYNC_PAGES_WORKFLOW is not a file name of letters, digits, '.', '_' and '-' ending in .yml or .yaml".into());
+            }
+            if get("SITESYNC_PAGES_BRANCH").is_some() {
+                return Err("SITESYNC_PAGES_BRANCH is set, but in workflow mode the workflow, not the adapter, chooses what Pages serves; remove the setting".into());
+            }
+            let wait = match get("SITESYNC_PAGES_WAIT") {
+                None => WAIT_DEFAULT,
+                Some(w) => match w.parse::<u64>() {
+                    Ok(n) if (WAIT_MIN..=WAIT_MAX).contains(&n) && !w.starts_with('+') => n,
+                    _ => {
+                        return Err(format!(
+                            "SITESYNC_PAGES_WAIT is not a whole number of seconds from {WAIT_MIN} to {WAIT_MAX}"
+                        ));
+                    }
+                },
+            };
+            Ok(Mode::Workflow {
+                file: file.to_string(),
+                wait,
+            })
+        }
+        Some(_) => Err("SITESYNC_PAGES_MODE is neither branch nor workflow".into()),
+    }
+}
+
 /// Where the adapter publishes and reads.
 #[derive(Debug, Clone)]
 pub struct Config {
     pub owner: String,
     pub name: String,
+    pub mode: Mode,
     pub branch: String,
     /// The folder that holds the adapter's own bare repository.
     pub work: PathBuf,
@@ -61,6 +125,7 @@ impl Config {
     /// Read the settings from `env`, the adapter's whole environment.
     pub fn from_env(env: &BTreeMap<String, String>) -> Result<Config, String> {
         let get = |k: &str| env.get(k).map(String::as_str).filter(|v| !v.is_empty());
+        let mode = mode_from_env(env)?;
         let repo = get("SITESYNC_PAGES_REPO")
             .ok_or("SITESYNC_PAGES_REPO is not set; give owner/name in the adapters file")?;
         let (owner, name) = valid_repo(repo).ok_or(
@@ -107,6 +172,7 @@ impl Config {
         Ok(Config {
             owner,
             name,
+            mode,
             branch: branch.to_string(),
             work,
             root_site,
@@ -130,9 +196,14 @@ impl Config {
         }
     }
 
-    /// `<owner>:<name>:<branch>:<site>`.
+    /// `<owner>:<name>:<branch>:<site>`, or `<owner>:<name>:workflow:<site>`
+    /// in workflow mode.
     pub fn host_id(&self, site: &str) -> String {
-        format!("{}:{}:{}:{site}", self.owner, self.name, self.branch)
+        let place = match self.mode {
+            Mode::Branch => self.branch.as_str(),
+            Mode::Workflow { .. } => "workflow",
+        };
+        format!("{}:{}:{place}:{site}", self.owner, self.name)
     }
 }
 
@@ -237,6 +308,121 @@ mod tests {
             e.push(("SITESYNC_PAGES_URL", bad));
             assert!(Config::from_env(&env(&e)).is_err(), "{bad}");
         }
+    }
+
+    fn workflow() -> Vec<(&'static str, &'static str)> {
+        let mut e = base();
+        e.push(("SITESYNC_PAGES_MODE", "workflow"));
+        e.push(("SITESYNC_PAGES_WORKFLOW", "pages.yml"));
+        e
+    }
+
+    #[test]
+    fn an_unset_mode_is_branch_mode() {
+        let c = Config::from_env(&env(&base())).unwrap();
+        assert_eq!(c.mode, Mode::Branch);
+        let mut e = base();
+        e.push(("SITESYNC_PAGES_MODE", "branch"));
+        assert_eq!(Config::from_env(&env(&e)).unwrap().mode, Mode::Branch);
+    }
+
+    #[test]
+    fn an_unknown_mode_is_refused() {
+        let e = env(&[("SITESYNC_PAGES_MODE", "actions")]);
+        assert!(
+            mode_from_env(&e)
+                .unwrap_err()
+                .contains("SITESYNC_PAGES_MODE")
+        );
+        let mut e = base();
+        e.push(("SITESYNC_PAGES_MODE", "actions"));
+        assert!(
+            Config::from_env(&env(&e))
+                .unwrap_err()
+                .contains("SITESYNC_PAGES_MODE")
+        );
+    }
+
+    #[test]
+    fn workflow_mode_without_a_workflow_is_refused() {
+        let e = env(&[("SITESYNC_PAGES_MODE", "workflow")]);
+        assert!(
+            mode_from_env(&e)
+                .unwrap_err()
+                .contains("SITESYNC_PAGES_WORKFLOW")
+        );
+    }
+
+    #[test]
+    fn a_workflow_path_is_refused() {
+        for bad in [
+            "../pages.yml",
+            ".github/workflows/pages.yml",
+            "pages",
+            "pages.yml.sh",
+            "-pages.yml",
+            ".yml",
+            "pa ges.yml",
+        ] {
+            let e = env(&[
+                ("SITESYNC_PAGES_MODE", "workflow"),
+                ("SITESYNC_PAGES_WORKFLOW", bad),
+            ]);
+            assert!(mode_from_env(&e).is_err(), "{bad}");
+        }
+        for good in ["pages.yml", "deploy-pages.yaml", "Pages_2.yml"] {
+            let e = env(&[
+                ("SITESYNC_PAGES_MODE", "workflow"),
+                ("SITESYNC_PAGES_WORKFLOW", good),
+            ]);
+            assert!(mode_from_env(&e).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn a_wait_out_of_bounds_is_refused() {
+        for bad in ["5", "7200", "14", "1801", "-1", "+60", "60s", "1e3"] {
+            let mut e = workflow();
+            e.push(("SITESYNC_PAGES_WAIT", bad));
+            assert!(mode_from_env(&env(&e)).is_err(), "{bad}");
+        }
+        let mut e = workflow();
+        e.push(("SITESYNC_PAGES_WAIT", "900"));
+        assert!(matches!(
+            mode_from_env(&env(&e)),
+            Ok(Mode::Workflow { wait: 900, .. })
+        ));
+        assert!(matches!(
+            mode_from_env(&env(&workflow())),
+            Ok(Mode::Workflow { wait: 240, .. })
+        ));
+    }
+
+    #[test]
+    fn a_branch_setting_in_workflow_mode_is_refused() {
+        let mut e = workflow();
+        e.push(("SITESYNC_PAGES_BRANCH", "gh-pages"));
+        assert!(
+            mode_from_env(&env(&e))
+                .unwrap_err()
+                .contains("SITESYNC_PAGES_BRANCH")
+        );
+    }
+
+    #[test]
+    fn workflow_mode_has_its_own_host_id_and_the_same_address() {
+        let c = Config::from_env(&env(&workflow())).unwrap();
+        assert_eq!(c.host_id("chat"), "sam:reading-list:workflow:chat");
+        assert_eq!(
+            c.address("chat"),
+            "https://sam.github.io/reading-list/chat/"
+        );
+        let mut e = workflow();
+        e.push(("SITESYNC_PAGES_ROOT_SITE", "home"));
+        e.push(("SITESYNC_PAGES_URL", "https://books.example/"));
+        let c = Config::from_env(&env(&e)).unwrap();
+        assert_eq!(c.address("home"), "https://books.example/");
+        assert_eq!(c.address("chat"), "https://books.example/chat/");
     }
 
     #[test]

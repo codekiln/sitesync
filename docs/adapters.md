@@ -46,6 +46,8 @@ Run `sitesync check SITE --adapters FILE` to check that each adapter supports th
 
 `sitesync-pages` publishes a site's build to a branch that GitHub Pages serves, and reads the rows readers send through the site's issue forms. It needs `git` and the GitHub CLI, `gh`, signed in to an account that can push to the repository.
 
+When a GitHub Actions workflow deploys the repository's Pages site instead of a branch, use workflow mode; see [Pages deployed by a workflow](#pages-deployed-by-a-workflow).
+
 1. Build it and copy it outside the repository, since sitesync refuses an adapter inside the checkout:
 
    ```sh
@@ -110,6 +112,80 @@ Each issue, open or closed, becomes one row: the id is the issue number, the tim
 ### Features on Pages
 
 A static page has no host to ask, so the adapter's `describe` lists `"abilities": []`. Give each feature on the Pages copy a `link` to a copy that uses it, or `none`. The adapter refuses a `status` or `publish` request that names an ability, before it reads its settings.
+
+### Pages deployed by a workflow
+
+In workflow mode the repository's own deploy workflow builds and deploys Pages. `sitesync-pages` uploads nothing: `status` reads which build Pages serves, and `publish` waits until Pages serves the planned build, then `apply` writes the record. Use it when the repository's Pages source is **GitHub Actions**.
+
+1. Add two steps to the deploy workflow, after the build and before the upload. The first records the digest of each site's folder in the upload; the second saves that record as an artifact named after the run attempt, `sitesync-digests-<attempt>`, holding `sitesync-digests.json`. Give the workflow a `concurrency` group so that one deployment runs at a time:
+
+   ```yaml
+   concurrency:
+     group: pages
+     cancel-in-progress: false
+   ```
+
+   ```yaml
+   - run: cargo install --locked --git https://github.com/codekiln/sitesync sitesync-pages
+   - run: sitesync-pages digests reading-list=_site chat=_site/chat > sitesync-digests.json
+   - uses: actions/upload-artifact@v4
+     with:
+       name: sitesync-digests-${{ github.run_attempt }}
+       path: sitesync-digests.json
+   - uses: actions/upload-pages-artifact@v3
+     with:
+       path: _site
+   ```
+
+   Each `site=folder` pair names a sitesync site and the folder its files are uploaded from. A folder inside another pair's folder, such as `_site/chat` above, is left out of the outer site's digest. In this example `reading-list` is the site at the top of the Pages site, so the adapters file sets `SITESYNC_PAGES_ROOT_SITE` to `reading-list`. The digest is computed as `plan` computes a build's, so it matches `plan` only when the workflow uploads the same files as `SITE/dist/pages/`.
+
+2. Let only the default branch deploy: **Settings**, **Environments**, `github-pages`, **Deployment branches and tags**, **Selected branches and tags**, with one rule naming the default branch. The adapter refuses a repository whose `github-pages` environment lets any other branch or tag deploy, including the **Protected branches only** setting, and a repository with a tag named like the default branch. Let no other workflow deploy Pages.
+
+3. Set the mode in the adapters file. `SITESYNC_PAGES_REPO`, `SITESYNC_PAGES_WORK`, `SITESYNC_PAGES_ROOT_SITE` and `SITESYNC_PAGES_URL` keep their meaning; `SITESYNC_PAGES_BRANCH` is refused.
+
+   | Name | Meaning |
+   | --- | --- |
+   | `SITESYNC_PAGES_MODE` | `workflow`. Default `branch`. |
+   | `SITESYNC_PAGES_WORKFLOW` | The deploy workflow's file name in `.github/workflows/`, such as `pages.yml`. Required in workflow mode. |
+   | `SITESYNC_PAGES_WAIT` | How many seconds `publish` waits for the deployment, from 15 to 1800. Default 240. |
+
+4. Merge the change to the default branch, then plan and apply as in branch mode. `apply` waits while the workflow runs. A wait over 300 seconds needs a larger `--adapter-timeout`, such as `--adapter-timeout 960` for `SITESYNC_PAGES_WAIT=900`; otherwise sitesync stops the adapter at 300 seconds and writes no record.
+
+The host id is `<owner>:<name>:workflow:<site>`, so a record from branch mode never matches a workflow-mode copy.
+
+#### Who approves a publish
+
+In branch mode nothing reaches Pages until you run `apply` on a printed plan. In workflow mode a merge to the default branch deploys, so the pull request review of that merge is the approval, and `apply` confirms and records what the workflow deployed.
+
+#### What `status` trusts
+
+`status` looks through the 30 newest deployments of the `github-pages` environment and takes the newest whose newest status is `success`. It answers the digest that deployment's run recorded for the site only when all of these hold:
+
+- the deployment's commit is 40 hexadecimal characters, and its status links a run as `https://github.com/<owner>/<name>/actions/runs/<digits>`, optionally followed by `/job/<digits>`;
+- that run is a run of `.github/workflows/<SITESYNC_PAGES_WORKFLOW>` on the default branch, for the same commit, started by a push or by hand, and it succeeded;
+- the deployment and its `success` status were created while the run's latest attempt ran;
+- among the workflow's 100 newest runs on the default branch, the run is the newest successful one, and no older run was run again after it started;
+- Pages reports the deployment of that commit as `succeed`.
+
+Who created the deployment does not count: GitHub names the person whose push started the workflow, and anyone with write access can create a deployment through the API. They cannot create a run, change when a deployment or status was created, or write Pages' own status, which is what these checks rest on. The digests come from the artifact of the run's latest attempt.
+
+Two cases still let a person with write access make `status` answer a build Pages does not serve, by hiding a real deployment: another workflow that also deploys Pages, and a re-run of a run older than the workflow's 100 newest. Let only the named workflow deploy Pages.
+
+These honest cases leave `status` unknown until the next successful deployment: re-running an older run after a newer one, a run that succeeds while its deploy job is skipped, a run that deploys and then fails, and a run started by `schedule` or any event other than a push or a manual start.
+
+A deployment that fails a check, or whose `sitesync-digests-<attempt>` artifact cannot be read, gives a digest no build has, so `plan` lists a publish; the adapter's note says why. When the artifact has expired, run the workflow again, or raise its `retention-days`. `status` answers no copy when the repository has no Pages site, when the environment holds no deployment, or when the served run recorded no digest for the site.
+
+The record's digest therefore says: the newest successful run of the named workflow on the default branch made the deployment Pages serves, Pages reports it as succeeded, and that run recorded these files' digest for this site. Anyone who can push to the default branch can change the workflow and what it records; sitesync trusts them as it trusts them with the records.
+
+#### When `publish` stops early
+
+`publish` checks the folder against the planned digest, then looks every 15 seconds. It answers an error before the wait ends when:
+
+- Pages serves a build that is neither the plan's `from` nor its digest, because something was deployed after the plan;
+- the workflow's newest run for the default branch's tip ended without success and no new attempt is running;
+- that run is served and recorded another digest for the site, because the workflow built different files from the local build.
+
+On a `403` or `429` answer with `Retry-After`, the adapter waits that long within the same wait.
 
 ## Set up the Claude artifact adapter
 

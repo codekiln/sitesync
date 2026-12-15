@@ -8,14 +8,19 @@
 //! turns issues sent through the site's issue forms into rows. It runs
 //! `git` and `gh` with argument lists and reads its settings only from its
 //! environment; see [`config`].
+//!
+//! In workflow mode a GitHub Actions workflow deploys Pages instead:
+//! `status` reads the digest the served run recorded and `publish` waits
+//! for the workflow's deployment; see [`workflow`].
 
 pub mod branch;
 pub mod config;
 pub mod git;
 pub mod issues;
 pub mod template;
+pub mod workflow;
 
-use config::Config;
+use config::{Config, Mode};
 use git::Repo;
 use sitesync_sdk::json::{self, Value};
 use sitesync_sdk::manifest::valid_name;
@@ -103,6 +108,7 @@ fn answer(
     };
     if op == "describe" {
         keys(o, &["v", "op"])?;
+        config::mode_from_env(env)?;
         return Ok(vec![describe()]);
     }
     let common = ["v", "op", "site", "copy", "record"];
@@ -136,6 +142,17 @@ fn answer(
         return Err("the repository, branch and site names are too long together for a host id (200 characters)".into());
     }
     let repo = Repo::open(&cfg)?;
+    if let Mode::Workflow { file, wait } = &cfg.mode
+        && op != "pull"
+    {
+        let mut api = workflow::GhApi {
+            repo: &repo,
+            cfg: &cfg,
+        };
+        let mut clock = workflow::SystemClock::new();
+        let mut pages = workflow::Pages::new(&mut api, &mut clock, &cfg.owner, &cfg.name, file);
+        return workflow_answer(o, op, &cfg, &site, &mut pages, *wait, notes);
+    }
     match op {
         "status" => Ok(vec![match branch::status(&repo, &cfg, &site)? {
             None => r#"{"ok":true,"live":null}"#.to_string(),
@@ -178,6 +195,47 @@ fn answer(
             pull(&repo, &cfg, &site, &collection, page, notes)
         }
     }
+}
+
+/// Answer `status` or `publish` in workflow mode.
+pub fn workflow_answer<A: workflow::Api, C: workflow::Clock>(
+    o: &BTreeMap<String, Value>,
+    op: &str,
+    cfg: &Config,
+    site: &str,
+    pages: &mut workflow::Pages<A, C>,
+    wait: u64,
+    notes: &mut Vec<String>,
+) -> Result<Vec<String>, String> {
+    let placed = |ok_live: Option<String>| {
+        let mut pairs = vec![("ok", Value::Bool(true))];
+        if op == "status" {
+            pairs.push(("live", ok_live.map_or(Value::Null, Value::Str)));
+        }
+        pairs.push(("address", Value::Str(cfg.address(site))));
+        pairs.push(("host_id", Value::Str(cfg.host_id(site))));
+        json::to_string(&Value::Obj(
+            pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        ))
+    };
+    if op == "status" {
+        let (live, note) = pages.served()?.live(site);
+        if let Some(n) = note {
+            notes.push(n);
+        }
+        return Ok(vec![match live {
+            None => r#"{"ok":true,"live":null}"#.to_string(),
+            Some(d) => placed(Some(d)),
+        }]);
+    }
+    let dir = opt_text(o, "dir")?.ok_or("the request has no dir")?;
+    let dir = Path::new(dir);
+    if !config::plain_absolute(dir) {
+        return Err("the request's dir is not an absolute path".into());
+    }
+    let digest = opt_text(o, "digest")?.ok_or("the request has no digest")?;
+    workflow::publish(pages, site, dir, digest, opt_text(o, "from")?, wait)?;
+    Ok(vec![placed(None)])
 }
 
 /// The labels a site's form for one collection applies.
@@ -337,6 +395,44 @@ mod tests {
     fn no_work_folder_answers_ok_false() {
         let a = one(r#"{"v":1,"op":"status","site":"chat","copy":"pages","record":null}"#);
         assert!(a.contains("SITESYNC_PAGES_REPO"), "{a}");
+    }
+
+    #[test]
+    fn describe_refuses_a_bad_mode_setting() {
+        for pairs in [
+            vec![("SITESYNC_PAGES_MODE", "actions")],
+            vec![("SITESYNC_PAGES_MODE", "workflow")],
+            vec![
+                ("SITESYNC_PAGES_MODE", "workflow"),
+                ("SITESYNC_PAGES_WORKFLOW", "../pages.yml"),
+            ],
+            vec![
+                ("SITESYNC_PAGES_MODE", "workflow"),
+                ("SITESYNC_PAGES_WORKFLOW", "pages.yml"),
+                ("SITESYNC_PAGES_WAIT", "7200"),
+            ],
+            vec![
+                ("SITESYNC_PAGES_MODE", "workflow"),
+                ("SITESYNC_PAGES_WORKFLOW", "pages.yml"),
+                ("SITESYNC_PAGES_BRANCH", "gh-pages"),
+            ],
+        ] {
+            let e: BTreeMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let (l, _) = handle(r#"{"v":1,"op":"describe"}"#, &e);
+            assert!(l[0].contains(r#""ok":false"#), "{pairs:?}: {}", l[0]);
+            assert!(l[0].contains("SITESYNC_PAGES_"), "{}", l[0]);
+        }
+        let e: BTreeMap<String, String> = [
+            ("SITESYNC_PAGES_MODE", "workflow"),
+            ("SITESYNC_PAGES_WORKFLOW", "pages.yml"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        assert_eq!(handle(r#"{"v":1,"op":"describe"}"#, &e).0, vec![describe()]);
     }
 
     #[test]
