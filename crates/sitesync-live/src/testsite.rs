@@ -90,7 +90,14 @@ fn page(copy: &str, run: &str, forms: Option<&str>) -> String {
             r#"<meta name="sitesync-copy" content="pages">"#,
             &format!(r#"<meta name="sitesync-copy" content="{copy}">"#),
         )
-        .replace("RUN", run);
+        .replace("RUN", run)
+        // Claude keeps a page's <title> equal to the artifact's title, so
+        // the build carries the run's title, or the published digest would
+        // never match the build's.
+        .replace(
+            "<title>sitesync live test</title>",
+            &format!("<title>{}</title>", crate::harness::claude_title(run)),
+        );
     if let Some(f) = forms {
         p = p.replace("https://github.com/codekiln/sitesync/issues/new", f);
     }
@@ -189,6 +196,15 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_title_is_the_artifact_title_claude_keeps() {
+        let p = page("claude", "0a1b2c3d", None);
+        assert!(
+            p.contains("<title>sitesync live test 0a1b2c3d</title>"),
+            "{p}"
+        );
+    }
 
     #[test]
     fn the_seed_migration_replaces_earlier_seeded_rows_and_names_the_run() {

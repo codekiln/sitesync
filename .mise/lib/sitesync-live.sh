@@ -5,7 +5,7 @@
 
 sitesync_live() {
   local status=0
-  cargo run --release --locked --quiet -p sitesync-live -- "$@" || status=$?
+  cargo run --release --locked --quiet -p sitesync-live --bin sitesync-live -- "$@" || status=$?
   local state="${XDG_STATE_HOME:-$HOME/.local/state}/sitesync"
   if [[ -d $state ]]; then
     mise run --quiet live-ids:add "$state" >/dev/null
