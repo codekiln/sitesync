@@ -2,10 +2,11 @@
 //! reads what it deployed.
 //!
 //! The deploy workflow runs `sitesync-pages digests` on the folders it
-//! uploads and saves the output as an artifact named `sitesync-digests`.
-//! `status` finds the deployment Pages serves, checks that a run of the
-//! named workflow on the default branch made it, and answers the digest
-//! that run recorded for the site. `publish` uploads nothing: it waits
+//! uploads and saves the output as an artifact named
+//! `sitesync-digests-<attempt>`. `status` finds the deployment Pages
+//! serves, checks that the latest attempt of the newest successful run of
+//! the named workflow on the default branch made it, and answers the
+//! digest that attempt recorded for the site. `publish` uploads nothing: it waits
 //! until Pages serves a build with the planned digest. Every answer from
 //! GitHub is treated as hostile; a deployment that fails a check counts as
 //! unknown, never as trusted.
@@ -21,13 +22,27 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-/// The artifact the deploy workflow saves, and the file it holds.
+/// The start of the artifact's name the deploy workflow saves, and the
+/// file it holds. Each attempt of a run saves its own artifact,
+/// `sitesync-digests-<attempt>`.
 pub const ARTIFACT: &str = "sitesync-digests";
+/// How many of the workflow's newest runs the adapter reads.
+pub const RUNS: usize = 100;
+
+/// The artifact attempt `attempt` of a run saves.
+pub fn artifact_name(attempt: u64) -> String {
+    format!("{ARTIFACT}-{attempt}")
+}
+
+fn attempt_of(v: &Value) -> Option<u64> {
+    match field(v, "run_attempt") {
+        Value::Int(n) if *n > 0 => Some(*n as u64),
+        _ => None,
+    }
+}
 pub const ARTIFACT_FILE: &str = "sitesync-digests.json";
 /// The largest digests file the adapter reads.
 pub const MAX_DIGESTS: usize = 64 << 10;
-/// The account GitHub Actions deploys as.
-pub const ACTIONS: &str = "github-actions[bot]";
 /// How many of the newest deployments `status` looks through.
 pub const DEPLOYMENTS: usize = 30;
 /// Seconds between two looks while `publish` waits.
@@ -49,9 +64,10 @@ pub struct Resp {
 pub trait Api {
     /// `GET <path>`, the path relative to the API root and with its query.
     fn get(&mut self, path: &str) -> Result<Resp, String>;
-    /// The `sitesync-digests.json` file of a run's `sitesync-digests`
-    /// artifact, at most [`MAX_DIGESTS`] bytes plus one.
-    fn digests(&mut self, run: u64) -> Result<Vec<u8>, String>;
+    /// The `sitesync-digests.json` file of the artifact one attempt of a
+    /// run saved, `sitesync-digests-<attempt>`, at most [`MAX_DIGESTS`]
+    /// bytes plus one.
+    fn digests(&mut self, run: u64, attempt: u64) -> Result<Vec<u8>, String>;
 }
 
 /// Seconds and sleeping. The adapter uses [`SystemClock`]; tests count
@@ -153,7 +169,8 @@ impl Api for GhApi<'_> {
         })
     }
 
-    fn digests(&mut self, run: u64) -> Result<Vec<u8>, String> {
+    fn digests(&mut self, run: u64, attempt: u64) -> Result<Vec<u8>, String> {
+        let name = artifact_name(attempt);
         let dest = self.repo.temp_path("digests")?;
         fs::create_dir(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         let result = (|| {
@@ -161,7 +178,7 @@ impl Api for GhApi<'_> {
             let id = run.to_string();
             let repo = format!("{}/{}", self.cfg.owner, self.cfg.name);
             let out = self.repo.gh(&[
-                "run", "download", &id, "--repo", &repo, "--name", ARTIFACT, "--dir", &d,
+                "run", "download", &id, "--repo", &repo, "--name", &name, "--dir", &d,
             ])?;
             if !out.ok {
                 return Err(format!(
@@ -171,7 +188,7 @@ impl Api for GhApi<'_> {
             }
             let f = dest.join(ARTIFACT_FILE);
             let m = fs::symlink_metadata(&f)
-                .map_err(|_| format!("the {ARTIFACT} artifact holds no {ARTIFACT_FILE}"))?;
+                .map_err(|_| format!("the {name} artifact holds no {ARTIFACT_FILE}"))?;
             if !m.is_file() {
                 return Err(format!("{ARTIFACT_FILE} in the artifact is not a file"));
             }
@@ -355,10 +372,6 @@ fn id_of(v: &Value) -> Option<u64> {
     }
 }
 
-fn login(v: &Value) -> Option<&str> {
-    text(field(v, "creator"), "login")
-}
-
 /// A short, safe form of a value GitHub gave, for an error message.
 fn shown(s: &str) -> String {
     if !s.is_empty()
@@ -373,7 +386,8 @@ fn shown(s: &str) -> String {
 }
 
 /// The run a status's `log_url` names, when it has exactly the form
-/// `https://github.com/<owner>/<repo>/actions/runs/<digits>`.
+/// `https://github.com/<owner>/<repo>/actions/runs/<digits>`, optionally
+/// followed by `/job/<digits>`.
 pub fn run_of_link(url: &str, owner: &str, name: &str) -> Option<u64> {
     let rest = url.strip_prefix("https://github.com/")?;
     let mut parts = rest.split('/');
@@ -384,27 +398,36 @@ pub fn run_of_link(url: &str, owner: &str, name: &str) -> Option<u64> {
         parts.next()?,
         parts.next()?,
     );
-    if parts.next().is_some()
-        || !o.eq_ignore_ascii_case(owner)
+    let digits = |s: &str| !s.is_empty() && s.len() <= 19 && s.bytes().all(|b| b.is_ascii_digit());
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, _, _) => {}
+        (Some("job"), Some(job), None) if digits(job) => {}
+        _ => return None,
+    }
+    if !o.eq_ignore_ascii_case(owner)
         || !n.eq_ignore_ascii_case(name)
         || a != "actions"
         || r != "runs"
-        || id.is_empty()
-        || id.len() > 19
-        || !id.bytes().all(|b| b.is_ascii_digit())
+        || !digits(id)
     {
         return None;
     }
     id.parse().ok().filter(|n| *n > 0)
 }
 
-/// What the checks found for one run.
-#[derive(Debug, Clone)]
-enum RunCheck {
-    Trusted(BTreeMap<String, String>),
-    Untrusted(String),
-    /// The run is trusted but its digests cannot be read.
-    Unreadable(String),
+/// A time GitHub gave, when it has exactly the form
+/// `YYYY-MM-DDTHH:MM:SSZ`, so two such times compare as text.
+fn stamp(s: Option<&str>) -> Option<&str> {
+    let s = s?;
+    let ok = s.len() == 20
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 => b == b':',
+            19 => b == b'Z',
+            _ => b.is_ascii_digit(),
+        });
+    ok.then_some(s)
 }
 
 /// One run of the workflow on the default branch, newest first.
@@ -426,9 +449,10 @@ pub struct Pages<'a, A: Api, C: Clock> {
     /// When waiting for a `Retry-After` must end.
     deadline: u64,
     default_branch: Option<String>,
-    runs: HashMap<u64, RunCheck>,
-    /// The digests file of a run, read once.
-    files: HashMap<u64, Result<BTreeMap<String, String>, String>>,
+    /// The digests file of a run's attempt, read once.
+    files: HashMap<(u64, u64), Result<BTreeMap<String, String>, String>>,
+    /// Whether the check for a tag named like the default branch passed.
+    no_tag: bool,
 }
 
 impl<'a, A: Api, C: Clock> Pages<'a, A, C> {
@@ -442,8 +466,8 @@ impl<'a, A: Api, C: Clock> Pages<'a, A, C> {
             workflow: workflow.to_string(),
             deadline,
             default_branch: None,
-            runs: HashMap::new(),
             files: HashMap::new(),
+            no_tag: false,
         }
     }
 
@@ -515,6 +539,17 @@ impl<'a, A: Api, C: Clock> Pages<'a, A, C> {
     /// Refuse an environment that lets a branch other than `default` deploy.
     /// `Ok(false)` when the environment does not exist yet.
     fn check_environment(&mut self, default: &str) -> Result<bool, String> {
+        if !self.no_tag {
+            // A run for a tag named like the default branch reports that
+            // name as its head_branch.
+            let p = self.repo_path(&format!("/git/ref/tags/{default}"));
+            if self.get(&p)?.is_some() {
+                return Err(format!(
+                    "the repository has a tag named {default}, like its default branch, so a run for that tag would look like a run on the branch; delete or rename the tag"
+                ));
+            }
+            self.no_tag = true;
+        }
         let p = self.repo_path("/environments/github-pages");
         let Some(env) = self.get(&p)? else {
             return Ok(false);
@@ -602,7 +637,11 @@ impl<'a, A: Api, C: Clock> Pages<'a, A, C> {
         })
     }
 
-    /// Apply the deployment and run checks to the served deployment.
+    /// Apply the deployment and run checks to the served deployment. Who
+    /// created the deployment is not checked: GitHub attributes a Pages
+    /// deployment to the person whose push started the workflow. Trust
+    /// rests on what the deployments API alone cannot forge: the linked
+    /// run, when the deployment was made, and Pages' own status.
     fn check(&mut self, dep: &Value, id: u64, status: &Value) -> Result<Served, String> {
         let sha = text(dep, "sha").unwrap_or("");
         let unknown = |why: String| Served::Unknown {
@@ -611,15 +650,9 @@ impl<'a, A: Api, C: Clock> Pages<'a, A, C> {
         };
         let not = |why: &str| {
             unknown(format!(
-                "the deployment Pages serves is not trusted: {why}; sitesync trusts only a deployment a run of the deploy workflow on the default branch made"
+                "the deployment Pages serves is not trusted: {why}; sitesync trusts only a deployment made by the newest successful run of the deploy workflow on the default branch"
             ))
         };
-        if login(dep) != Some(ACTIONS) {
-            return Ok(not("GitHub Actions did not create it"));
-        }
-        if login(status) != Some(ACTIONS) {
-            return Ok(not("GitHub Actions did not mark it as succeeded"));
-        }
         if !sha40(sha) {
             return Ok(not("its commit is not 40 hexadecimal characters"));
         }
@@ -628,49 +661,80 @@ impl<'a, A: Api, C: Clock> Pages<'a, A, C> {
         else {
             return Ok(not("its status does not link a run of this repository"));
         };
-        let checked = match self.runs.get(&run) {
-            Some(c) => c.clone(),
-            None => {
-                let p = self.repo_path(&format!("/actions/runs/{run}"));
-                let Some(r) = self.get(&p)? else {
-                    return Ok(not("the run it links does not exist"));
-                };
-                if text(&r, "status") != Some("completed") {
-                    return Ok(Served::Pending {
-                        run,
-                        unknown: unknown_digest(&["pending", &id.to_string(), sha]),
-                    });
-                }
-                let c = self.check_run(&r, sha)?;
-                let c = match c {
-                    RunCheck::Trusted(_) => {
-                        let p = self.repo_path(&format!("/pages/deployments/{sha}"));
-                        match self.get(&p)? {
-                            Some(v) if text(&v, "status") == Some("succeed") => {
-                                self.digests_of(run)
-                            }
-                            _ => RunCheck::Untrusted(
-                                "Pages does not report the deployment as succeeded".into(),
-                            ),
-                        }
-                    }
-                    u => u,
-                };
-                self.runs.insert(run, c.clone());
-                c
-            }
+        // The run is read on every look, so a new attempt is never hidden
+        // behind an earlier answer.
+        let p = self.repo_path(&format!("/actions/runs/{run}"));
+        let Some(r) = self.get(&p)? else {
+            return Ok(not("the run it links does not exist"));
         };
-        Ok(match checked {
-            RunCheck::Trusted(digests) => Served::Trusted { run, digests },
-            RunCheck::Unreadable(why) => unknown(why),
-            RunCheck::Untrusted(why) => not(&why),
+        if text(&r, "status") != Some("completed") {
+            return Ok(Served::Pending {
+                run,
+                unknown: unknown_digest(&["pending", &id.to_string(), sha]),
+            });
+        }
+        if let Some(why) = self.run_problem(&r, sha)? {
+            return Ok(not(&why));
+        }
+        let Some(attempt) = attempt_of(&r) else {
+            return Ok(not("its run has no attempt number"));
+        };
+        let (began, ended) = (
+            stamp(text(&r, "run_started_at")),
+            stamp(text(&r, "updated_at")),
+        );
+        let within = |t: Option<&str>| matches!((began, t, ended), (Some(b), Some(m), Some(e)) if b <= m && m <= e);
+        if !within(stamp(text(dep, "created_at"))) {
+            return Ok(not(
+                "it was not made while the latest attempt of the run it links was running",
+            ));
+        }
+        if !within(stamp(text(status, "created_at"))) {
+            return Ok(not(
+                "its success status was not set while the latest attempt of the run it links was running",
+            ));
+        }
+        let runs = self.recent_runs()?;
+        let newest = runs.iter().find(|r| {
+            text(r, "status") == Some("completed")
+                && text(r, "conclusion") == Some("success")
+                && matches!(text(r, "event"), Some("push" | "workflow_dispatch"))
+        });
+        if newest.and_then(id_of) != Some(run) {
+            return Ok(not(
+                "the run it links is not the newest successful run of the workflow on the default branch",
+            ));
+        }
+        let began = began.unwrap_or_default();
+        if runs.iter().any(|o| {
+            id_of(o) != Some(run)
+                && attempt_of(o).is_some_and(|a| a > 1)
+                && stamp(text(o, "run_started_at")).is_some_and(|t| t > began)
+        }) {
+            return Ok(not(
+                "an older run of the workflow was run again after it, so Pages may serve that run's build",
+            ));
+        }
+        if !self.pages_succeeded(sha)? {
+            return Ok(not("Pages does not report the deployment as succeeded"));
+        }
+        Ok(match self.digests_of(run, attempt) {
+            Ok(digests) => Served::Trusted { run, digests },
+            Err(why) => unknown(why),
         })
     }
 
-    fn check_run(&mut self, r: &Value, sha: &str) -> Result<RunCheck, String> {
+    /// Why a completed run cannot have made a trusted deployment of `sha`.
+    fn run_problem(&mut self, r: &Value, sha: &str) -> Result<Option<String>, String> {
         let default = self.default_branch()?;
         let want = format!(".github/workflows/{}", self.workflow);
-        let why = if text(r, "path") != Some(want.as_str()) {
+        let path_ok = text(r, "path").is_some_and(|p| {
+            p == want
+                || p.strip_prefix(want.as_str()).is_some_and(|rest| {
+                    rest == format!("@{default}") || rest == format!("@refs/heads/{default}")
+                })
+        });
+        Ok(if !path_ok {
             Some(format!("its run is not a run of {want}"))
         } else if text(r, "head_branch") != Some(default.as_str()) {
             Some(format!("its run is not on the default branch, {default}"))
@@ -682,30 +746,54 @@ impl<'a, A: Api, C: Clock> Pages<'a, A, C> {
             Some("its run did not succeed".to_string())
         } else {
             None
-        };
-        Ok(match why {
-            Some(w) => RunCheck::Untrusted(w),
-            None => RunCheck::Trusted(BTreeMap::new()),
         })
     }
 
-    /// The digests a trusted run recorded.
-    fn digests_of(&mut self, run: u64) -> RunCheck {
-        let got = match self.files.get(&run) {
+    /// The newest runs of the workflow on the default branch, newest
+    /// created first.
+    fn recent_runs(&mut self) -> Result<Vec<Value>, String> {
+        let default = self.default_branch()?;
+        let p = self.repo_path(&format!(
+            "/actions/workflows/{}/runs?branch={default}&per_page={RUNS}",
+            self.workflow
+        ));
+        let Some(v) = self.get(&p)? else {
+            return Ok(Vec::new());
+        };
+        match field(&v, "workflow_runs") {
+            Value::Arr(runs) => Ok(runs.clone()),
+            _ => Err("GitHub gave the workflow's runs in an unexpected form".into()),
+        }
+    }
+
+    /// Whether Pages' own record of the deployment of `sha` says it
+    /// succeeded. Only Pages sets it.
+    fn pages_succeeded(&mut self, sha: &str) -> Result<bool, String> {
+        let p = self.repo_path(&format!("/pages/deployments/{sha}"));
+        Ok(matches!(self.get(&p)?, Some(v) if text(&v, "status") == Some("succeed")))
+    }
+
+    /// The digests one attempt of a trusted run recorded, or why they
+    /// cannot be read.
+    fn digests_of(&mut self, run: u64, attempt: u64) -> Result<BTreeMap<String, String>, String> {
+        let got = match self.files.get(&(run, attempt)) {
             Some(g) => g.clone(),
             None => {
-                let g = self.api.digests(run).and_then(|b| read_digests(&b));
-                self.files.insert(run, g.clone());
+                let g = self
+                    .api
+                    .digests(run, attempt)
+                    .and_then(|b| read_digests(&b));
+                self.files.insert((run, attempt), g.clone());
                 g
             }
         };
-        match got {
-            Ok(d) => RunCheck::Trusted(d),
-            Err(e) => RunCheck::Unreadable(format!(
-                "the {ARTIFACT} artifact of run {} cannot be read ({e}); it may have expired, so run the deploy workflow again",
+        got.map_err(|e| {
+            format!(
+                "the {} artifact of run {} cannot be read ({e}); it may have expired, so run the deploy workflow again",
+                artifact_name(attempt),
                 self.run_link(run)
-            )),
-        }
+            )
+        })
     }
 
     /// The newest run of the workflow for the default branch's tip, if any.
@@ -885,11 +973,20 @@ mod tests {
             ok("https://github.com/Sam/Reading-List/actions/runs/7"),
             Some(7)
         );
+        assert_eq!(
+            ok("https://github.com/sam/reading-list/actions/runs/12345/job/678"),
+            Some(12345)
+        );
         for bad in [
             "https://example.com/actions/runs/12345",
             "https://example.com/sam/reading-list/actions/runs/12345",
             "https://github.com/sam/reading-list/actions/runs/12a45",
-            "https://github.com/sam/reading-list/actions/runs/12345/job/1",
+            "https://github.com/sam/reading-list/actions/runs/12345/job/",
+            "https://github.com/sam/reading-list/actions/runs/12345/job/1a",
+            "https://github.com/sam/reading-list/actions/runs/12345/job/1/x",
+            "https://github.com/sam/reading-list/actions/runs/12345/jobs/1",
+            "https://github.com/sam/reading-list/actions/runs/12345/attempts/2",
+            "https://github.com/sam/reading-list/actions/runs/12345/",
             "https://github.com/sam/reading-list/actions/runs/",
             "https://github.com/eve/reading-list/actions/runs/1",
             "http://github.com/sam/reading-list/actions/runs/1",
@@ -942,6 +1039,8 @@ mod tests {
     struct FakeApi {
         answers: HashMap<String, Vec<Resp>>,
         calls: HashMap<String, usize>,
+        /// A path whose answer follows how often another path was asked.
+        follows: HashMap<String, String>,
         files: HashMap<u64, Vec<u8>>,
         downloads: usize,
     }
@@ -970,14 +1069,22 @@ mod tests {
         fn get(&mut self, path: &str) -> Result<Resp, String> {
             let n = self.calls.entry(path.to_string()).or_default();
             *n += 1;
-            let list = self
-                .answers
-                .get(path)
-                .ok_or(format!("no answer for {path}"))?;
-            Ok(list[(*n - 1).min(list.len() - 1)].clone())
+            let mut n = *n;
+            if let Some(leader) = self.follows.get(path) {
+                n = self.count(leader).max(1);
+            }
+            let Some(list) = self.answers.get(path) else {
+                return Ok(Resp {
+                    status: 404,
+                    retry_after: None,
+                    body: b"{}".to_vec(),
+                });
+            };
+            Ok(list[(n - 1).min(list.len() - 1)].clone())
         }
-        fn digests(&mut self, run: u64) -> Result<Vec<u8>, String> {
+        fn digests(&mut self, run: u64, attempt: u64) -> Result<Vec<u8>, String> {
             self.downloads += 1;
+            assert_eq!(attempt, 1);
             self.files
                 .get(&run)
                 .cloned()
@@ -1004,6 +1111,8 @@ mod tests {
 
     const R: &str = "repos/sam/reading-list";
     const DEPS: &str = "repos/sam/reading-list/deployments?environment=github-pages&per_page=30";
+    const NEWEST: &str =
+        "repos/sam/reading-list/actions/workflows/pages.yml/runs?branch=main&per_page=100";
 
     fn d(c: char) -> String {
         format!("sha256:{}", c.to_string().repeat(64))
@@ -1021,13 +1130,14 @@ mod tests {
             api.body(
                 &format!("{R}/deployments/{id}/statuses?per_page=1"),
                 &format!(
-                    r#"[{{"state":"success","creator":{{"login":"github-actions[bot]"}},"log_url":"https://github.com/sam/reading-list/actions/runs/{run}"}}]"#
+                    r#"[{{"state":"success","created_at":"2026-12-14T10:0{id}:40Z","creator":{{"login":"sam"}},"log_url":"https://github.com/sam/reading-list/actions/runs/{run}/job/{}"}}]"#,
+                    run + 7000
                 ),
             );
             api.body(
                 &format!("{R}/actions/runs/{run}"),
                 &format!(
-                    r#"{{"path":".github/workflows/pages.yml","head_branch":"main","head_sha":"{}","event":"push","status":"completed","conclusion":"success"}}"#,
+                    r#"{{"path":".github/workflows/pages.yml","head_branch":"main","head_sha":"{}","event":"push","status":"completed","conclusion":"success","run_attempt":1,"run_started_at":"2026-12-14T10:0{id}:00Z","updated_at":"2026-12-14T10:0{id}:50Z"}}"#,
                     sha(*c)
                 ),
             );
@@ -1044,7 +1154,7 @@ mod tests {
             .iter()
             .map(|(id, c)| {
                 format!(
-                    r#"{{"id":{id},"sha":"{}","creator":{{"login":"github-actions[bot]"}}}}"#,
+                    r#"{{"id":{id},"sha":"{}","created_at":"2026-12-14T10:0{id}:30Z","creator":{{"login":"sam"}}}}"#,
                     sha(*c)
                 )
             })
@@ -1068,6 +1178,22 @@ mod tests {
         );
         let lists: Vec<Resp> = served.iter().map(|l| ok200(&deps(&mut api, l))).collect();
         api.set(DEPS, lists);
+        // The newest successful run is the one that made the newest
+        // deployment the list shows at the time.
+        let newest: Vec<Resp> = served
+            .iter()
+            .map(|l| {
+                ok200(&match l.first() {
+                    Some((id, _)) => format!(
+                        r#"{{"workflow_runs":[{{"id":{},"event":"push","status":"completed","conclusion":"success","run_attempt":1,"run_started_at":"2026-12-14T10:0{id}:00Z"}}]}}"#,
+                        id + 100
+                    ),
+                    None => r#"{"workflow_runs":[]}"#.to_string(),
+                })
+            })
+            .collect();
+        api.set(NEWEST, newest);
+        api.follows.insert(NEWEST.to_string(), DEPS.to_string());
         api.body(
             &format!("{R}/branches/main"),
             &format!(r#"{{"commit":{{"sha":"{}"}}}}"#, sha(tip)),
@@ -1112,8 +1238,8 @@ mod tests {
         wait(&mut api, &mut clock, &d('a'), Some(&d('b')), 240).unwrap();
         assert_eq!(clock.sleeps, [15, 15, 15]);
         assert_eq!(api.count(DEPS), 4);
-        // Run 101's checks and digests were read once, not on every look.
-        assert_eq!(api.count(&format!("{R}/actions/runs/101")), 1);
+        // Each run is read on every look, but its digests only once.
+        assert_eq!(api.count(&format!("{R}/actions/runs/101")), 3);
         assert_eq!(api.downloads, 2);
     }
 

@@ -8,7 +8,7 @@
 ## 2. The digests command
 
 - [x] 2.1 Add `sitesync-pages digests <site>=<folder> …` in `main.rs`, using `sitesync_sdk::digest::digest_folder` and refusing a site name the manifest would refuse; verify that its digest equals `plan`'s for the same folder, with a test named `a_digests_site_name_with_a_slash_is_refused`.
-- [x] 2.2 Read a downloaded `sitesync-digests` file with the strict JSON reader, at most 64 KiB; verify with tests named `a_digests_file_with_a_duplicate_key_is_refused`, `a_digests_file_with_a_bad_digest_is_refused` and `an_oversized_digests_file_is_refused`.
+- [x] 2.2 Read a downloaded `sitesync-digests.json` file with the strict JSON reader, at most 64 KiB; verify with tests named `a_digests_file_with_a_duplicate_key_is_refused`, `a_digests_file_with_a_bad_digest_is_refused` and `an_oversized_digests_file_is_refused`.
 
 ## 3. Status from the served run
 

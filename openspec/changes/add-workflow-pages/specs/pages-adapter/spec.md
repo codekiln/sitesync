@@ -31,7 +31,7 @@ The adapter SHALL publish in branch mode unless `SITESYNC_PAGES_MODE` is `workfl
 
 ### Requirement: Workflow mode refuses a repository it cannot trust
 
-In workflow mode, `status` and `publish` SHALL refuse a repository whose Pages `build_type` is not `workflow`, and one whose `github-pages` environment lets a branch other than the default branch deploy. When the repository has no Pages site, `status` SHALL answer `live: null` and `publish` SHALL refuse, naming the setting to turn on.
+In workflow mode, `status` and `publish` SHALL refuse a repository whose Pages `build_type` is not `workflow`, one whose `github-pages` environment lets a branch other than the default branch or a tag deploy, and one with a tag named like the default branch. When the repository has no Pages site, `status` SHALL answer `live: null` and `publish` SHALL refuse, naming the setting to turn on.
 
 #### Scenario: A repository that deploys from a branch
 
@@ -43,6 +43,11 @@ In workflow mode, `status` and `publish` SHALL refuse a repository whose Pages `
 - **WHEN** the `github-pages` environment has no deployment branch policy, or one that allows a branch other than the default branch
 - **THEN** `status` answers `ok:false` and names the environment setting
 
+#### Scenario: A tag named like the default branch
+
+- **WHEN** `GET repos/sam/reading-list/git/ref/tags/main` finds a tag and `main` is the default branch
+- **THEN** `status` answers `ok:false` and names the tag
+
 #### Scenario: Pages is turned off
 
 - **WHEN** `GET repos/sam/reading-list/pages` answers 404
@@ -50,7 +55,7 @@ In workflow mode, `status` and `publish` SHALL refuse a repository whose Pages `
 
 ### Requirement: The workflow records the digests it deployed
 
-The adapter SHALL provide a `sitesync-pages digests` command that takes `site=folder` pairs, digests each folder as sitesync digests a build, and writes one JSON object of site names to digests. A workflow run SHALL save that output as an artifact named `sitesync-digests`, and the adapter SHALL read only that artifact of a run, at most 64 KiB, with the strict JSON reader.
+The adapter SHALL provide a `sitesync-pages digests` command that takes `site=folder` pairs, digests each folder as sitesync digests a build, and writes one JSON object of site names to digests. A workflow run SHALL save that output as an artifact named `sitesync-digests-<run_attempt>` holding `sitesync-digests.json`, and the adapter SHALL read only the artifact of the run attempt it trusts, at most 64 KiB, with the strict JSON reader.
 
 #### Scenario: Two sites in one upload
 
@@ -68,7 +73,7 @@ In workflow mode, `status` SHALL find the deployment Pages serves: among the 30 
 
 #### Scenario: The site is live
 
-- **WHEN** the served deployment is trusted and its run's `sitesync-digests` gives `reading-list` `sha256:aa…`
+- **WHEN** the served deployment is trusted and its run's digests give `reading-list` `sha256:aa…`
 - **THEN** `status` for `reading-list` answers `live` `sha256:aa…`
 
 #### Scenario: The run did not deploy this site
@@ -88,26 +93,26 @@ In workflow mode, `status` SHALL find the deployment Pages serves: among the 30 
 
 #### Scenario: The digests artifact expired
 
-- **WHEN** the served run's `sitesync-digests` artifact can no longer be downloaded
+- **WHEN** the served run attempt's digests artifact can no longer be downloaded
 - **THEN** `status` answers a digest no build has and a note saying to run the workflow again
 
-### Requirement: Only deployments by GitHub Actions are trusted
+### Requirement: Only deployments a trusted run made are trusted
 
-A served deployment SHALL be trusted only when it and its `success` status were created by `github-actions[bot]`, its `sha` is 40 hexadecimal characters, its status links a run as `https://github.com/<owner>/<repo>/actions/runs/<digits>`, the run passes the run checks, and `GET repos/<owner>/<repo>/pages/deployments/<sha>` answers `succeed`. A deployment that fails a check SHALL count as unknown, never as an error.
+A served deployment SHALL be trusted only when its `sha` is 40 hexadecimal characters, its `success` status links a run as `https://github.com/<owner>/<repo>/actions/runs/<digits>` optionally followed by `/job/<digits>`, the run passes the run checks and the timing checks, and `GET repos/<owner>/<repo>/pages/deployments/<sha>` answers `succeed`. Who created the deployment or its statuses SHALL NOT count. A deployment that fails a check SHALL count as unknown, never as an error.
 
-#### Scenario: A deployment made by hand
+#### Scenario: A deployment attributed to the person who pushed
 
-- **WHEN** the served deployment's creator is a person
-- **THEN** `status` answers a digest no build has
+- **WHEN** every check passes and the deployment's and its statuses' creator is the person whose push started the run
+- **THEN** the deployment is trusted
 
-#### Scenario: A success status added by hand
+#### Scenario: A link to a run's job
 
-- **WHEN** a deployment made by `github-actions[bot]` has a `success` status whose creator is a person
-- **THEN** the deployment is not trusted
+- **WHEN** the status's `log_url` is `https://github.com/sam/reading-list/actions/runs/12345/job/678`
+- **THEN** the run id is `12345`
 
 #### Scenario: A link that is not a run
 
-- **WHEN** the status's `log_url` is `https://example.com/actions/runs/12345`, or its run id holds a character other than a digit
+- **WHEN** the status's `log_url` is `https://example.com/actions/runs/12345`, its run id holds a character other than a digit, or it ends in anything other than `/job/<digits>`
 - **THEN** the deployment is not trusted
 
 #### Scenario: Pages did not finish the deployment
@@ -115,9 +120,33 @@ A served deployment SHALL be trusted only when it and its `success` status were 
 - **WHEN** every other check passes and the Pages deployment status for the `sha` is `deployment_failed`
 - **THEN** the deployment is not trusted
 
+### Requirement: A trusted deployment was made by the newest run while it ran
+
+A deployment SHALL pass the timing checks only when its `created_at` and its `success` status's `created_at` lie between the linked run's `run_started_at` and `updated_at`, all of the form `YYYY-MM-DDTHH:MM:SSZ`; the run is the newest completed, successful `push` or `workflow_dispatch` run among the 100 newest runs of the workflow on the default branch; and no other of those runs has an attempt after the first that started later than the linked run.
+
+#### Scenario: A hand-made deployment replays an older run
+
+- **WHEN** a deployment and `success` status made by hand link a genuine run for the same `sha` that ended before the deployment was created
+- **THEN** the deployment is not trusted
+
+#### Scenario: A success status added after the run
+
+- **WHEN** a real deployment of an older run is given a new `success` status by hand after that run ended
+- **THEN** the deployment is not trusted
+
+#### Scenario: An older run run again
+
+- **WHEN** an older run of the workflow was re-run, and its attempt started after the linked run started
+- **THEN** the deployment is not trusted
+
+#### Scenario: A newer run has succeeded since
+
+- **WHEN** the served deployment links a run, and a newer run of the workflow on the default branch has succeeded
+- **THEN** the deployment is not trusted
+
 ### Requirement: Only runs of the named workflow on the default branch are trusted
 
-A run SHALL pass the run checks only when its `path` is exactly `.github/workflows/<SITESYNC_PAGES_WORKFLOW>`, its `head_branch` is the default branch, its `head_sha` is the deployment's `sha`, its event is `push` or `workflow_dispatch`, and its conclusion is `success`.
+A run SHALL pass the run checks only when its `path` is `.github/workflows/<SITESYNC_PAGES_WORKFLOW>`, alone or followed by `@<default branch>` or `@refs/heads/<default branch>`, its `head_branch` is the default branch, its `head_sha` is the deployment's `sha`, its event is `push` or `workflow_dispatch`, and its conclusion is `success`.
 
 #### Scenario: A run of another workflow
 

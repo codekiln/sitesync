@@ -383,6 +383,36 @@ fn api_key(path: &str) -> String {
         .collect()
 }
 
+/// When every stand-in run started and last changed, and a time between.
+pub const RUN_START: &str = "2026-12-14T10:00:00Z";
+pub const RUN_MIDDLE: &str = "2026-12-14T10:00:30Z";
+pub const RUN_END: &str = "2026-12-14T10:01:00Z";
+
+/// The path of the workflow's newest runs on `main`, newest created first.
+pub const NEWEST_SUCCESS: &str =
+    "repos/sam/reading-list/actions/workflows/pages.yml/runs?branch=main&per_page=100";
+
+/// One run as the runs list gives it.
+pub fn run_item(id: u64, conclusion: &str, attempt: u64, started: &str) -> String {
+    format!(
+        r#"{{"id":{id},"event":"push","status":"completed","conclusion":"{conclusion}","run_attempt":{attempt},"run_started_at":"{started}"}}"#
+    )
+}
+
+/// The runs list holding `items`, newest created first.
+pub fn runs_json(items: &[String]) -> String {
+    format!(
+        r#"{{"total_count":{},"workflow_runs":[{}]}}"#,
+        items.len(),
+        items.join(",")
+    )
+}
+
+/// The answer listing `run` as the newest successful run.
+pub fn newest_success_json(run: u64) -> String {
+    runs_json(&[run_item(run, "success", 1, RUN_START)])
+}
+
 /// One deployment as GitHub lists it.
 pub struct Dep {
     pub id: u64,
@@ -390,19 +420,24 @@ pub struct Dep {
     pub creator: String,
     pub state: String,
     pub status_creator: String,
+    pub created_at: String,
+    pub status_created_at: String,
     pub log_url: String,
 }
 
 impl Dep {
-    /// A deployment GitHub Actions made and marked as succeeded for `run`.
+    /// A deployment that run `run` made and marked as succeeded. GitHub
+    /// names the person whose push started the run as its creator.
     pub fn good(id: u64, sha: &str, run: u64) -> Dep {
         Dep {
             id,
             sha: sha.to_string(),
-            creator: "github-actions[bot]".into(),
+            creator: "sam".into(),
             state: "success".into(),
-            status_creator: "github-actions[bot]".into(),
-            log_url: format!("https://github.com/sam/reading-list/actions/runs/{run}"),
+            status_creator: "sam".into(),
+            created_at: RUN_MIDDLE.into(),
+            status_created_at: "2026-12-14T10:00:40Z".into(),
+            log_url: format!("https://github.com/sam/reading-list/actions/runs/{run}/job/{run}7"),
         }
     }
 }
@@ -458,9 +493,10 @@ impl World {
                 ),
                 200,
                 &format!(
-                    r#"[{{"id":{},"state":"{}","creator":{{"login":"{}"}},"log_url":"{}"}}]"#,
+                    r#"[{{"id":{},"state":"{}","created_at":"{}","creator":{{"login":"{}"}},"log_url":"{}"}}]"#,
                     d.id + 5000,
                     d.state,
+                    d.status_created_at,
                     d.status_creator,
                     d.log_url
                 ),
@@ -470,8 +506,8 @@ impl World {
             .iter()
             .map(|d| {
                 format!(
-                    r#"{{"id":{},"sha":"{}","ref":"main","environment":"github-pages","creator":{{"login":"{}"}}}}"#,
-                    d.id, d.sha, d.creator
+                    r#"{{"id":{},"sha":"{}","ref":"main","environment":"github-pages","created_at":"{}","creator":{{"login":"{}"}}}}"#,
+                    d.id, d.sha, d.created_at, d.creator
                 )
             })
             .collect();
@@ -493,7 +529,7 @@ impl World {
             &format!("repos/sam/reading-list/actions/runs/{id}"),
             200,
             &format!(
-                r#"{{"id":{id},"path":"{path}","head_branch":"{branch}","head_sha":"{sha}","event":"push","status":"completed","conclusion":"{conclusion}"}}"#
+                r#"{{"id":{id},"path":"{path}","head_branch":"{branch}","head_sha":"{sha}","event":"push","status":"completed","conclusion":"{conclusion}","run_attempt":1,"run_started_at":"{RUN_START}","updated_at":"{RUN_END}"}}"#
             ),
         );
     }
@@ -512,7 +548,13 @@ impl World {
         fs::write(self.home.join("runs").join(format!("{id}.json")), body).unwrap();
     }
 
+    /// Name `run` as the newest successful run of the workflow on `main`.
+    pub fn newest_success(&self, run: u64) {
+        self.answer(NEWEST_SUCCESS, 200, &newest_success_json(run));
+    }
+
     /// A trusted deployment of `sha` by run `run`, recording `digests`.
+    /// The caller names the newest successful run.
     pub fn trusted(&self, dep: u64, sha: &str, run: u64, digests: &str) -> Dep {
         self.run(run, ".github/workflows/pages.yml", "main", sha, "success");
         self.pages_status(sha, "succeed");

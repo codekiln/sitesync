@@ -78,6 +78,7 @@ fn apply_waits_for_the_workflow_and_records_what_it_deployed() {
         r#"{"home":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
     );
     w.deployments(&[old]);
+    w.newest_success(301);
 
     let cfg = w.root.join("cfg");
     fs::create_dir_all(&cfg).unwrap();
@@ -126,6 +127,7 @@ fn apply_waits_for_the_workflow_and_records_what_it_deployed() {
         1,
         &later,
     );
+    w.answer_later(NEWEST_SUCCESS, 1, &newest_success_json(302));
     w.tip_run(&sha('b'), Some((302, "completed", "success")));
 
     let apply = run(
