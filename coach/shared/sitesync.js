@@ -367,19 +367,29 @@ export function createSitesync(env) {
     } catch {
       ns = null;
     }
-    if (!ns || typeof ns !== "object") return null;
+    if (!ns || (typeof ns !== "object" && typeof ns !== "function")) return null;
     const fn = (k) => typeof ns[k] === "function";
     const run = (call) => guarded(site, name, f.needs, call);
     switch (f.needs) {
       case "ai":
-        if (!fn("create")) return null;
+        // `sample` is itself the function: sample(input, opts) -> {text, truncated}.
+        // It keeps no memory and takes no separate instructions, so the
+        // feature's instructions and the readers' rows lead the first user
+        // message of every call.
+        if (typeof ns !== "function") return null;
         return {
           async chat(messages, { onText, signal, context } = {}) {
             const msgs = checkMessages(messages);
             const system = await site.instructions(name);
-            const r = await run(() =>
-              ns.create({ system: context ? `${system}\n\n${context}` : system, messages: msgs, signal }),
-            );
+            const lead = context ? `${system}\n\n${context}` : system;
+            const input =
+              msgs[0].role === "user"
+                ? [{ role: "user", content: `${lead}\n\n---\n\n${msgs[0].content}` }, ...msgs.slice(1)]
+                : [{ role: "user", content: lead }, ...msgs];
+            const opts = { cache: false };
+            if (signal) opts.signal = signal;
+            if (onText) opts.onText = (u) => onText({ text: String((u && u.text) ?? "") });
+            const r = await run(() => ns(input, opts));
             const text = answerText(r);
             const truncated = !!(r && (r.truncated === true || r.stop_reason === "max_tokens"));
             if (onText) onText({ text });
@@ -407,25 +417,30 @@ export function createSitesync(env) {
             if (fn("stop")) ns.stop();
           },
           onState(cb) {
-            if (fn("onState")) return ns.onState((s) => cb(String(s)));
+            // The host passes {state, reason}; the page gets the state's name.
+            if (fn("onState")) return ns.onState((s) => cb(String(s && typeof s === "object" ? s.state : s)));
             return undefined;
           },
         };
-      case "dictation":
+      case "dictation": {
+        // start() takes no options; text arrives through onPartial and
+        // onFinal listeners, registered once, each with {text}.
         if (!fn("start")) return null;
+        const listen = { onPartial: null, onFinal: null };
+        const textOf = (u) => String(u && typeof u === "object" ? (u.text ?? "") : (u ?? ""));
+        if (fn("onPartial")) ns.onPartial((u) => listen.onPartial && listen.onPartial(textOf(u)));
+        if (fn("onFinal")) ns.onFinal((u) => listen.onFinal && listen.onFinal(textOf(u)));
         return {
           start({ onPartial, onFinal } = {}) {
-            return run(() =>
-              ns.start({
-                onPartial: (t) => onPartial && onPartial(String(t)),
-                onFinal: (t) => onFinal && onFinal(String(t)),
-              }),
-            ).then(() => undefined);
+            listen.onPartial = onPartial || null;
+            listen.onFinal = onFinal || null;
+            return run(() => ns.start()).then(() => undefined);
           },
           stop() {
             if (fn("stop")) ns.stop();
           },
         };
+      }
       case "upload":
         if (!fn("upload")) return null;
         return {
