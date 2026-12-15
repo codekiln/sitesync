@@ -235,10 +235,9 @@ pub fn cursor_of(c: Option<&str>) -> Result<(bool, i64), String> {
     match c {
         None => Ok((true, 0)),
         Some(c) => {
-            let (flag, rest) = c.split_at(c.len().min(1));
-            let whole = match flag {
-                "1" => true,
-                "0" => false,
+            let (whole, rest) = match (c.strip_prefix('1'), c.strip_prefix('0')) {
+                (Some(rest), _) => (true, rest),
+                (_, Some(rest)) => (false, rest),
                 _ => return Err(bad()),
             };
             if rest.is_empty() || rest.len() > 6 || !rest.bytes().all(|b| b.is_ascii_digit()) {
@@ -504,5 +503,12 @@ mod tests {
         }
         assert_eq!(cursor_of(Some("025")).unwrap(), (false, 25));
         assert_eq!(cursor_of(None).unwrap(), (true, 0));
+    }
+
+    #[test]
+    fn a_cursor_that_starts_with_a_multibyte_character_is_refused() {
+        for c in ["é5", "€1", "😀"] {
+            assert!(cursor_of(Some(c)).is_err(), "{c}");
+        }
     }
 }
