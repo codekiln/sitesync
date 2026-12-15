@@ -39,12 +39,17 @@ The adapter SHALL answer a `skipped` line, and keep the read complete, for a row
 
 ### Requirement: Restore writes only the collection's list in each reader's document
 
-`restore` SHALL read the documents with `db_list`, and for each reader SHALL write only the field named for the collection in `readers/<author id>` with a `merge` operation, holding the reader's present rows of the collection followed by the restored rows with their row ids, times and fields. It SHALL give `ifVersion` from the read for a document that exists and none for one that does not.
+`restore` SHALL read the documents with `db_list`, and for each reader SHALL write only the field named for the collection in `readers/<author id>` with a `merge` operation, holding only the restored rows with their row ids, times and fields. It SHALL give `ifVersion` from the read for a document that exists and none for one that does not. It SHALL answer `ok:false`, and ask for no `db_write`, when the read shows a reader's document already holds the collection's field.
 
 #### Scenario: A reader's document also holds another collection
 
 - **WHEN** `readers/r1` holds `messages` and `presence`, and `messages` is restored
 - **THEN** the write changes only `messages`
+
+#### Scenario: A reader's list already exists
+
+- **WHEN** a row to restore belongs to `r1`, and the read shows `readers/r1` holds a `messages` field
+- **THEN** the adapter answers `ok:false` and asks for no `db_write`
 
 #### Scenario: A document created between read and write
 

@@ -1,12 +1,12 @@
 ## Purpose
 
-Put back the rows git holds from one copy onto that copy's host after the host lost them, without making the host the record for anything git already holds, without bringing back a row a reader removed, and without touching rows the host still has.
+Put back the rows git holds from one copy onto that copy's host after the host lost them, without making the host the record for anything git already holds, without bringing back a row a reader removed, and without touching rows the host still has. Restore is the one request that writes rows into a host's store, and it writes only rows a pull brought from that same copy.
 
 ## ADDED Requirements
 
 ### Requirement: Restore is planned for one copy
 
-`sitesync plan --restore COPY` SHALL read every collection the copy can write through its adapter, as `pull` does but without file bytes, and SHALL plan a `restore` step per collection listing the rows in git whose host is that copy and that the host lacks, with a digest of the rows the host holds. It SHALL refuse a copy whose adapter does not describe `restore`, and SHALL print the number of rows per author.
+`sitesync plan --restore COPY` SHALL read every collection the copy can write through its adapter, as `pull` does but without file bytes, and SHALL plan a `restore` step per collection listing the rows in git whose host is that copy and that the host lacks, with a digest of the rows the host holds and the `host_id` of the copy's record. It SHALL refuse a copy whose adapter does not describe `restore`.
 
 #### Scenario: A cleared database
 
@@ -23,6 +23,15 @@ Put back the rows git holds from one copy onto that copy's host after the host l
 - **WHEN** the adapter answers a collection's read with `complete: false`
 - **THEN** the plan holds no step for that collection and says why
 
+### Requirement: The restore plan shows every row
+
+`plan --restore` SHALL print the copy record's `address` and `host_id`, then every row each `restore` step would write, with its id, author id, time and fields.
+
+#### Scenario: Twelve rows to restore
+
+- **WHEN** the plan holds a `restore` step for `claude` and `messages` with 12 rows
+- **THEN** it prints the artifact the record names and each of the 12 rows
+
 ### Requirement: Restore runs only when git holds everything the host holds
 
 `plan --restore` SHALL plan a collection only when every row the host holds for it is in git with the same fields, and SHALL otherwise say to pull first. For a `state` collection it SHALL plan only when the host holds no row of the collection at all.
@@ -37,14 +46,42 @@ Put back the rows git holds from one copy onto that copy's host after the host l
 - **WHEN** git holds 5 `reactions` rows from `claude` and the host holds 1 of them
 - **THEN** the plan holds no step for `reactions` and says the host still holds rows of it
 
+### Requirement: Restore never fills a gap in a list that exists
+
+`plan --restore` SHALL plan a reader's rows of a collection only when the host holds no document for that reader, or the reader's document holds no field for that collection. It SHALL leave out every row of a reader whose list for the collection exists on the host, even when git holds rows that list lacks, and SHALL say how many readers it left out.
+
+#### Scenario: A reader deleted one of their messages
+
+- **WHEN** git holds `claude:r1-m1` and `claude:r1-m2`, and the host's `readers/r1` holds a `messages` list with only `m1`
+- **THEN** the plan holds no row of reader `r1` and says one reader's list still exists
+
+#### Scenario: One reader's document is gone
+
+- **WHEN** the host has no `readers/r2` and git holds 3 `messages` rows of `r2` from `claude`
+- **THEN** the plan holds those 3 rows
+
 ### Requirement: Restore sends only the copy's own rows
 
-A `restore` request SHALL hold only rows whose host is the restored copy, with their host ids, author ids, times and fields exactly as git holds them, and SHALL never hold a `git` row, another host's row, or a collection whose `reach` is `host`.
+A `restore` request SHALL hold only rows whose host is the restored copy and whose id therefore starts with that copy's name, which `pull` stamped when it read them from that copy. It SHALL hold their host ids, author ids, times and fields exactly as git holds them, and SHALL never hold a `git` row, another copy's row, or a collection whose `reach` is `host`. A copy is matched by its name in the manifest, so two copies that use the same adapter never share rows.
 
 #### Scenario: Rows from other copies stay out
 
 - **WHEN** git holds `messages` rows from `claude`, `chatgpt` and `git`, and `claude` is restored
 - **THEN** the request holds only the `claude` rows
+
+#### Scenario: Two copies on Claude artifacts
+
+- **WHEN** copies `claude` and `claude-team` both use the Claude adapter, and git holds `messages` rows from each
+- **THEN** a restore of `claude-team` holds only rows whose id starts with `claude-team:`
+
+### Requirement: Restore runs only the plan it was given
+
+`apply` SHALL run a restore step only from the plan it was given, checked by the plan's digest, and SHALL refuse the step when the copy's record no longer holds the `host_id` the plan recorded.
+
+#### Scenario: The copy was published to a new artifact after the plan
+
+- **WHEN** the plan recorded `host_id` `art-old`, and the copy's record now holds `art-new`
+- **THEN** `apply` refuses the restore step and asks for a new plan
 
 ### Requirement: Restore never changes what the host holds
 

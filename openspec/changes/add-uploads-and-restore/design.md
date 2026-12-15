@@ -24,7 +24,7 @@ See proposal.md for why. The facts that shape the approach:
 - Images from ChatGPT Sites or from GitHub issue forms.
 - Large-file storage outside git (git-annex, Git LFS, a DVC remote). The report names them as prior art; this change commits small images to git and caps them.
 - Animated images, resizing, re-encoding, or scanning images for content.
-- Restoring a collection the host still partly holds, or rows git never held.
+- Restoring a collection the host still partly holds, adding rows to a reader's list that still exists on the host, or restoring rows git never held.
 - Proving that a row in git came from a pull. Rows reach `main` through reviewed pull requests; `check` cannot tell a hand-written `claude` row from a pulled one.
 
 ## Decisions
@@ -64,14 +64,21 @@ A reader can write a row pointing to a missing or oversized asset. If that made 
 
 `plan --restore COPY` reads the host the way `pull` does, without file bytes, and plans a collection only when every row the host holds is in git unchanged. A `state` collection is planned only when the host holds none of it. These rules keep "a host's store is an inbox": the host gets back only rows that came from it, a reader's newer row stops the restore until it is pulled, and a reaction a reader took back is not brought back while the reader still has others.
 
+Within a collection the plan goes reader by reader. It plans a reader's rows only when the host holds no list of that collection for the reader: no document, or a document without that field. In an `append` collection a reader's deletion looks the same as a lost store, so a list that exists is never added to.
+
+Only rows a pull brought from the restored copy are sent. `pull` stamps every row with the name of the copy it read, so the rows' ids start with that copy's name, and two copies on the same adapter, such as `claude` and `claude-team`, never share rows. A row written in git or pulled from any other copy stays out.
+
+The plan prints the copy record's address and `host_id`, then every row it would write. `apply` runs only that plan, checked by its digest, and refuses it when the record's `host_id` has changed since, so a copy published to a new artifact needs a new plan that names the new artifact.
+
 `apply` reads the host again and goes on when the host holds the plan's rows plus some planned rows, so a restore that stopped halfway can run again from the same plan. After the adapter answers, the core reads the host again and requires exactly the plan's rows plus every planned row. That read, not the adapter's count, decides success.
 
 - Alternative: restore as part of `apply` for a republished copy. Rejected: a publish should not write reader data without a separate, visible step.
-- Alternative: mark pull commits and restore only rows whose last change was a pull (Fable's finding 3). Rejected for now: rows reach `main` only through reviewed pull requests, and the plan prints each author's row count for the person who runs it.
+- Alternative: mark pull commits and restore only rows whose last change was a pull (Fable's finding 3). Rejected for now: rows reach `main` only through reviewed pull requests, and the plan prints every row for the person who runs it.
+- Alternative: record in each row the artifact or Site it was pulled from, and restore only into that one. Rejected: a restore's main use is a copy published again to a new artifact, so the rows must go to the artifact the record names now. The plan names that artifact, and `apply` checks the record has not changed since.
 
 ### Restore writes only one field of each reader's document
 
-The Claude adapter writes each reader's list for the collection with a `merge` operation, so other collections in the document, including `reach: host` data, are untouched. It conditions each document on the version it read, or on its absence, writes at most 50 documents per call, and builds each call's idempotency key from the plan's step digest, the batch number and the versions read. Each batch is its own round, after the read round.
+The Claude adapter writes each reader's list for the collection, holding only the restored rows, with a `merge` operation, so other collections in the document, including `reach: host` data, are untouched. It conditions each document on the version it read, or on its absence, writes at most 50 documents per call, and builds each call's idempotency key from the plan's step digest, the batch number and the versions read. Each batch is its own round, after the read round.
 
 ### Write tools are listed per operation
 
@@ -101,6 +108,7 @@ Three models reviewed the first draft: a Fable 5.2 subagent, GPT 6.2 Sol through
 | More than 50 documents need several `db_write` calls; one key for all is wrong. | GPT, Fable, Gemini | Batches of 50 with a key per batch; a stopped restore resumes from the same plan. |
 | The pull and restore requests lacked the inputs the adapter needs. | Gemini | `images` and `have` on pull; `v`, `record` and `key` on restore. |
 | A page could build an image address from a live value. | Fable | `sitesync.js` builds `files/<name>` only from the hash form and shows nothing for an address. |
+| Restore could write rows typed into git or from another copy on the same adapter, fill a gap a reader made by deleting, and hide rows behind a per-author count. | Fable (on the owner's decision) | Only rows whose id starts with the copy's name; a reader's rows only where their list is absent; the plan prints every row and the record's `host_id`, and `apply` refuses a changed `host_id`. |
 | A reader can point a row at an asset someone else uploaded. | GPT | Not resolvable on Claude, which does not record an asset's uploader. The pull request shows each new image to the owner. Stated under Risks. |
 | A polyglot file can be opened directly. | GPT | Trailing bytes are cut and parts rebuilt; the live test checks each host's content type. Stated under Risks. |
 
@@ -110,7 +118,7 @@ Three models reviewed the first draft: a Fable 5.2 subagent, GPT 6.2 Sol through
 - [A reader points a row at an asset someone else uploaded] → The file is already on the artifact. The pull request shows the image and the row's author, and the owner can refuse it.
 - [A file that is also valid HTML or script] → Rebuilding from display parts and cutting trailing bytes removes most such payloads. Pages show images only as `img` sources. Hosts serve files by extension; the live test records each host's content type and `nosniff` header for an uploaded file.
 - [Repository growth] → `max_bytes` caps each file at 2 MiB by default, a pull adds at most 64 MiB without a flag, and the owner reviews each pull request that adds files.
-- [A forged `claude` row in git is restored into a reader's document] → It reaches `main` only through a reviewed commit, and the plan prints each author's row count.
+- [A forged or edited `claude` row in git is restored into a reader's document] → It reaches `main` only through a reviewed commit, and the plan prints every row it would write. Approving the plan and reviewing the pull request are the only checks against it.
 
 ## Migration Plan
 
