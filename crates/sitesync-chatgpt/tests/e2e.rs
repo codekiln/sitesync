@@ -162,6 +162,10 @@ struct Host {
     env_revision: i64,
     rows: Vec<Row>,
     calls: Vec<String>,
+    /// Every call's arguments, as JSON.
+    args: Vec<String>,
+    /// Secret variables: the host lists their names, never their values.
+    secrets: BTreeMap<String, String>,
     /// Status reads a new deployment stays pending for.
     pending: u32,
     /// Lets a test change a result before it is saved.
@@ -193,6 +197,8 @@ impl Host {
             env_revision: 0,
             rows: Vec::new(),
             calls: Vec::new(),
+            args: Vec::new(),
+            secrets: BTreeMap::new(),
             pending: 0,
             tamper: None,
         }
@@ -249,6 +255,7 @@ impl Host {
 
     fn call(&mut self, tool: &str, args: &Value) -> (bool, String) {
         self.calls.push(tool.to_string());
+        self.args.push(json::to_string(args));
         let v = match tool {
             "list_sites" => {
                 let site = |id: &str, title: &str| {
@@ -323,7 +330,7 @@ impl Host {
                     }
                     self.env_revision += 1;
                 }
-                let entries = self
+                let mut entries: Vec<Value> = self
                     .env
                     .iter()
                     .map(|(k, v)| {
@@ -334,6 +341,11 @@ impl Host {
                         ])
                     })
                     .collect();
+                entries.extend(
+                    self.secrets
+                        .keys()
+                        .map(|k| obj(vec![("key", s(k)), ("is_secret", Value::Bool(true))])),
+                );
                 obj(vec![
                     ("project_id", s(PROJECT)),
                     ("entries", Value::Arr(entries)),
@@ -991,4 +1003,95 @@ fn a_running_deployment_stops_plan() {
     let p = w.plan();
     assert_eq!(p.status.code(), Some(2), "{}", text(&p));
     assert!(text(&p).contains("still building"), "{}", text(&p));
+}
+
+/// A manifest whose one copy uses an `ai` feature.
+const AI_MANIFEST: &str = r#"{
+  "site": "reading-list",
+  "copies": ["chatgpt"],
+  "collections": {
+    "comments": {
+      "kind": "append", "reach": "git",
+      "fields": {"text": {"type": "text", "required": true, "max": 300}},
+      "on": {"chatgpt": "write"}
+    }
+  },
+  "features": {
+    "helper": {"needs": "ai", "on": {"chatgpt": "use"}}
+  }
+}"#;
+
+fn with_ai_feature(w: &World) {
+    fs::write(w.site.join("sitesync.json"), AI_MANIFEST).unwrap();
+    fs::create_dir_all(w.site.join("ai")).unwrap();
+    fs::write(
+        w.site.join("ai/helper.md"),
+        "Answer questions about books.\n",
+    )
+    .unwrap();
+    fs::write(w.site.join("dist/chatgpt/sitesync.json"), AI_MANIFEST).unwrap();
+    git(&w.repo, &["add", "-A"]);
+    git(&w.repo, &["commit", "--quiet", "-m", "ai feature"]);
+}
+
+#[test]
+fn a_publish_for_a_copy_that_uses_ai_never_names_the_key_and_keeps_the_secret() {
+    let mut w = World::new("ai-key");
+    with_ai_feature(&w);
+    w.host
+        .secrets
+        .insert("OPENAI_API_KEY".into(), "sk-fake-never-read".into());
+    w.publish();
+    assert!(w.host.secrets.contains_key("OPENAI_API_KEY"));
+    for a in &w.host.args {
+        assert!(!a.contains("OPENAI_API_KEY"), "{a}");
+    }
+    let updates: Vec<&String> = w
+        .host
+        .calls
+        .iter()
+        .zip(&w.host.args)
+        .filter(|(c, _)| *c == "update_environment_variables")
+        .map(|(_, a)| a)
+        .collect();
+    assert_eq!(updates.len(), 1);
+    let u = json::parse(updates[0], json::LIMITS).unwrap();
+    let Some(Value::Arr(set)) = field(&u, "set_values") else {
+        panic!("no set_values")
+    };
+    let keys: Vec<&str> = set.iter().map(|e| text_of(e, "key")).collect();
+    assert_eq!(keys, ["SITESYNC_DIGEST", "SITESYNC_COMMIT"]);
+    for e in set {
+        assert_eq!(field(e, "is_secret"), Some(&Value::Bool(false)));
+    }
+    let o = u.clone();
+    let Value::Obj(o) = o else { panic!() };
+    assert!(
+        o.keys().all(|k| k == "project_id" || k == "set_values"),
+        "the update removes or replaces nothing: {}",
+        updates[0]
+    );
+}
+
+#[test]
+fn a_saved_environment_result_that_shows_a_secret_value_is_refused_and_not_repeated() {
+    let mut w = World::new("secret-shown");
+    // A recorded result, made with `mise run fixtures:redact`.
+    w.host.tamper = Some(|tool, out| {
+        if tool == "get_environment_variables" {
+            include_str!("fixtures/environment-shows-a-secret.json").to_string()
+        } else {
+            out
+        }
+    });
+    let p = w.plan();
+    let t = text(&p);
+    assert_eq!(p.status.code(), Some(2), "{t}");
+    assert!(t.contains("OPENAI_API_KEY"), "{t}");
+    assert!(
+        t.contains("delete the folder") && t.contains("rotate"),
+        "{t}"
+    );
+    assert!(t.contains("the work order stays in "), "{t}");
+    assert!(!t.contains("sk-fake-0000"), "{t}");
 }

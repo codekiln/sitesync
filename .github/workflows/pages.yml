@@ -87,7 +87,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for site in site/chat site/docs site/game site; do
+          for site in site/chat site/docs site/game site/coach site; do
             status=0
             target/release/sitesync plan "$site" --copy pages --detailed-exitcode || status=$?
             if [ "$status" -eq 3 ]; then

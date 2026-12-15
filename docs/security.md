@@ -33,6 +33,23 @@ Network code and host credentials live in host adapters: separate programs that 
 
 A collection with `reach: git` puts its rows in the repository's history, where a later commit cannot fully remove them. Keep a collection on its host (`reach: host`) when its rows hold anything a reader may later want erased.
 
+## Features that call a host
+
+A feature lets a page ask its host for a model, speech, uploads or a reader's connectors. [Host abilities](abilities.md) explains how a page uses one; these are the risks.
+
+- **Prompt injection through rows.** A row a reader wrote, such as a tip, can tell a model what to do, and a row in git reaches every reader's conversation until a commit removes it. The browser module puts rows in a model's input only as a JSON array between markers made fresh for each call, cut to a size limit, and the demo's instructions tell the model the block is advice. That lowers the effect but cannot remove it. So the demo gives the model no tools and shows its answer only as text.
+- **Model cost.** On a Claude artifact, a call counts against the reader's own Claude use. On a ChatGPT Site, the owner's API organization pays for every call. The reference route serves only signed-in readers, fixes the instructions, model and output limit in the build, limits the size of a conversation, and reserves each call against per-reader and per-feature limits before it calls the model. Use a key with its own spend limit.
+- **The key sitesync never holds.** The owner adds the model key as a Site secret with the Sites plugin. sitesync never sets, reads or asks for it, and a publish changes only its own two marker variables.
+- **Grants widened in a pull request.** A change to `features` can grant a copy more connector tools. `plan` prints every grant of each publish, `apply` publishes only the plan, and one copy's grants are bounded to 8 servers and 32 tools per server.
+
+### A secret in a work order
+
+The ChatGPT adapter reads the Site's environment variables to find its marker. If a saved `get_environment_variables` result shows the value of a secret, the value is already in the work order folder and in the agent's session. The adapter stops, names the folder, and never repeats the value. Then:
+
+1. Delete the work order folder.
+2. Rotate the key where it was made.
+3. Set the new key as a Site secret with the Sites plugin.
+
 ## Live ids stay out of the repository
 
 A run against your own accounts produces real ids: artifact slugs, ChatGPT project and version ids, and Site hosts. This repository is public, so tests and docs use fake ids only. Four checks keep a real one out; each works without the others.

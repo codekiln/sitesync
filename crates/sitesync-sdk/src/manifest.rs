@@ -1,11 +1,12 @@
-//! The manifest: one file per site that declares its copies, its collections
-//! and, per collection and copy, what a reader can do there. Parsing turns
-//! the text into types where a link with no reason, a link to a copy that
-//! cannot write, or a missing copy cannot be represented.
+//! The manifest: one file per site that declares its copies, its collections,
+//! its features and, per collection or feature and copy, what a reader gets
+//! there. Parsing turns the text into types where a link with no reason, a
+//! link to a copy that cannot write or use the feature, or a missing copy
+//! cannot be represented.
 
 use crate::json::Value;
 use crate::text::Pattern;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Names that the merge stamps on every row; a field may not take one.
 pub const RESERVED: [&str; 7] = [
@@ -74,6 +75,320 @@ pub struct Manifest {
     pub site: String,
     pub copies: Vec<String>,
     pub collections: BTreeMap<String, Collection>,
+    pub features: BTreeMap<String, Feature>,
+}
+
+/// A host ability a feature needs. The names are fixed here; adding one is
+/// a code change and a spec change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Ability {
+    Ai,
+    Presence,
+    Speech,
+    Dictation,
+    Upload,
+    Connectors,
+}
+
+impl Ability {
+    pub const ALL: [Ability; 6] = [
+        Ability::Ai,
+        Ability::Presence,
+        Ability::Speech,
+        Ability::Dictation,
+        Ability::Upload,
+        Ability::Connectors,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Ability::Ai => "ai",
+            Ability::Presence => "presence",
+            Ability::Speech => "speech",
+            Ability::Dictation => "dictation",
+            Ability::Upload => "upload",
+            Ability::Connectors => "connectors",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Ability> {
+        Ability::ALL.into_iter().find(|a| a.name() == s)
+    }
+
+    /// Every ability name, for an error message.
+    pub fn names() -> String {
+        Ability::ALL.map(Ability::name).join(", ")
+    }
+}
+
+/// What a reader gets from a feature on one copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entry {
+    Use,
+    Link { to: String, reason: String },
+    None { reason: String },
+}
+
+/// The connector server and tools a `connectors` feature calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connector {
+    server: String,
+    tools: Vec<String>,
+}
+
+impl Connector {
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+    pub fn tools(&self) -> &[String] {
+        &self.tools
+    }
+}
+
+/// A feature: one host ability and, for every copy, what a reader gets.
+/// Only the parser builds one, so a feature always answers every copy, is
+/// used on at least one, links only to a copy that uses it, and holds a
+/// connector exactly when its ability is `connectors`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Feature {
+    ability: Ability,
+    connector: Option<Connector>,
+    on: BTreeMap<String, Entry>,
+}
+
+impl Feature {
+    pub fn ability(&self) -> Ability {
+        self.ability
+    }
+    pub fn connector(&self) -> Option<&Connector> {
+        self.connector.as_ref()
+    }
+    pub fn on(&self) -> &BTreeMap<String, Entry> {
+        &self.on
+    }
+}
+
+/// The most connector servers one copy may use, over all its features.
+pub const MAX_SERVERS: usize = 8;
+/// The most distinct tools one copy may use on one server.
+pub const MAX_TOOLS: usize = 32;
+/// The longest tool name.
+pub const MAX_TOOL_NAME: usize = 64;
+
+/// A connector server's display name: 1 to 64 letters, digits, spaces,
+/// `.`, `_` and `-`, starting and ending with a letter or digit.
+pub fn valid_server(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_alphanumeric()
+        && b[b.len() - 1].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'.' | b'_' | b'-'))
+}
+
+/// A connector tool's name: 1 to 64 letters, digits, `_` and `-`.
+pub fn valid_connector_tool(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_TOOL_NAME
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+/// The abilities one copy uses, with every connector server's tools merged.
+/// This is what the core sends an adapter in `abilities`, and what `plan`
+/// shows as the grant of a publish.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Uses {
+    abilities: BTreeSet<Ability>,
+    servers: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Uses {
+    pub fn abilities(&self) -> &BTreeSet<Ability> {
+        &self.abilities
+    }
+    pub fn servers(&self) -> &BTreeMap<String, BTreeSet<String>> {
+        &self.servers
+    }
+    pub fn is_empty(&self) -> bool {
+        self.abilities.is_empty()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.servers.len() > MAX_SERVERS {
+            return Err(format!(
+                "names {} connector servers; at most {MAX_SERVERS}",
+                self.servers.len()
+            ));
+        }
+        for (server, tools) in &self.servers {
+            if tools.len() > MAX_TOOLS {
+                return Err(format!(
+                    "names {} tools of connector server {server:?}; at most {MAX_TOOLS}",
+                    tools.len()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `{"ai": {}, "connectors": {"servers": [{"server": S, "tools": [...]}]}}`,
+    /// servers and tools sorted.
+    pub fn to_value(&self) -> Value {
+        let mut o = BTreeMap::new();
+        for a in &self.abilities {
+            let v = if *a == Ability::Connectors {
+                let servers = self
+                    .servers
+                    .iter()
+                    .map(|(s, tools)| {
+                        let mut so = BTreeMap::new();
+                        so.insert("server".to_string(), Value::Str(s.clone()));
+                        so.insert(
+                            "tools".to_string(),
+                            Value::Arr(tools.iter().map(|t| Value::Str(t.clone())).collect()),
+                        );
+                        Value::Obj(so)
+                    })
+                    .collect();
+                let mut c = BTreeMap::new();
+                c.insert("servers".to_string(), Value::Arr(servers));
+                Value::Obj(c)
+            } else {
+                Value::Obj(BTreeMap::new())
+            };
+            o.insert(a.name().to_string(), v);
+        }
+        Value::Obj(o)
+    }
+
+    /// Read an `abilities` object from a request, strictly: known names,
+    /// `{}` for every ability but `connectors`, and a bounded, valid list of
+    /// distinct servers and tools for `connectors`.
+    pub fn from_value(v: &Value) -> Result<Uses, String> {
+        let Value::Obj(o) = v else {
+            return Err("abilities is not an object".into());
+        };
+        let mut u = Uses::default();
+        for (k, x) in o {
+            let Some(a) = Ability::from_name(k) else {
+                return Err(format!(
+                    "abilities names {:?}, which is not one of {}",
+                    crate::text::printable(&k.chars().take(40).collect::<String>()),
+                    Ability::names()
+                ));
+            };
+            let Value::Obj(opts) = x else {
+                return Err(format!("abilities.{k} is not an object"));
+            };
+            if a != Ability::Connectors {
+                if !opts.is_empty() {
+                    return Err(format!("abilities.{k} takes no options"));
+                }
+            } else {
+                if opts.len() != 1 {
+                    return Err("abilities.connectors must hold exactly servers".into());
+                }
+                let Some(Value::Arr(list)) = opts.get("servers") else {
+                    return Err("abilities.connectors.servers is not a list".into());
+                };
+                if list.is_empty() || list.len() > MAX_SERVERS {
+                    return Err(format!(
+                        "abilities.connectors.servers must hold 1 to {MAX_SERVERS} servers"
+                    ));
+                }
+                for sv in list {
+                    let Value::Obj(so) = sv else {
+                        return Err("a connector server is not an object".into());
+                    };
+                    if so.len() != 2 {
+                        return Err("a connector server must hold exactly server and tools".into());
+                    }
+                    let server = match so.get("server") {
+                        Some(Value::Str(s)) if valid_server(s) => s.clone(),
+                        _ => return Err("a connector server's name is not a server name".into()),
+                    };
+                    let Some(Value::Arr(tools)) = so.get("tools") else {
+                        return Err(format!("connector server {server:?} has no tools list"));
+                    };
+                    if tools.is_empty() || tools.len() > MAX_TOOLS {
+                        return Err(format!(
+                            "connector server {server:?} must name 1 to {MAX_TOOLS} tools"
+                        ));
+                    }
+                    let mut set = BTreeSet::new();
+                    for t in tools {
+                        match t {
+                            Value::Str(t) if valid_connector_tool(t) => {
+                                if !set.insert(t.clone()) {
+                                    return Err(format!(
+                                        "connector server {server:?} names the tool {t:?} twice"
+                                    ));
+                                }
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "connector server {server:?} names a tool that is not a tool name"
+                                ));
+                            }
+                        }
+                    }
+                    if u.servers.insert(server.clone(), set).is_some() {
+                        return Err(format!("connector server {server:?} is listed twice"));
+                    }
+                }
+            }
+            u.abilities.insert(a);
+        }
+        Ok(u)
+    }
+
+    /// The grant in words: `ai, speech` or
+    /// `connectors: Calendar (create_event, list_events)`; `none` when empty.
+    pub fn text(&self) -> String {
+        if self.abilities.is_empty() {
+            return "none".into();
+        }
+        self.abilities
+            .iter()
+            .map(|a| {
+                if *a == Ability::Connectors {
+                    let servers: Vec<String> = self
+                        .servers
+                        .iter()
+                        .map(|(s, t)| {
+                            format!("{s} ({})", t.iter().cloned().collect::<Vec<_>>().join(", "))
+                        })
+                        .collect();
+                    format!("connectors: {}", servers.join("; "))
+                } else {
+                    a.name().to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+impl Manifest {
+    /// The abilities `copy` uses: every feature whose entry on it is `use`.
+    pub fn uses(&self, copy: &str) -> Uses {
+        let mut u = Uses::default();
+        for f in self.features.values() {
+            if f.on.get(copy) != Some(&Entry::Use) {
+                continue;
+            }
+            u.abilities.insert(f.ability);
+            if let Some(c) = &f.connector {
+                u.servers
+                    .entry(c.server.clone())
+                    .or_default()
+                    .extend(c.tools.iter().cloned());
+            }
+        }
+        u
+    }
 }
 
 /// A name that may become part of a path or an argument.
@@ -197,7 +512,11 @@ fn access(v: &Value, at: &str) -> Result<Access, String> {
 
 pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
     let mut errs = Vec::new();
-    let top = match obj(v, "manifest", &["site", "copies", "collections"]) {
+    let top = match obj(
+        v,
+        "manifest",
+        &["site", "copies", "collections", "features"],
+    ) {
         Ok(o) => o,
         Err(e) => return Err(vec![e]),
     };
@@ -237,14 +556,221 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
             Err(mut e) => errs.append(&mut e),
         }
     }
+    let mut features = BTreeMap::new();
+    match top.get("features") {
+        None => {}
+        Some(Value::Obj(fs)) => {
+            for (fname, fv) in fs {
+                let at = format!("features.{fname}");
+                if !valid_name(fname) {
+                    errs.push(format!(
+                        "{at}: {fname:?} is not a name (a-z, 0-9, - and _, up to 64)"
+                    ));
+                    continue;
+                }
+                if cols.contains_key(fname) {
+                    errs.push(format!(
+                        "{at}: a collection has the same name; give the feature another"
+                    ));
+                    continue;
+                }
+                match feature(fv, &at, &copies) {
+                    Ok(f) => {
+                        features.insert(fname.clone(), f);
+                    }
+                    Err(mut e) => errs.append(&mut e),
+                }
+            }
+        }
+        Some(_) => errs.push("features: expected an object".into()),
+    }
+    let manifest = Manifest {
+        site,
+        copies,
+        collections,
+        features,
+    };
+    for c in &manifest.copies {
+        if let Err(e) = manifest.uses(c).check() {
+            errs.push(format!(
+                "features: the connectors features copy {c:?} uses together {e}"
+            ));
+        }
+    }
     if errs.is_empty() {
-        Ok(Manifest {
-            site,
-            copies,
-            collections,
-        })
+        Ok(manifest)
     } else {
         Err(errs)
+    }
+}
+
+fn entry(v: &Value, at: &str) -> Result<Entry, String> {
+    match v {
+        Value::Str(s) if s == "use" => Ok(Entry::Use),
+        Value::Obj(o) if o.contains_key("form") => Err(format!(
+            "{at}: a form sends a row, not a feature call; give use, link or none"
+        )),
+        Value::Obj(o) if o.contains_key("use") => {
+            Err(format!("{at}: an entry takes no options; write \"use\""))
+        }
+        Value::Obj(o) if o.contains_key("link") => {
+            obj(v, at, &["link", "reason"])?;
+            Ok(Entry::Link {
+                to: name(o.get("link"), &format!("{at}.link"))?,
+                reason: string(o.get("reason"), &format!("{at}.reason"))?,
+            })
+        }
+        Value::Obj(o) if o.contains_key("none") => {
+            obj(v, at, &["none", "reason"])?;
+            if o.get("none") != Some(&Value::Bool(true)) {
+                return Err(format!("{at}.none: expected true"));
+            }
+            Ok(Entry::None {
+                reason: string(o.get("reason"), &format!("{at}.reason"))?,
+            })
+        }
+        _ => Err(format!(
+            "{at}: expected \"use\", {{\"link\", \"reason\"}} or {{\"none\": true, \"reason\"}}"
+        )),
+    }
+}
+
+fn connector(v: Option<&Value>, at: &str) -> Result<Connector, Vec<String>> {
+    let Some(v) = v else {
+        return Err(vec![format!(
+            "{at}: a connectors feature needs connector, with server and tools"
+        )]);
+    };
+    let at = format!("{at}.connector");
+    let o = obj(v, &at, &["server", "tools"]).map_err(|e| vec![e])?;
+    let mut errs = Vec::new();
+    let server = match o.get("server") {
+        Some(Value::Str(s)) if valid_server(s) => s.clone(),
+        _ => {
+            errs.push(format!(
+                "{at}.server: expected a server name of 1 to 64 letters, digits, spaces, . _ and -, starting and ending with a letter or digit"
+            ));
+            String::new()
+        }
+    };
+    let mut tools: Vec<String> = Vec::new();
+    match o.get("tools") {
+        Some(Value::Arr(a)) if !a.is_empty() && a.len() <= MAX_TOOLS => {
+            for (n, t) in a.iter().enumerate() {
+                match t {
+                    Value::Str(t) if valid_connector_tool(t) => {
+                        if tools.contains(t) {
+                            errs.push(format!("{at}.tools[{n}]: {t:?} is listed twice"));
+                        } else {
+                            tools.push(t.clone());
+                        }
+                    }
+                    _ => errs.push(format!(
+                        "{at}.tools[{n}]: not a tool name (letters, digits, _ and -, up to {MAX_TOOL_NAME})"
+                    )),
+                }
+            }
+        }
+        _ => errs.push(format!(
+            "{at}.tools: expected a list of 1 to {MAX_TOOLS} tool names"
+        )),
+    }
+    if errs.is_empty() {
+        Ok(Connector { server, tools })
+    } else {
+        Err(errs)
+    }
+}
+
+fn feature(v: &Value, at: &str, copies: &[String]) -> Result<Feature, Vec<String>> {
+    let o = obj(v, at, &["needs", "connector", "on"]).map_err(|e| vec![e])?;
+    let mut errs = Vec::new();
+    let ability = match o.get("needs") {
+        Some(Value::Str(s)) => match Ability::from_name(s) {
+            Some(a) => Some(a),
+            None => {
+                errs.push(format!(
+                    "{at}.needs: {:?} is not an ability; the abilities are {}",
+                    s.chars().take(40).collect::<String>(),
+                    Ability::names()
+                ));
+                None
+            }
+        },
+        _ => {
+            errs.push(format!(
+                "{at}.needs: expected one ability: {}",
+                Ability::names()
+            ));
+            None
+        }
+    };
+    let connector = match ability {
+        Some(Ability::Connectors) => match connector(o.get("connector"), at) {
+            Ok(c) => Some(c),
+            Err(mut e) => {
+                errs.append(&mut e);
+                None
+            }
+        },
+        Some(_) if o.contains_key("connector") => {
+            errs.push(format!(
+                "{at}.connector: only a connectors feature names a connector"
+            ));
+            None
+        }
+        _ => None,
+    };
+    let mut on = BTreeMap::new();
+    match o.get("on") {
+        Some(Value::Obj(m)) => {
+            for (copy, ev) in m {
+                if !copies.contains(copy) {
+                    errs.push(format!("{at}.on.{copy}: not one of the copies"));
+                    continue;
+                }
+                match entry(ev, &format!("{at}.on.{copy}")) {
+                    Ok(e) => {
+                        on.insert(copy.clone(), e);
+                    }
+                    Err(e) => errs.push(e),
+                }
+            }
+        }
+        _ => errs.push(format!("{at}.on: expected an object")),
+    }
+    if errs.is_empty() {
+        for c in copies {
+            if !on.contains_key(c) {
+                errs.push(format!(
+                    "{at}.on: says nothing about copy {c:?}; give use, link or none with a reason"
+                ));
+            }
+        }
+        for (copy, e) in &on {
+            match e {
+                Entry::Link { to, .. } if to == copy => {
+                    errs.push(format!("{at}.on.{copy}: links to itself"))
+                }
+                Entry::Link { to, .. } if on.get(to) != Some(&Entry::Use) => errs.push(format!(
+                    "{at}.on.{copy}: links to {to:?}, which does not use the feature"
+                )),
+                _ => {}
+            }
+        }
+        if !on.is_empty() && !on.values().any(|e| *e == Entry::Use) {
+            errs.push(format!(
+                "{at}: no copy uses the feature, so it is unused; remove it or give one copy use"
+            ));
+        }
+    }
+    match (errs.is_empty(), ability) {
+        (true, Some(ability)) => Ok(Feature {
+            ability,
+            connector,
+            on,
+        }),
+        _ => Err(errs),
     }
 }
 

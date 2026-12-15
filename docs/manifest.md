@@ -45,8 +45,9 @@ A site's manifest is `sitesync.json` at the top of the site folder. `sitesync ch
 | `site` | The site's name. |
 | `copies` | The hosts the site is published to, such as `claude`, `chatgpt` and `pages`. `git` is reserved for rows written in git. |
 | `collections` | One entry per collection of rows that readers write. |
+| `features` | Optional. One entry per thing the page asks its host to do, such as asking a model or reading text aloud. See [A feature](#a-feature). |
 
-Every name (site, copy, collection, field, form) uses lowercase letters, digits, `-` and `_`, starts with a letter, and is at most 64 characters. These names become file names and arguments, so the rule is strict.
+Every name (site, copy, collection, feature, field, form) uses lowercase letters, digits, `-` and `_`, starts with a letter, and is at most 64 characters. These names become file names and arguments, so the rule is strict.
 
 ## A collection
 
@@ -89,3 +90,75 @@ A `pattern` uses a small part of regular expression syntax: literal characters, 
 | `{"none": true, "reason": "..."}` | The reader cannot use the feature on this copy. |
 
 A `link` or `none` without a reason fails the check. The reason is shown to readers, so write it for them.
+
+## A feature
+
+A feature is something the page asks its host to do, such as asking a model or reading text aloud. A feature stores nothing; a collection holds rows. [Host abilities](abilities.md) explains what each host offers and who pays, and how a page uses a feature.
+
+```json
+"features": {
+  "coach": {
+    "needs": "ai",
+    "on": {
+      "claude": "use",
+      "chatgpt": {"link": "claude", "reason": "This Site holds no model key, so the coach runs on the Claude copy."},
+      "pages": {"link": "claude", "reason": "A static page has no model to ask."}
+    }
+  },
+  "calendar": {
+    "needs": "connectors",
+    "connector": {"server": "Calendar", "tools": ["list_events"]},
+    "on": {
+      "claude": "use",
+      "chatgpt": {"none": true, "reason": "This copy cannot reach your calendar."},
+      "pages": {"none": true, "reason": "A static page cannot reach your calendar."}
+    }
+  }
+}
+```
+
+| Key | Value |
+| --- | --- |
+| `needs` | The ability the feature uses: one of the six below. |
+| `connector` | Only for `connectors`, and required there: `{"server": "<name>", "tools": ["<tool>", ...]}`. |
+| `on` | What a reader gets on each copy. Every copy must appear. |
+
+The six abilities:
+
+| Ability | What the page can do |
+| --- | --- |
+| `ai` | Ask a model, with the instructions in `ai/<feature>.md`. |
+| `presence` | Show who else has the page open. Nothing is stored. |
+| `speech` | Read text aloud. |
+| `dictation` | Turn the reader's speech into text. |
+| `upload` | Let the reader upload a file. |
+| `connectors` | Call the named tools of one of the reader's own connectors. |
+
+### A feature's entry on a copy
+
+| Value | Meaning |
+| --- | --- |
+| `"use"` | The copy asks its host for the ability. The copy's adapter must list the ability; see [Adapters](adapters.md#requests-and-answers). |
+| `{"link": "<copy>", "reason": "..."}` | The page sends the reader to another copy, which must have `"use"` for this feature. |
+| `{"none": true, "reason": "..."}` | The reader cannot use the feature on this copy. |
+
+`sitesync check` refuses a feature when:
+
+- a copy is missing from `on`, or `on` names a copy the manifest does not list;
+- `needs` names an unknown ability;
+- a `link` or `none` has no reason;
+- an entry is `{"form": ...}`, because an issue form sends a row, not a call to the host;
+- a `use` entry carries options, such as `{"use": {...}}`;
+- a `link` points to its own copy, or to a copy that does not `use` the feature;
+- no copy uses the feature;
+- a `connectors` feature has no `connector`, or a feature that needs another ability has one;
+- a server name is not 1 to 64 letters, digits, spaces, `.`, `_` and `-` that starts and ends with a letter or digit;
+- a tool name is not 1 to 64 letters, digits, `_` and `-`, or a tool is listed twice;
+- the features one copy uses together grant more than 8 servers, or more than 32 tools of one server; or
+- the feature has the same name as a collection.
+
+### Instructions for an `ai` feature
+
+Each `ai` feature needs its instructions in `ai/<feature>.md` inside the site folder, such as `site/coach/ai/coach.md`. The page sends this file with every call, so a reader cannot change what the model is told to be. `check` refuses the site when the file is missing, is a symbolic link or not a regular file, is larger than 16 KiB, or is not UTF-8 text.
+
+A feature changes what the build holds, because the build ships `sitesync.json`. `sitesync plan` refuses a build that uses features and does not hold the same `sitesync.json` as the site.

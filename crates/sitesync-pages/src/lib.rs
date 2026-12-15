@@ -43,7 +43,8 @@ fn failed(e: &str) -> String {
 
 /// The answer to `describe`.
 pub fn describe() -> String {
-    r#"{"ok":true,"versions":[1],"publish":"files","access":["form"],"agent":false}"#.to_string()
+    r#"{"ok":true,"versions":[1],"publish":"files","access":["form"],"agent":false,"abilities":[]}"#
+        .to_string()
 }
 
 fn keys<'a>(
@@ -106,14 +107,28 @@ fn answer(
     }
     let common = ["v", "op", "site", "copy", "record"];
     let o = match op {
-        "status" => keys(o, &common)?,
-        "publish" => keys(o, &[&common[..], &["dir", "digest", "from"]].concat())?,
+        "status" => keys(o, &[&common[..], &["abilities"]].concat())?,
+        "publish" => keys(
+            o,
+            &[&common[..], &["dir", "digest", "from", "abilities"]].concat(),
+        )?,
         "pull" => keys(
             o,
             &[&common[..], &["collection", "kind", "cursor"]].concat(),
         )?,
         _ => return Err(format!("this adapter does not answer {op:?}")),
     };
+    // A static host serves no ability: `{}` is the only answer it accepts.
+    if let Some(a) = o.get("abilities") {
+        let uses = sitesync_sdk::manifest::Uses::from_value(a)
+            .map_err(|e| format!("the request's {e}"))?;
+        if !uses.is_empty() {
+            return Err(format!(
+                "GitHub Pages serves static files and no host ability, but the request asks for {}; give this copy link or none for those features",
+                uses.text()
+            ));
+        }
+    }
     let site = name_of(o, "site")?;
     name_of(o, "copy")?;
     let cfg = Config::from_env(env)?;
@@ -321,6 +336,34 @@ mod tests {
     #[test]
     fn no_work_folder_answers_ok_false() {
         let a = one(r#"{"v":1,"op":"status","site":"chat","copy":"pages","record":null}"#);
+        assert!(a.contains("SITESYNC_PAGES_REPO"), "{a}");
+    }
+
+    #[test]
+    fn describe_lists_no_ability() {
+        assert!(describe().contains(r#""abilities":[]"#));
+    }
+
+    #[test]
+    fn a_publish_that_asks_for_a_model_is_refused_before_anything_runs() {
+        let a = one(
+            r#"{"v":1,"op":"publish","site":"chat","copy":"pages","record":null,"dir":"/x","digest":"sha256:0","from":null,"abilities":{"ai":{}}}"#,
+        );
+        assert!(a.contains(r#""ok":false"#) && a.contains("ai"), "{a}");
+        // Refused before the settings are read, so nothing is pushed.
+        assert!(!a.contains("SITESYNC_PAGES_REPO"), "{a}");
+        let a = one(
+            r#"{"v":1,"op":"status","site":"chat","copy":"pages","record":null,"abilities":{"upload":{}}}"#,
+        );
+        assert!(a.contains("upload"), "{a}");
+    }
+
+    #[test]
+    fn empty_abilities_are_accepted() {
+        let a = one(
+            r#"{"v":1,"op":"status","site":"chat","copy":"pages","record":null,"abilities":{}}"#,
+        );
+        // It goes on to read its settings, which this test does not give.
         assert!(a.contains("SITESYNC_PAGES_REPO"), "{a}");
     }
 

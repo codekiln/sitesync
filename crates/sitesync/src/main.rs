@@ -55,12 +55,14 @@ Arguments:
 
 Options:
   --adapters <FILE>          Also ask each copy's adapter what it supports, and
-                             compare that with the access the manifest declares
+                             compare that with the access and the features the
+                             manifest declares
   --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
   --state <DIR>              Read the records from DIR/records/ instead
 
-Reads SITE/sitesync.json, SITE/data/*.jsonl and SITE/records/*.json and
-reports every row, record or file that breaks the manifest. Exits 1 when
+Reads SITE/sitesync.json, SITE/data/*.jsonl, SITE/records/*.json and the
+instructions SITE/ai/<feature>.md of each ai feature, and reports every
+row, record or file that breaks the manifest. Exits 1 when
 it finds a problem. Without --adapters it starts no program, opens no
 network connection and writes nothing.";
 
@@ -128,7 +130,13 @@ digest and the copy's record in SITE/records/<copy>.json. A copy the host
 does not show gets a publish step; a copy that shows the build but has a
 missing or stale record gets a record step. plan writes to no host and
 refuses a checkout with uncommitted changes. It prints each step with
-its adapter's path, and nothing when there is nothing to do.";
+its adapter's path, and nothing when there is nothing to do.
+
+Under each publish, plan prints the host abilities the copy will be
+granted, with every connector server and tool; apply grants exactly those.
+plan refuses a copy whose adapter does not serve a feature the manifest
+gives it as use, and a copy that uses a feature whose build lacks
+sitesync.json byte for byte.";
 
 const APPLY_HELP: &str = "\
 Publish the copies a plan lists, through their adapters
@@ -294,6 +302,19 @@ fn check(dir: &Path, adapters: bool, opts: &AdapterOpts) -> Result<Done, String>
             on.join("; ")
         );
     }
+    for f in &r.features {
+        let on: Vec<String> = f.on.iter().map(|(h, e)| format!("{h} {e}")).collect();
+        let needs = match &f.connector {
+            Some((server, tools)) => format!(
+                "{}: {} ({})",
+                f.ability.name(),
+                printable(server),
+                tools.join(", ")
+            ),
+            None => f.ability.name().to_string(),
+        };
+        println!("  {} (feature, needs {needs}): {}", f.name, on.join("; "));
+    }
     for p in &r.problems {
         println!("problem: {}", printable(p));
     }
@@ -356,7 +377,7 @@ fn print_adapter_pull(r: &AdapterPullReport) {
     }
 }
 
-fn print_plan(p: &Plan, out: &Path) {
+fn print_plan(site: &Site, p: &Plan, out: &Path) {
     for s in &p.steps {
         let what = match s.op {
             StepOp::Publish => format!(
@@ -367,6 +388,10 @@ fn print_plan(p: &Plan, out: &Path) {
             StepOp::Record => format!("record {}", s.to),
         };
         println!("{}: {what} (adapter {})", s.copy, printable(&s.adapter));
+        let uses = site.manifest.uses(&s.copy);
+        if s.op == StepOp::Publish && !uses.is_empty() {
+            println!("  grants: {}", printable(&uses.text()));
+        }
     }
     if !p.steps.is_empty() {
         println!(
@@ -501,7 +526,7 @@ fn plan(
     Ok(
         match stopped(publish::plan(&mut ctx, &git, &out, only, None))? {
             Ok((p, out)) => {
-                print_plan(&p, &out);
+                print_plan(&s, &p, &out);
                 if detailed && !p.steps.is_empty() {
                     Done::Steps
                 } else {
@@ -583,7 +608,7 @@ fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Res
     Ok(
         match stopped(sync::resume(&mut ctx, &git, order, default_branch))? {
             Ok(ResumeDone::Plan(p, out)) => {
-                print_plan(&p, &out);
+                print_plan(&s, &p, &out);
                 Done::Ok
             }
             Ok(ResumeDone::Apply(r)) => {

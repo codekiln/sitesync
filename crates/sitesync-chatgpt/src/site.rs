@@ -253,15 +253,43 @@ pub struct Env {
     pub commit: Option<String>,
 }
 
+/// A secret variable's name as the adapter may repeat it: `[A-Za-z0-9_]{1,64}`.
+fn plain_var_name(k: &str) -> bool {
+    !k.is_empty() && k.len() <= 64 && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// Read a `get_environment_variables` or `update_environment_variables`
-/// result. A secret variable never counts as the marker.
+/// result. A secret variable never counts as the marker, and a result that
+/// shows a secret variable's value is refused without repeating the value:
+/// the value is already in the work order and the agent's session.
 pub fn read_env(out: &str, project: &str, tool: &str) -> Result<Env, String> {
     let o = structured(tool, out)?;
-    same_project(&o, project, tool)?;
-    let revision = int(&o, "revision", tool)?;
     let Some(Value::Arr(entries)) = o.get("entries") else {
         return Err(format!("the {tool} result has no entries list"));
     };
+    // Look for a secret's value first, before any other check can stop the
+    // read, so a shown value is always reported.
+    for e in entries {
+        let Value::Obj(e) = e else { continue };
+        if e.get("is_secret") == Some(&Value::Bool(true)) {
+            let shown = match e.get("value") {
+                None | Some(Value::Null) => false,
+                Some(Value::Str(v)) => !v.is_empty(),
+                Some(_) => true,
+            };
+            if shown {
+                let name = match e.get("key") {
+                    Some(Value::Str(k)) if plain_var_name(k) => format!("the secret {k}"),
+                    _ => "a secret variable".to_string(),
+                };
+                return Err(format!(
+                    "the saved {tool} result shows the value of {name}. The work order folder of this command now holds that value: delete the folder, rotate the key where it was made, and set the new key as a Site secret with the Sites plugin; sitesync never reads a secret"
+                ));
+            }
+        }
+    }
+    same_project(&o, project, tool)?;
+    let revision = int(&o, "revision", tool)?;
     let (mut digest, mut commit) = (None, None);
     for e in entries {
         let Value::Obj(e) = e else { continue };
@@ -520,17 +548,34 @@ mod tests {
 
     #[test]
     fn a_secret_variable_never_counts_as_the_marker() {
-        let d = format!("sha256:{}", "a".repeat(64));
         let e = read_env(
-            &format!(
-                r#"{{"project_id":"p1","revision":3,"entries":[{{"key":"SITESYNC_DIGEST","value":"{d}","is_secret":true}}]}}"#
-            ),
+            r#"{"project_id":"p1","revision":3,"entries":[{"key":"SITESYNC_DIGEST","is_secret":true},{"key":"OPENAI_API_KEY","value":null,"is_secret":true}]}"#,
             "p1",
             "get_environment_variables",
         )
         .unwrap();
         assert_eq!(e.digest, None);
         assert_eq!(e.revision, 3);
+    }
+
+    #[test]
+    fn a_result_that_shows_a_secret_value_is_refused_without_repeating_it() {
+        let d = format!("sha256:{}", "a".repeat(64));
+        for t in [
+            r#"{"project_id":"p1","revision":3,"entries":[{"key":"OPENAI_API_KEY","value":"sk-fake","is_secret":true}]}"#.to_string(),
+            format!(r#"{{"project_id":"p1","revision":3,"entries":[{{"key":"SITESYNC_DIGEST","value":"{d}","is_secret":true}}]}}"#),
+        ] {
+            let e = read_env(&t, "p1", "update_environment_variables").unwrap_err();
+            assert!(e.contains("delete the folder") && e.contains("rotate"), "{e}");
+            assert!(!e.contains("sk-fake") && !e.contains(&d), "{e}");
+        }
+        let e = read_env(
+            r#"{"project_id":"p1","revision":3,"entries":[{"key":"OPENAI_API_KEY","value":"sk-fake","is_secret":true}]}"#,
+            "p1",
+            "get_environment_variables",
+        )
+        .unwrap_err();
+        assert!(e.contains("OPENAI_API_KEY"), "{e}");
     }
 
     #[test]

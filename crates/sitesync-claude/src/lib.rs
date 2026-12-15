@@ -25,8 +25,9 @@ pub use sitesync_agent_step::session;
 use artifact::{READERS, Source};
 use config::{Config, valid_slug};
 use session::{Flow, Session};
-use sitesync_agent_step::request::{self, kind_of, name_of, opt_text};
+use sitesync_agent_step::request::{self, abilities_of, kind_of, name_of, opt_text};
 use sitesync_sdk::json::{self, Value};
+use sitesync_sdk::manifest::Uses;
 use sitesync_sdk::protocol::obj;
 use std::collections::BTreeMap;
 
@@ -46,7 +47,7 @@ pub const WRITE_TOOLS: [&str; 2] = ["publish_files", "declare_capabilities"];
 /// The answer to `describe`.
 pub fn describe() -> String {
     format!(
-        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}}}}"#,
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai","presence","speech","dictation","upload","connectors"]}}"#,
         artifact::MAX_TOTAL_BYTES
     )
 }
@@ -88,20 +89,21 @@ fn answer(
     if req.op == "describe" {
         return Ok(vec![describe()]);
     }
+    let uses = abilities_of(o)?;
     let site = name_of(o, "site")?;
     name_of(o, "copy")?;
     let cfg = Config::from_env(env, &site)?;
     let known = artifact::known_slug(record_slug(o)?.as_deref(), &cfg)?;
     let mut sess = Session::new(session::rounds_of(o.get("rounds"))?, results::max_result);
     let out = match req.op.as_str() {
-        "status" => status(&mut sess, &cfg, known)?,
+        "status" => status(&mut sess, &cfg, known, &uses)?,
         "publish" => {
             let dir =
                 opt_text(o, "dir")?.ok_or_else(|| Flow::Fail("the request has no dir".into()))?;
             let digest = opt_text(o, "digest")?
                 .ok_or_else(|| Flow::Fail("the request has no digest".into()))?;
             let from = opt_text(o, "from")?;
-            publish(&mut sess, &cfg, known, dir, digest, from, notes)?
+            publish(&mut sess, &cfg, known, &uses, dir, digest, from, notes)?
         }
         _ => {
             let collection = name_of(o, "collection")?;
@@ -118,6 +120,7 @@ fn status(
     sess: &mut Session,
     cfg: &Config,
     known: Option<(String, Source)>,
+    uses: &Uses,
 ) -> Result<Vec<String>, Flow> {
     let slug = match known {
         Some((s, _)) => s,
@@ -133,7 +136,7 @@ fn status(
     let shown = artifact::inspect(sess, &slug, cfg)?;
     Ok(vec![json::to_string(&obj([
         ("ok", Value::Bool(true)),
-        ("live", Value::Str(shown.digest)),
+        ("live", Value::Str(artifact::shown_digest(&shown, uses))),
         ("address", Value::Str(shown.url)),
         ("host_id", Value::Str(shown.slug)),
     ]))])
@@ -147,17 +150,19 @@ fn many(title: &str, found: &[String]) -> String {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn publish(
     sess: &mut Session,
     cfg: &Config,
     known: Option<(String, Source)>,
+    uses: &Uses,
     dir: &str,
     digest: &str,
     from: Option<&str>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<String>, Flow> {
     let st = artifact::stage(dir, digest)?;
-    let (p, caps) = match known {
+    let p = match known {
         None => {
             let found = artifact::lookup(sess, &cfg.title)?;
             if !found.is_empty() {
@@ -172,34 +177,45 @@ fn publish(
                     "the plan saw a copy, and now no artifact has the title; run plan again".into(),
                 ));
             }
+            // A new artifact: publish first, then declare on the version
+            // the publish returned.
             let out = sess.ask(vec![artifact::create_call(cfg, &st)])?;
-            (artifact::published(&out[0], None)?, None)
+            let p = artifact::published(&out[0], None)?;
+            let c = artifact::declare_call(&p.slug, &p.version, artifact::wanted_caps(None, uses));
+            if let Err(e) = sess.ask_one_lenient(c)? {
+                notes.push(format!(
+                    "published, but declaring the capabilities failed: {e}. The next plan lists this copy again; declare the database as docs/adapters.md shows before readers write rows"
+                ));
+            }
+            p
         }
         Some((slug, _)) => {
+            // Check the artifact against the plan before any write.
             let shown = artifact::inspect(sess, &slug, cfg)?;
-            if Some(shown.digest.as_str()) != from {
+            let now = artifact::shown_digest(&shown, uses);
+            if Some(now.as_str()) != from {
                 return Err(Flow::Fail(format!(
-                    "the copy changed after the plan (the plan saw {}, the artifact shows {}); run plan again",
+                    "the copy changed after the plan (the plan saw {}, the artifact shows {now}); run plan again",
                     from.unwrap_or("no copy"),
-                    shown.digest
                 )));
             }
-            let out = sess.ask(vec![artifact::republish_call(&shown, &st)])?;
-            let p = artifact::published(&out[0], Some(&slug))?;
-            (p, Some(shown.capabilities))
+            // An existing artifact whose declaration changes: declare first,
+            // then publish on the version the declare returned, so the
+            // publish stays conditional on what was read.
+            let mut base = shown.clone();
+            if artifact::needs_declare(Some(&shown.capabilities), uses) {
+                let c = artifact::declare_call(
+                    &slug,
+                    &shown.version,
+                    artifact::wanted_caps(Some(&shown.capabilities), uses),
+                );
+                let out = sess.ask(vec![c])?;
+                base.version = artifact::declared_version(&out[0])?;
+            }
+            let out = sess.ask(vec![artifact::republish_call(&base, &st)])?;
+            artifact::published(&out[0], Some(&slug))?
         }
     };
-    // Declare the reader layout's database when the page declares none: on
-    // a new artifact, or one whose declaration was never made. A page that
-    // declares a database keeps the owner's own rules.
-    if caps.as_ref().is_none_or(|c| !c.contains_key("db")) {
-        let c = artifact::declare_call(&p, caps.as_ref());
-        if let Err(e) = sess.ask_one_lenient(c)? {
-            notes.push(format!(
-                "published, but declaring the database failed: {e}. Declare it as docs/adapters.md shows before readers write rows"
-            ));
-        }
-    }
     Ok(vec![json::to_string(&obj([
         ("ok", Value::Bool(true)),
         ("address", Value::Str(p.url)),
@@ -290,6 +306,12 @@ mod tests {
         let d = one(r#"{"v":1,"op":"describe"}"#);
         assert_eq!(d, describe());
         assert!(d.contains(r#""agent":true"#) && d.contains(r#""access":["write"]"#));
+        assert!(
+            d.contains(
+                r#""abilities":["ai","presence","speech","dictation","upload","connectors"]"#
+            ),
+            "{d}"
+        );
     }
 
     #[test]
