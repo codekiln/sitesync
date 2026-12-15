@@ -468,7 +468,8 @@ pub fn hashes(text: &str, url: &str, paths: &[String]) -> Result<Hashes, String>
         let rest = rest
             .strip_prefix(", sha256 ")
             .ok_or("a saved file's SHA-256 is missing")?;
-        let (hash, tail) = rest.split_at(rest.len().min(64));
+        // `get` and not `split_at`: byte 64 may fall inside a character.
+        let (hash, tail) = (rest.get(..64).unwrap_or(rest), rest.get(64..).unwrap_or(""));
         if !hex_of(hash, 64) || !(tail == ")" || tail == ") — full text below") {
             return Err(format!("the SHA-256 line of {} is malformed", show(&path)));
         }
@@ -753,6 +754,18 @@ mod tests {
         let paths = vec!["index.html".to_string(), "data/marks.jsonl".to_string()];
         let e = hashes(&fixture("builtin-read-files.txt"), URL, &paths).unwrap_err();
         assert!(e.contains("did not name"), "{e}");
+    }
+
+    #[test]
+    fn a_multibyte_character_inside_a_sha256_is_refused_not_a_panic() {
+        let paths = vec!["index.html".to_string(), "data/notes.jsonl".to_string()];
+        let t = fixture("builtin-read-files.txt").replacen(
+            "sha256 9e7d1b34bab7e9526b309f95dc902d2bfc0aab09ff542434a273f2641765f4a2",
+            "sha256 9e7d1b34bab7e9526b309f95dc902d2bfc0aab09ff542434a273f2641765f4—",
+            1,
+        );
+        let e = hashes(&t, URL, &paths).unwrap_err();
+        assert!(e.contains("malformed"), "{e}");
     }
 
     #[test]
