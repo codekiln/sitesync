@@ -4,7 +4,7 @@
 use crate::config::{valid_reader, valid_row_id};
 use crate::results::{DbPage, Doc};
 use sitesync_sdk::json::Value;
-use sitesync_sdk::protocol::obj;
+use sitesync_sdk::text::author_name;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The documents a `db_list` page asks for.
@@ -93,10 +93,20 @@ pub fn map(page: &DbPage, collection: &str) -> Mapped {
                     .push(format!("reader {who}: row {id}'s created_at is not text"));
                 continue;
             }
+            // The author keys never become fields and never cost the row:
+            // the author id is the document's, and a name is display text
+            // kept only when it meets the author-name rule.
+            let name = match item.get("author_name") {
+                Some(Value::Str(n)) => author_name(n),
+                _ => None,
+            };
             let mut fields = BTreeMap::new();
             let mut bad = None;
             for (k, v) in item {
-                if k == "id" || k == "created_at" {
+                if matches!(
+                    k.as_str(),
+                    "id" | "created_at" | "author_name" | "author_id" | "author"
+                ) {
                     continue;
                 }
                 if !scalar(v) {
@@ -117,9 +127,18 @@ pub fn map(page: &DbPage, collection: &str) -> Mapped {
             if let Some(Value::Str(at)) = item.get("created_at") {
                 row.insert("at".to_string(), Value::Str(at.clone()));
             }
+            let mut author = vec![("id", Value::Str(reader.clone()))];
+            if let Some(n) = name {
+                author.push(("name", Value::Str(n.to_string())));
+            }
             row.insert(
                 "author".to_string(),
-                obj([("id", Value::Str(reader.clone()))]),
+                Value::Obj(
+                    author
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v))
+                        .collect(),
+                ),
             );
             row.insert("fields".to_string(), Value::Obj(fields));
             m.rows.push(Value::Obj(row));
@@ -182,19 +201,79 @@ mod tests {
         assert_eq!(get(get(r, "fields"), "text"), &Value::Str("Hi".into()));
     }
 
+    fn name_of(v: &Value) -> Option<&Value> {
+        let Value::Obj(a) = get(v, "author") else {
+            panic!()
+        };
+        a.get("name")
+    }
+
     #[test]
-    fn a_row_in_another_readers_document_is_that_readers_row() {
+    fn a_row_that_claims_another_readers_name_and_id_keeps_its_own_reader() {
         let p = page(&[
-            r#"{"id":"u_b","data":{"messages":[{"id":"m1","author_id":"u_a","author_name":"Someone else","host":"chatgpt","text":"I am u_a"}]}}"#,
+            r#"{"id":"u_b","data":{"messages":[{"id":"m1","author_id":"u_a","author":{"id":"u_a","name":"Imani"},"author_name":"Imani","host":"chatgpt","text":"I am u_a"}]}}"#,
         ]);
         let m = map(&p, "messages");
+        assert!(m.skipped.is_empty(), "{:?}", m.skipped);
+        assert_eq!(m.rows.len(), 1);
         let r = &m.rows[0];
         assert_eq!(get(r, "id"), &Value::Str("u_b-m1".into()));
         assert_eq!(get(get(r, "author"), "id"), &Value::Str("u_b".into()));
+        // The name is display text the reader chose; it proves nothing.
+        assert_eq!(name_of(r), Some(&Value::Str("Imani".into())));
+        let Value::Obj(f) = get(r, "fields") else {
+            panic!()
+        };
+        for k in ["author_id", "author", "author_name"] {
+            assert!(!f.contains_key(k), "{k}");
+        }
         // A field named for the origin is not the origin: the core drops it,
         // since it is not a declared field.
-        assert!(m.skipped.is_empty());
-        assert!(m.rows.len() == 1);
+        assert!(f.contains_key("host"));
+    }
+
+    #[test]
+    fn a_readers_name_is_the_rows_author_name() {
+        let p = page(&[
+            r#"{"id":"u_a","data":{"messages":[{"id":"m1","author_name":"  Imani ","text":"Hi"}]}}"#,
+        ]);
+        let m = map(&p, "messages");
+        assert_eq!(name_of(&m.rows[0]), Some(&Value::Str("Imani".into())));
+    }
+
+    #[test]
+    fn a_missing_null_empty_or_non_text_name_gives_no_name_and_keeps_the_row() {
+        let p = page(&[
+            r#"{"id":"u_a","data":{"messages":[{"id":"m1","text":"a"},{"id":"m2","author_name":null,"text":"b"},{"id":"m3","author_name":"","text":"c"},{"id":"m4","author_name":7,"text":"d"},{"id":"m5","author_name":["Imani"],"text":"e"},{"id":"m6","author_name":{"first":"Imani"},"text":"f"},{"id":"m7","author_name":true,"text":"g"}]}}"#,
+        ]);
+        let m = map(&p, "messages");
+        assert!(m.skipped.is_empty(), "{:?}", m.skipped);
+        assert_eq!(m.rows.len(), 7);
+        assert!(m.rows.iter().all(|r| name_of(r).is_none()));
+    }
+
+    #[test]
+    fn an_oversized_name_or_one_with_a_control_character_is_dropped_and_the_row_kept() {
+        let long = "x".repeat(101);
+        let p = page(&[&format!(
+            r#"{{"id":"u_a","data":{{"messages":[{{"id":"m1","author_name":"{long}","text":"a"}},{{"id":"m2","author_name":"Im\u001b[2Jani","text":"b"}},{{"id":"m3","author_name":"Imani\u202enimda","text":"c"}},{{"id":"m4","author_name":"Im\nani","text":"d"}}]}}}}"#
+        )]);
+        let m = map(&p, "messages");
+        assert!(m.skipped.is_empty(), "{:?}", m.skipped);
+        assert_eq!(m.rows.len(), 4);
+        assert!(m.rows.iter().all(|r| name_of(r).is_none()));
+    }
+
+    #[test]
+    fn a_name_with_markup_stays_text() {
+        let p = page(&[
+            r#"{"id":"u_a","data":{"messages":[{"id":"m1","author_name":"<img src=x onerror=alert(1)>","text":"a"}]}}"#,
+        ]);
+        let m = map(&p, "messages");
+        assert_eq!(
+            name_of(&m.rows[0]),
+            Some(&Value::Str("<img src=x onerror=alert(1)>".into()))
+        );
     }
 
     #[test]

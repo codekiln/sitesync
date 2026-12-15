@@ -151,3 +151,12 @@ The adapter SHALL refuse a saved result over its size limit for that tool, SHALL
 
 - **WHEN** a saved `read_database_table_rows` result is larger than 2 MiB
 - **THEN** the adapter answers `ok:false` and names the call
+
+### Requirement: A member's name follows the author-name rule
+
+`pull` SHALL answer a row's `member_name` as the row's author name only when it meets the author-name rule of the `row-merge` capability, and SHALL otherwise give no name and keep the row.
+
+#### Scenario: A long member name
+
+- **WHEN** a row's `member_name` is 101 characters
+- **THEN** the row is kept with its member id and no author name

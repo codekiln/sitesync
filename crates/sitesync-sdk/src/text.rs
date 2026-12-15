@@ -454,6 +454,33 @@ pub fn bidi_control(c: char) -> bool {
     )
 }
 
+/// The most characters (Unicode code points) an author name may hold.
+pub const MAX_AUTHOR_NAME: usize = 100;
+
+/// A reader's display name as it may be stored: trimmed, at most
+/// `MAX_AUTHOR_NAME` characters, on one visible line, and holding no email
+/// address. Anything else gives no name. A name is text a reader or a host
+/// chose, never an identity.
+pub fn author_name(s: &str) -> Option<&str> {
+    let t = strip(s);
+    // The length goes first, so a long hostile name costs little.
+    if t.is_empty() || t.chars().count() > MAX_AUTHOR_NAME {
+        return None;
+    }
+    let hidden = |c: char| {
+        c.is_control()
+            || bidi_control(c)
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{200b}' | '\u{2060}' | '\u{feff}'
+            )
+    };
+    if t.chars().any(hidden) || has_email(t) {
+        return None;
+    }
+    Some(t)
+}
+
 /// Text an adapter supplied, made safe to print on a terminal: escape
 /// sequences (ESC and what follows it), C0 controls other than tab and
 /// newline, DEL, C1 controls and bidirectional formatting characters are
