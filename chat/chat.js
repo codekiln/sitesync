@@ -151,6 +151,14 @@ function renderMessages() {
   if (again) again.focus();
 }
 
+// A round badge with the author's first letter. Its tone comes from the
+// name, so one author keeps one color; the name itself is shown beside it.
+function avatar(name) {
+  let n = 0;
+  for (const ch of name) n = (n * 31 + ch.codePointAt(0)) % 6;
+  return el("span", { class: "chat-avatar", "data-tone": String(n), "aria-hidden": "true", text: [...name][0].toUpperCase() });
+}
+
 function drawMessages() {
   const list = $("messages");
   const rows = messages();
@@ -159,6 +167,7 @@ function drawMessages() {
     return;
   }
   list.replaceChildren(...rows.map((m) => el("li", { class: "chat-message" },
+    avatar(m.author_name || "someone"),
     el("div", { class: "chat-meta" },
       el("strong", { class: "chat-author", text: m.author_name || "someone" }),
       when(m.created_at || ""),
