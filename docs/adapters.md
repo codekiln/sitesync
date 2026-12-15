@@ -232,6 +232,8 @@ Each call names an operation, and the agent makes it with the tool set its sessi
 
 3. Run the agent from the repository's folder, so its tools can read the staged files. Carry out each command's orders in one agent session: the built-in `Artifact` tool publishes only over a version that the same session has read.
 
+   The built-in `Artifact` tool also publishes only files inside the session's working folders or its scratchpad, and refuses any other file before it sends anything. The working folders are the folder the session started in and each folder added with `--add-dir`. With a state folder outside the repository, such as `~/.local/state/sitesync/…`, start Claude Code with `--add-dir` naming the state folder, because `apply` stages the build there.
+
 4. Plan and apply the copy, and let the agent make each round of calls:
 
    ```sh
