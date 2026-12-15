@@ -286,11 +286,19 @@ function drawFerry(g) {
   ctx.fillRect(x - 5, y - 28, 10, 10);
 }
 
+// On a narrow screen the canvas is drawn smaller than 480px, so its text is
+// drawn larger to stay readable: about 12px or more on a phone.
+function textScale() {
+  const shown = canvas.clientWidth || W;
+  return Math.min(1.3, Math.max(1, (W / shown) * 0.9));
+}
+
 function drawHud(g) {
+  const k = textScale();
   ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
   ctx.fillRect(BANK + 6, 6, W - 2 * BANK - 12, 26);
   ctx.fillStyle = "#f3f0e6";
-  ctx.font = "600 14px system-ui, sans-serif";
+  ctx.font = `600 ${Math.round(14 * k)}px system-ui, sans-serif`;
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
   ctx.fillText(`Score ${score(g)}`, BANK + 14, 19);
@@ -304,14 +312,15 @@ function drawHud(g) {
 }
 
 function drawBanner(title, line) {
+  const k = textScale();
   ctx.fillStyle = "rgba(4, 10, 18, 0.72)";
   ctx.fillRect(BANK + 20, H / 2 - 54, W - 2 * BANK - 40, 108);
   ctx.fillStyle = "#f3f0e6";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.font = "700 26px system-ui, sans-serif";
+  ctx.font = `700 ${Math.round(26 * k)}px system-ui, sans-serif`;
   ctx.fillText(title, W / 2, H / 2 - 18);
-  ctx.font = "15px system-ui, sans-serif";
+  ctx.font = `${Math.round(15 * k)}px system-ui, sans-serif`;
   ctx.fillText(line, W / 2, H / 2 + 20);
 }
 

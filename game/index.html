@@ -13,13 +13,14 @@
 </head>
 <body>
   <header class="site-head">
-    <a class="home" href="../">sitesync</a>
-    <span class="sitesync-muted">game demo</span>
-    <a href="https://github.com/codekiln/sitesync/tree/main/site/game">Source on GitHub</a>
+    <div class="site-head-in">
+      <a class="home" href="../"><svg class="site-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h5l7-6.5M10 12h9M10 12l7 6.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5" cy="12" r="3.2" fill="currentColor"/></svg>sitesync</a>
+      <span class="site-head-demo">Ember Ferry</span>
+      <a class="site-head-src" href="https://github.com/codekiln/sitesync/tree/main/site/game">Source on GitHub</a>
+    </div>
   </header>
   <main>
     <h1>Ember Ferry</h1>
-    <p>Steer a small ferry down a river at night. Catch embers to keep the ferry's lamp burning and to score; dodge the drifting logs, which knock fuel out of the lamp. The lamp burns down on its own, and the game ends when it goes out. Every 15 seconds the river runs faster.</p>
 
     <div class="game-layout">
       <section class="card play" aria-labelledby="play-head">
@@ -33,6 +34,10 @@
           <button type="button" id="left" class="steer" aria-label="Steer left">&#9664; Left</button>
           <button type="button" id="start">Start</button>
           <button type="button" id="right" class="steer" aria-label="Steer right">Right &#9654;</button>
+        </div>
+        <div class="how">
+          <h3>How to play</h3>
+          <p>Steer a small ferry down a river at night. Catch embers to keep the ferry's lamp burning and to score; dodge the drifting logs, which knock fuel out of the lamp. The lamp burns down on its own, and the game ends when it goes out. Every 15 seconds the river runs faster.</p>
         </div>
         <p class="sitesync-muted keys">Keyboard: left and right arrows (or A and D) steer; space starts, pauses and restarts. Touch: hold the Left and Right buttons, or drag across the river.</p>
         <div id="save" class="save" hidden>
