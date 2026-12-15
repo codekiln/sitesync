@@ -1,6 +1,85 @@
 #!/usr/bin/env bash
-#MISE description="Build each site under site/ into its dist/pages/ folder for the GitHub Pages copy"
+#MISE description="Build each site under site/ into its dist/<copy>/ folder; with no flags, the GitHub Pages copy of every site"
+# Usage: mise run site:build [--site DIR] [--copy NAME] [--forms URL] [--out DIR] [--project-id ID]
+#   --site DIR        Build only this site folder [default: every site under site/]
+#   --copy NAME       The copy the build is for; its name goes in each page's
+#                     sitesync-copy tag [default: pages, and the tag is left as committed]
+#   --forms URL       The issue form address for each page's sitesync-forms tag,
+#                     https://github.com/OWNER/REPO/issues/new [default: the tag as committed]
+#   --out DIR         An absolute folder that receives <copy>/ [default: SITE/dist]; needs --site
+#   --project-id ID   The ChatGPT Site's project id; required for --copy chatgpt, whose
+#                     build is a static Sites project: .openai/hosting.json and dist/
+# The build never changes a file under version control.
 set -euo pipefail
+
+site_arg='' copy='' forms='' out_arg='' project_id=''
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --site | --copy | --forms | --out | --project-id)
+      [[ $# -ge 2 ]] || {
+        echo "site:build: $1 needs a value" >&2
+        exit 2
+      }
+      case "$1" in
+        --site) site_arg=$2 ;;
+        --copy) copy=$2 ;;
+        --forms) forms=$2 ;;
+        --out) out_arg=$2 ;;
+        --project-id) project_id=$2 ;;
+      esac
+      shift 2
+      ;;
+    *)
+      echo "site:build: unknown argument $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ -n $copy && ! $copy =~ ^[a-z][a-z0-9-]{0,39}$ ]]; then
+  echo "site:build: --copy must match [a-z][a-z0-9-]{0,39}" >&2
+  exit 2
+fi
+if [[ -n $forms && ! $forms =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/new$ ]]; then
+  echo "site:build: --forms must be https://github.com/OWNER/REPO/issues/new" >&2
+  exit 2
+fi
+if [[ -n $out_arg ]]; then
+  [[ $out_arg == /* ]] || {
+    echo "site:build: --out must be an absolute path" >&2
+    exit 2
+  }
+  [[ -n $site_arg ]] || {
+    echo "site:build: --out needs --site, so two sites cannot share one folder" >&2
+    exit 2
+  }
+fi
+if [[ $copy == chatgpt ]]; then
+  [[ $project_id =~ ^appgprj_[a-z0-9]{8,64}$ ]] || {
+    echo "site:build: --copy chatgpt needs --project-id appgprj_..." >&2
+    exit 2
+  }
+elif [[ -n $project_id ]]; then
+  echo "site:build: --project-id applies only to --copy chatgpt" >&2
+  exit 2
+fi
+if [[ -n $site_arg ]]; then
+  site_arg=${site_arg%/}
+  [[ -f $site_arg/sitesync.json ]] || {
+    echo "site:build: $site_arg holds no sitesync.json" >&2
+    exit 2
+  }
+fi
+name=${copy:-pages}
+
+# Set the content of <meta name="$1" content="..."> to $2 in every page.
+set_meta() {
+  local out=$1 meta=$2 value=$3
+  find "$out" -type f -name '*.html' -print0 |
+    xargs -0 sed -i.bak -E "s#(<meta name=\"$meta\" content=\")[^\"]*(\">)#\\1$value\\2#"
+  find "$out" -name '*.bak' -delete
+}
+
 # Each build is self-contained: the shared files are copied in and the
 # ../shared/ links point at the copy. records/, dist/ and .sitesync/ are
 # left out, so committing a record never changes a build, and so is
@@ -22,33 +101,51 @@ host_tag() {
   done < <(find "$out" -type f -name '*.html' -print0)
 }
 build() {
-  local site=$1 out=$1/dist/pages
+  local site=$1 root=${out_arg:-$1/dist} out
+  out=$root/$name
   rm -rf "$out"
+  if [[ $name == chatgpt ]]; then
+    # A static Sites project: the pages under dist/, the Site's id beside them.
+    mkdir -p "$out/.openai"
+    printf '{"project_id": "%s", "static": {"directory": "dist"}}\n' "$project_id" >"$out/.openai/hosting.json"
+    out=$out/dist
+  fi
   mkdir -p "$out"
   if [[ "$site" == site ]]; then
     # The home page: its own files only, not the demos beside it.
     cp site/index.html site/sitesync.json "$out/"
   else
+    local dest=$out
+    [[ $dest == /* ]] || dest=$PWD/$dest
     (cd "$site" && find . -type f ! -path './dist/*' ! -path './records/*' ! -path './.sitesync/*' ! -path './worker/*' -print0 |
       while IFS= read -r -d '' f; do
-        mkdir -p "$OLDPWD/$out/$(dirname "$f")"
-        cp "$f" "$OLDPWD/$out/$f"
+        mkdir -p "$dest/$(dirname "$f")"
+        cp "$f" "$dest/$f"
       done)
   fi
   cp -R site/shared "$out/shared"
   find "$out" -type f \( -name '*.html' -o -name '*.js' -o -name '*.css' \) -print0 |
     xargs -0 sed -i.bak -e 's#\.\./shared/#./shared/#g'
   find "$out" -name '*.bak' -delete
-  host_tag "$out" static
+  [[ -n $copy ]] && set_meta "$out" sitesync-copy "$copy"
+  [[ -n $forms ]] && set_meta "$out" sitesync-forms "$forms"
+  case $copy in
+    claude | chatgpt) host_tag "$out" "$copy" ;;
+    *) host_tag "$out" static ;;
+  esac
   # A page may link to the home page with ../, but must load nothing from
   # outside its build.
   if grep -rlE '\.\./shared/|from "\.\./|src="\.\./|rel="stylesheet" href="\.\./' "$out"; then
     echo "$out: a file above loads a file from outside the build" >&2
     exit 1
   fi
-  echo "built $out"
+  echo "built $root/$name"
 }
 shopt -s nullglob
-for manifest in site/sitesync.json site/*/sitesync.json; do
-  build "$(dirname "$manifest")"
-done
+if [[ -n $site_arg ]]; then
+  build "$site_arg"
+else
+  for manifest in site/sitesync.json site/*/sitesync.json; do
+    build "$(dirname "$manifest")"
+  done
+fi

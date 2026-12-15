@@ -60,6 +60,78 @@ fn real_dir(path: &Path) -> Result<(), String> {
 pub struct Site {
     pub dir: PathBuf,
     pub manifest: Manifest,
+    /// The state folder given with `--state`: it holds the records, plans,
+    /// work orders and stage in place of `<dir>/records/` and
+    /// `<dir>/.sitesync/`. Absolute and without links.
+    pub state: Option<PathBuf>,
+}
+
+/// The nearest folder at or above `p` that holds `.git`: the top of the git
+/// working tree `p` lies in, if any.
+pub fn worktree_of(p: &Path) -> Option<PathBuf> {
+    let real = fs::canonicalize(p).ok()?;
+    real.ancestors()
+        .find(|a| fs::symlink_metadata(a.join(".git")).is_ok())
+        .map(Path::to_path_buf)
+}
+
+/// Check a state folder, creating it with mode 700 when it is missing:
+/// it must be absolute, without `.` or `..`, reached through no symbolic
+/// link, outside the git working tree of `site_dir`, and writable only by
+/// its owner.
+pub fn check_state_dir(dir: &Path, site_dir: &Path) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let shown = dir.display();
+    if !dir.is_absolute() {
+        return Err(format!("--state {shown}: not an absolute path"));
+    }
+    if dir
+        .components()
+        .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+    {
+        return Err(format!("--state {shown}: holds . or .."));
+    }
+    if fs::symlink_metadata(dir).is_err() {
+        let mut b = fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            b.mode(0o700);
+        }
+        b.create(dir).map_err(|e| format!("--state {shown}: {e}"))?;
+    }
+    let real = fs::canonicalize(dir).map_err(|e| format!("--state {shown}: {e}"))?;
+    if real != dir {
+        return Err(format!(
+            "--state {shown}: passes through a symbolic link (it is {})",
+            real.display()
+        ));
+    }
+    real_dir(&real).map_err(|e| format!("--state {e}"))?;
+    let tree = worktree_of(site_dir)
+        .unwrap_or_else(|| fs::canonicalize(site_dir).unwrap_or_else(|_| site_dir.to_path_buf()));
+    if real.starts_with(&tree) {
+        return Err(format!(
+            "--state {shown}: inside the working tree {}; the state folder must live outside the repository",
+            tree.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&real)
+            .map_err(|e| format!("--state {shown}: {e}"))?
+            .permissions()
+            .mode();
+        if mode & 0o022 != 0 {
+            return Err(format!(
+                "--state {shown}: users other than its owner can write it (mode {:o})",
+                mode & 0o7777
+            ));
+        }
+    }
+    Ok(real)
 }
 
 impl Site {
@@ -79,7 +151,18 @@ impl Site {
         Ok(Site {
             dir: dir.to_path_buf(),
             manifest,
+            state: None,
         })
+    }
+
+    /// Keep the site's records, plans, work orders and stage in `dir`, a
+    /// folder outside the working tree, after [`check_state_dir`].
+    pub fn with_state(mut self, dir: Option<&Path>) -> Result<Site, String> {
+        self.state = match dir {
+            Some(d) => Some(check_state_dir(d, &self.dir)?),
+            None => None,
+        };
+        Ok(self)
     }
 
     /// The site's `data` folder. It may be missing; it may not be a link.

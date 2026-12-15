@@ -12,6 +12,7 @@ sitesync publishes one web application to several hosts (GitHub Pages, Claude ar
 - `crates/sitesync-claude`: the Claude artifact adapter, a separate program that answers every request with claude-artifacts tool calls for an agent and parses the saved results; it opens no network connection. Its rules are in `docs/adapters.md` and `openspec/specs/claude-adapter`.
 - `crates/sitesync-chatgpt`: the ChatGPT Sites adapter, a separate program that answers every request with Sites plugin tool calls for a Codex session and parses the saved results; it opens no network connection. Its rules are in `docs/adapters.md` and `openspec/specs/chatgpt-adapter`.
 - `crates/sitesync-agent-step`: the library both agent-step adapters use to read requests, walk rounds and find the JSON in a saved result.
+- `crates/sitesync-live`: `sitesync-live`, behind `mise run adapters:init`, `demo:deploy`, `live:test` and `live:teardown`. It may run `git`, `gh`, `cargo` and `mise` and read the clock, but uses no third-party crate; `testsite/` is the site the live test publishes. Its guide is `docs/make-your-own-copy.md`.
 - `site/`: the demo site published to GitHub Pages by `sitesync apply`; one folder per demo, each a sitesync site with `sitesync.json` and `data/`, and the home page, a site of its own. `mise run site:build` writes each site's `dist/pages/`.
 - `docs/`: plain Markdown documentation.
 - `openspec/`: specs and changes.
@@ -27,7 +28,7 @@ sitesync publishes one web application to several hosts (GitHub Pages, Claude ar
 
 This repository is public. Write only about the project and made-up sample data. Never name an employer, a client, a private repository, a private site, or a person other than the maintainer's public handle, in code, docs, issues, pull requests, commits or branch names. The lefthook pre-commit and commit-msg hooks run the maintainer's identity scan where it is installed; a hook failure means the text must change, never that the hook should be skipped.
 
-Live runs against real accounts happen outside this repository, and a tool result enters it only through `mise run fixtures:redact`, which replaces real ids with fake ones. Use obviously fake ids in tests and docs. The `live-ids` hooks and `mise run live-ids:scan` stop real ids; `docs/security.md` explains them.
+Live runs against real accounts happen outside this repository: `sitesync-live` keeps every record, work order, result and report under `~/.local/state/sitesync`, and no `live:`, `demo:` or `adapters:` task may run in CI. When an agent carries out a sitesync work order, load the `sitesync-agent-step` skill first. A tool result enters the repository only through `mise run fixtures:redact`, which replaces real ids with fake ones. Use obviously fake ids in tests and docs. The `live-ids` hooks and `mise run live-ids:scan` stop real ids; `docs/security.md` explains them.
 
 ## Workflow
 

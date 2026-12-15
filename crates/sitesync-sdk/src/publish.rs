@@ -299,9 +299,19 @@ pub fn pull_collections(site: &Site, copy: &str) -> Vec<String> {
         .collect()
 }
 
-/// The digest of a copy's build folder, `<site>/dist/<copy>/`.
+/// The folder that holds each copy's build: `<site>/dist/`, or `dist/` in
+/// the state folder when the site has one, since a build for a private copy
+/// can hold the copy's id.
+pub fn dist_dir(site: &Site) -> PathBuf {
+    match &site.state {
+        Some(state) => state.join("dist"),
+        None => site.dir.join("dist"),
+    }
+}
+
+/// The digest of a copy's build folder, `<dist>/<copy>/`.
 pub fn build_of(site: &Site, copy: &str) -> Result<Build, String> {
-    let dist = site.dir.join("dist");
+    let dist = dist_dir(site);
     if fs::symlink_metadata(&dist).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{}: is a symbolic link; refusing", dist.display()));
     }
@@ -350,7 +360,7 @@ fn write_file(path: &Path, text: &str) -> Result<(), String> {
     crate::site::write_new_then_rename(&tmp, path, text)
 }
 
-/// The default plan file: `<site>/.sitesync/plan.json`.
+/// The default plan file: `plan.json` in the state folder.
 pub fn default_plan_path(site: &Site) -> Result<PathBuf, String> {
     Ok(crate::agent::state_dir(site)?.join("plan.json"))
 }
@@ -544,9 +554,11 @@ pub fn check_apply(
     let rel = here
         .strip_prefix(&top)
         .map_err(|_| "the site is outside its checkout".to_string())?;
+    // With a state folder, apply writes nothing inside the checkout.
     let allowed: Vec<String> = plan
         .steps
         .iter()
+        .filter(|_| site.state.is_none())
         .map(|s| {
             rel.join("records")
                 .join(format!("{}.json", s.copy))
@@ -576,7 +588,7 @@ pub fn check_apply(
     })
 }
 
-/// Copy the checked files of a build to `<site>/.sitesync/stage/<copy>/`
+/// Copy the checked files of a build to `<state>/stage/<copy>/`
 /// and check the copy's digest.
 fn stage(site: &Site, copy: &str, build: &Build, to: &str) -> Result<PathBuf, String> {
     let stage = state_sub(site, "stage")?;
@@ -584,7 +596,7 @@ fn stage(site: &Site, copy: &str, build: &Build, to: &str) -> Result<PathBuf, St
     if fs::symlink_metadata(&dir).is_ok() {
         fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let src = site.dir.join("dist").join(copy);
+    let src = dist_dir(site).join(copy);
     for f in &build.files {
         let to_path = dir.join(f);
         if let Some(parent) = to_path.parent() {

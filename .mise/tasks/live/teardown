@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Remove what an earlier live run created on each host"
+# Usage: mise run live:teardown -- --run RUN | --all
+# See docs/make-your-own-copy.md. Exit status: 0 done, 1 a step failed or you
+# declined, 2 error, 4 an agent must carry out the work order it printed.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source-path=SCRIPTDIR source=../../lib/sitesync-live.sh
+source "$here/../../lib/sitesync-live.sh"
+sitesync_live teardown "$@"

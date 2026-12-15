@@ -28,6 +28,7 @@ Commands:
   apply   Publish the copies a plan lists, through their adapters
   result  Save the output of one tool call of a work order
   resume  Continue a command that stopped for an agent
+  order   Show a work order's calls as JSON, for an agent
   help    Print help for sitesync or for one command
 
 Options:
@@ -35,6 +36,9 @@ Options:
   -V, --version  Print the version
 
 A site is a folder that holds sitesync.json and data/<collection>.jsonl.
+check, pull, plan, apply and resume take --state DIR: a folder outside the
+repository that holds the records, plans, work orders and stage in place of
+SITE/records/ and SITE/.sitesync/.
 Adapters are chosen in the user's adapters file; see docs/adapters.md.
 Run `sitesync help <command>` for a command's options.
 
@@ -54,6 +58,7 @@ Options:
                              compare that with the access and the features the
                              manifest declares
   --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
+  --state <DIR>              Read the records from DIR/records/ instead
 
 Reads SITE/sitesync.json, SITE/data/*.jsonl, SITE/records/*.json and the
 instructions SITE/ai/<feature>.md of each ai feature, and reports every
@@ -82,6 +87,9 @@ Options:
   --adapters <FILE>          The adapters file [default: $XDG_CONFIG_HOME/sitesync/adapters.json,
                              then ~/.config/sitesync/adapters.json]
   --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
+  --state <DIR>              Keep records, plans, work orders and the stage in DIR,
+                             a folder outside the repository, in place of
+                             SITE/records/ and SITE/.sitesync/
 
 pull refuses to run on the default branch: run it on a branch and merge
 its rows through a pull request.
@@ -106,12 +114,17 @@ Arguments:
 
 Options:
   --copy <COPY>              Plan only this copy; give it once per copy [default: every copy]
-  --out <FILE>               Where to write the plan [default: SITE/.sitesync/plan.json]
+  --out <FILE>               Where to write the plan [default: plan.json in the state folder,
+                             SITE/.sitesync/ or --state DIR]
   --detailed-exitcode        Exit 3 when the plan has steps
   --adapters <FILE>          The adapters file
   --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
+  --state <DIR>              Keep records, plans, work orders and the stage in DIR,
+                             a folder outside the repository, in place of
+                             SITE/records/ and SITE/.sitesync/
 
-The build of each copy is SITE/dist/<copy>/. plan asks each copy's
+The build of each copy is SITE/dist/<copy>/, or DIR/dist/<copy>/ with
+--state DIR. plan asks each copy's
 adapter for the digest the host shows and compares it with the build's
 digest and the copy's record in SITE/records/<copy>.json. A copy the host
 does not show gets a publish step; a copy that shows the build but has a
@@ -138,6 +151,9 @@ Options:
   --default-branch <NAME>    The default branch [default: refs/remotes/origin/HEAD]
   --adapters <FILE>          The adapters file
   --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
+  --state <DIR>              Keep records, plans, work orders and the stage in DIR,
+                             a folder outside the repository, in place of
+                             SITE/records/ and SITE/.sitesync/
 
 apply refuses a plan when HEAD is not the plan's commit, when the
 checkout has changes other than the records the plan writes, when HEAD
@@ -145,7 +161,8 @@ is not the tip of the default branch, and when a build's digest differs
 from the plan's. For each step it asks the host for status first, so a
 copy that already shows the build is not published again. It writes a
 copy's record only after the host shows the planned digest, and leaves
-the records as uncommitted changes for you to commit.";
+the records as uncommitted changes for you to commit. With --state, it
+writes the records to DIR/records/ and nothing inside the checkout.";
 
 const RESULT_HELP: &str = "\
 Save the output of one tool call of a work order
@@ -155,7 +172,8 @@ Usage: sitesync result <ORDER> <N> [FILE] [--failed]
 Arguments:
   <ORDER>  The work order's folder, as the last line of the stopped command named it
   <N>      The call's number, counted from 1
-  [FILE]   The tool's raw output [default: standard input]
+  [FILE]   The tool's raw output [default: standard input]. An agent passes
+           the output on standard input, so it is never written to a file
 
 Options:
   --failed  The call failed; FILE holds its error
@@ -171,16 +189,36 @@ Arguments:
   <ORDER>  The work order's folder
 
 Options:
-  --default-branch <NAME>    The default branch, for a resumed apply
+  --default-branch <NAME>    The default branch, for a resumed apply whose order recorded none
   --adapters <FILE>          The adapters file
   --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
+  --state <DIR>              Must be the state folder the order recorded; resume uses
+                             that folder without it
 
 resume refuses an order that changed after sitesync wrote it. It checks
 every call against the adapter's allowlist again, and for a publish it
 repeats every check apply makes. When a call has no saved result it lists
 the missing calls; when a write call has none it asks the host for status
 before anything is written again. Then it sends the results to the
-adapter and continues plan, apply or pull where it stopped.";
+adapter and continues plan, apply or pull where it stopped.
+
+An order names the program that resumes it. resume refuses an order that
+names sitesync-live: continue it with `sitesync-live resume ORDER`.";
+
+const ORDER_HELP: &str = "\
+Show a work order's calls as JSON, for an agent
+
+Usage: sitesync order show <ORDER>
+
+Arguments:
+  <ORDER>  The work order's folder
+
+After the same hash check resume makes, prints one JSON object:
+{\"by\":…,\"agent\":…,\"calls\":[{\"n\":1,\"tool\":…,\"args\":{…},\"write\":…,\"missing\":…},…]}
+by is the program that resumes the order, sitesync or sitesync-live.
+agent is claude-code or codex, the agent whose tools the calls name.
+missing is true for a call whose result is not saved yet. order show
+changes nothing.";
 
 fn kind_text(k: Kind) -> &'static str {
     match k {
@@ -201,6 +239,12 @@ enum Done {
 struct AdapterOpts {
     file: Option<PathBuf>,
     timeout: Duration,
+    state: Option<PathBuf>,
+}
+
+/// Open a site with the `--state` folder, if one was given.
+fn open_site(dir: &Path, opts: &AdapterOpts) -> Result<Site, String> {
+    Site::open(dir)?.with_state(opts.state.as_deref())
 }
 
 fn caller_env() -> BTreeMap<String, String> {
@@ -228,10 +272,10 @@ fn load_adapters(dir: &Path, opts: &AdapterOpts) -> Result<Adapters, String> {
     Adapters::load(&path, &tree)
 }
 
-fn check(dir: &Path, adapters: Option<&AdapterOpts>) -> Result<Done, String> {
-    let s = Site::open(dir)?;
+fn check(dir: &Path, adapters: bool, opts: &AdapterOpts) -> Result<Done, String> {
+    let s = open_site(dir, opts)?;
     let mut r = site::check(&s)?;
-    if let Some(opts) = adapters {
+    if adapters {
         let a = load_adapters(dir, opts)?;
         let mut ctx = Ctx::new(&s, &a, opts.timeout)?;
         r.problems.extend(sync::check_adapters(&mut ctx));
@@ -374,8 +418,9 @@ fn print_apply(r: &publish::ApplyReport) {
 /// Print the calls an agent must make, then, as the last line, the work
 /// order's folder as a JSON object.
 fn print_agent(dir: &Path, calls: &[sitesync_sdk::protocol::Call]) {
-    println!("An agent must make these tool calls exactly as written, save each raw output with");
-    println!("`sitesync result ORDER N FILE` (add --failed for a call that failed), then run");
+    println!("An agent must make these tool calls exactly as written (`sitesync order show ORDER`");
+    println!("prints them as JSON), save each raw output on standard input with");
+    println!("`sitesync result ORDER N` (add --failed for a call that failed), then run");
     println!("`sitesync resume ORDER`.");
     for (n, c) in calls.iter().enumerate() {
         println!(
@@ -412,7 +457,7 @@ struct PullArgs {
 }
 
 fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
-    let s = Site::open(&a.dir)?;
+    let s = open_site(&a.dir, opts)?;
     if let Some(file) = &a.file {
         let git = git_for(&a.dir, None);
         let r = site::pull(
@@ -442,6 +487,7 @@ fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
     let adapters = load_adapters(&a.dir, opts)?;
     let git = git_for(&a.dir, Some(&adapters));
     let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
+    ctx.default_branch = a.default_branch.clone();
     let r = sync::pull(
         &mut ctx,
         &git,
@@ -469,7 +515,7 @@ fn plan(
     only: &[String],
     opts: &AdapterOpts,
 ) -> Result<Done, String> {
-    let s = Site::open(dir)?;
+    let s = open_site(dir, opts)?;
     let adapters = load_adapters(dir, opts)?;
     let git = git_for(dir, Some(&adapters));
     let out = match out {
@@ -498,10 +544,11 @@ fn apply(
     default_branch: Option<&str>,
     opts: &AdapterOpts,
 ) -> Result<Done, String> {
-    let s = Site::open(dir)?;
+    let s = open_site(dir, opts)?;
     let adapters = load_adapters(dir, opts)?;
     let git = git_for(dir, Some(&adapters));
     let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
+    ctx.default_branch = default_branch.map(str::to_string);
     Ok(
         match stopped(publish::apply(
             &mut ctx,
@@ -523,7 +570,7 @@ fn result(order: &Path, n: &str, file: Option<&Path>, failed: bool) -> Result<Do
     let n: usize = n
         .parse()
         .map_err(|_| format!("{}: not a call number", quoted(n)))?;
-    let s = Site::open(&sync::order_site(order)?)?;
+    let s = sync::order_site(order)?;
     let cap = sitesync_sdk::protocol::MAX_RESULT as u64 + 1;
     let mut bytes = Vec::new();
     match file {
@@ -545,8 +592,16 @@ fn result(order: &Path, n: &str, file: Option<&Path>, failed: bool) -> Result<Do
 }
 
 fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Result<Done, String> {
-    let dir = sync::order_site(order)?;
-    let s = Site::open(&dir)?;
+    let s = sync::order_site(order)?;
+    if let Some(given) = &opts.state
+        && Some(given) != s.state.as_ref()
+    {
+        return Err(format!(
+            "--state {}: the order was written with another state folder",
+            given.display()
+        ));
+    }
+    let dir = s.dir.clone();
     let adapters = load_adapters(&dir, opts)?;
     let git = git_for(&dir, Some(&adapters));
     let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
@@ -569,9 +624,16 @@ fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Res
     )
 }
 
+fn order_show(order: &Path) -> Result<Done, String> {
+    let l = agent::read_order(order)?;
+    println!("{}", json::to_string(&agent::show(&l)?));
+    Ok(Done::Ok)
+}
+
 enum Run {
     Help(&'static str),
-    Check(PathBuf, Option<AdapterOpts>),
+    Check(PathBuf, bool, AdapterOpts),
+    OrderShow(PathBuf),
     Pull(PullArgs, AdapterOpts),
     Plan(PathBuf, Option<PathBuf>, bool, Vec<String>, AdapterOpts),
     Apply(PathBuf, PathBuf, Option<String>, AdapterOpts),
@@ -587,6 +649,7 @@ fn topic(c: &str) -> Option<&'static str> {
         "apply" => Some(APPLY_HELP),
         "result" => Some(RESULT_HELP),
         "resume" => Some(RESUME_HELP),
+        "order" => Some(ORDER_HELP),
         _ => None,
     }
 }
@@ -618,6 +681,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
     let (mut complete, mut allow_removal, mut detailed, mut failed) = (false, false, false, false);
     let mut used_adapters = false;
     let mut only: Vec<String> = Vec::new();
+    let mut state: Option<PathBuf> = None;
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or(format!("{a} needs a value"));
         let adapter_cmd = matches!(c, "check" | "pull" | "plan" | "apply" | "resume");
@@ -632,6 +696,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
             "--detailed-exitcode" if c == "plan" => detailed = true,
             "--copy" if c == "plan" => only.push(val()?),
             "--failed" if c == "result" => failed = true,
+            "--state" if adapter_cmd => state = Some(PathBuf::from(val()?)),
             "--adapters" if adapter_cmd => {
                 adapters = Some(PathBuf::from(val()?));
                 used_adapters = true;
@@ -653,6 +718,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
     let opts = AdapterOpts {
         file: adapters,
         timeout: timeout.unwrap_or(adapter::DEFAULT_TIMEOUT),
+        state,
     };
     let site_and =
         |mut p: Vec<PathBuf>, what: &str| -> Result<(PathBuf, Option<PathBuf>), String> {
@@ -673,7 +739,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
                 1 => positional.remove(0),
                 _ => return Err(format!("check takes one site folder\n\n{usage}")),
             };
-            Ok(Run::Check(dir, used_adapters.then_some(opts)))
+            Ok(Run::Check(dir, used_adapters, opts))
         }
         "plan" => {
             let dir = match positional.len() {
@@ -697,6 +763,10 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
             let n = positional.remove(0).to_string_lossy().into_owned();
             Ok(Run::Result(order, n, positional.pop(), failed))
         }
+        "order" => match positional.len() {
+            2 if positional[0] == Path::new("show") => Ok(Run::OrderShow(positional.remove(1))),
+            _ => Err(format!("usage: sitesync order show ORDER\n\n{usage}")),
+        },
         "resume" => match positional.len() {
             1 => Ok(Run::Resume(positional.remove(0), branch, opts)),
             _ => Err(format!("resume takes one order folder\n\n{usage}")),
@@ -746,7 +816,8 @@ fn main() -> ExitCode {
             println!("{text}");
             Ok(Done::Ok)
         }
-        Run::Check(dir, opts) => check(&dir, opts.as_ref()),
+        Run::Check(dir, adapters, opts) => check(&dir, adapters, &opts),
+        Run::OrderShow(order) => order_show(&order),
         Run::Pull(a, opts) => pull(&a, &opts),
         Run::Plan(dir, out, detailed, only, opts) => plan(&dir, out, detailed, &only, &opts),
         Run::Apply(dir, plan_file, branch, opts) => {

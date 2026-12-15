@@ -30,6 +30,7 @@ flowchart TB
 - **`crates/sitesync-claude`** is the Claude artifact adapter. It talks to no host: it answers with tool calls for an agent and reads the results the agent saves.
 - **`crates/sitesync-chatgpt`** is the ChatGPT Sites adapter. Like the Claude adapter, it answers with tool calls, here for a Codex session with the Sites plugin.
 - **`crates/sitesync-agent-step`** holds what the two agent-step adapters share: reading a request strictly, walking its rounds and checking each round holds the calls the adapter asks for, size limits per tool, and finding the JSON object a saved result starts with.
+- **`crates/sitesync-live`** is `sitesync-live`, the program behind `mise run adapters:init`, `demo:deploy`, `live:test` and `live:teardown`. Unlike the core, it runs `git`, `gh`, `cargo` and `mise`, and reads the clock for its reports, but uses no third-party crate. It calls the library directly, always with a state folder outside the checkout, and writes work orders whose `by` names it, so `sitesync resume` refuses them and `sitesync-live resume` continues them. Its live test writes rows through orders of its own, checked against a fixed tool list. `testsite/` is the small site the live test publishes. [Make your own copy](make-your-own-copy.md) is its guide.
 - **`site/`** is the demo site. Each folder in it is a sitesync site, and `site/shared/sitesync.js` is the browser module a page uses to read rows, show each collection's fallback, and use a feature through its host.
 
 ## Library modules
@@ -140,9 +141,12 @@ The adapter turns `abilities` into what its host needs, such as the Claude artif
 
 Claude artifacts and ChatGPT Sites publish only through tools in an AI agent's session. An adapter for one of them answers a request with the exact tool calls it needs. The core checks each call against the tools the user allowed for that adapter, writes a work order, and exits with code 4. The agent makes the calls, saves each raw result with `sitesync result`, and runs `sitesync resume`, which repeats the checks and continues the command. The agent never interprets instructions; it makes listed calls and saves what they return. [Adapters](adapters.md) describes the work order.
 
+A work order records, inside its hash, the program that resumes it (`by`: `sitesync`, or `sitesync-live` with its run or deploy id), its state folder and its default branch. `sitesync order show ORDER` prints its calls, which agent's tools they need, and which results are still missing; the `sitesync-agent-step` skill tells an agent to work from that output alone.
+
 ## Where the rules are enforced
 
 - **No third-party crates:** `mise run deps:check` in CI.
+- **Nothing live in CI:** `mise run ci` fails if it depends on a `live:`, `demo:` or `adapters:` task; `sitesync-live`'s tests use stand-ins for `gh`, the hosts and the agent.
 - **No unsafe code:** `unsafe_code = "forbid"` for the whole workspace in `Cargo.toml`.
 - **Which program runs:** only the user's adapters file, outside the repository, in `adapter`.
 - **Hostile input:** every row, manifest, record and adapter answer is checked in `json`, `manifest`, `merge`, `record` and `protocol`, with a test named for each attack in `crates/*/tests/`.

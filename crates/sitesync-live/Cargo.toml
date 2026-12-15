@@ -1,0 +1,39 @@
+[package]
+name = "sitesync-live"
+description = "Deploy sitesync's demos and run its live tests in your own accounts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sitesync-live"
+path = "src/main.rs"
+
+# The Pages adapter and a stand-in agent adapter, built here so this
+# crate's tests can drive a live run without a network; they serve no host.
+[[bin]]
+name = "sitesync-live-test-pages"
+path = "src/bin/sitesync-live-test-pages.rs"
+test = false
+
+[[bin]]
+name = "sitesync-live-test-adapter"
+path = "src/bin/sitesync-live-test-adapter.rs"
+test = false
+
+[dependencies]
+# The core: every plan, apply, pull and check the harness makes, the strict
+# JSON reader and the work order writer. It adds nothing to the tree.
+sitesync-sdk = { path = "../sitesync-sdk", version = "0.0.0" }
+# The Pages adapter's issue form reader, so the test's form rows are
+# written the way the adapter reads them.
+sitesync-pages = { path = "../sitesync-pages", version = "0.0.0" }
+# The Claude and ChatGPT adapters' result readers and id patterns, so the
+# harness reads a saved result the way the adapters do.
+sitesync-claude = { path = "../sitesync-claude", version = "0.0.0" }
+sitesync-chatgpt = { path = "../sitesync-chatgpt", version = "0.0.0" }
+
+[lints]
+workspace = true

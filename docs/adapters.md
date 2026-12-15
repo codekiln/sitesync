@@ -346,6 +346,20 @@ Each copy's record, `SITE/records/<copy>.json`, holds the keys `v`, `site`, `cop
 
 The build of each copy is `SITE/dist/<copy>/`, written by the site's own build. `sitesync plan` asks each adapter for `status` and writes a plan of the copies to publish; `sitesync apply PLAN` publishes them. Run `sitesync help plan` and `sitesync help apply` for what each refuses.
 
+### Keep the state outside the repository
+
+A record of a private copy, such as a Claude artifact, holds the copy's id, and a work order holds raw tool results that can list every artifact or Site you own. To keep both out of your checkout, give `plan`, `apply`, `pull`, `check` and `resume` a state folder:
+
+```sh
+sitesync plan site --copy claude --state ~/.local/state/sitesync/sites/sam-reading-list/site
+sitesync apply site ~/.local/state/sitesync/sites/sam-reading-list/site/plan.json \
+  --state ~/.local/state/sitesync/sites/sam-reading-list/site
+```
+
+With `--state DIR`, the records are `DIR/records/<copy>.json`, and `SITE/records/` is ignored. Each copy's build is read from `DIR/dist/<copy>/`, because a ChatGPT build names its Site. The plan, the work orders with their saved results, and the publish stage are kept in `DIR` instead of `SITE/.sitesync/`, so `apply` writes nothing inside the checkout. sitesync refuses a `DIR` that is relative, passes through a symbolic link, lies inside the site's git working tree, or that a user other than its owner can write, and creates a missing one with mode 700. A work order records its state folder and `--default-branch`, so `sitesync resume ORDER` needs neither flag again.
+
+`mise run demo:deploy` and `mise run live:test` always use a state folder; see [Make your own copy](make-your-own-copy.md).
+
 ## The agent step
 
 Some hosts publish only through tools in an AI agent's session. An adapter for such a host answers `describe` with `"agent":true`, and may answer any request but `describe` with the tool calls it needs:
@@ -356,7 +370,7 @@ Some hosts publish only through tools in an AI agent's session. An adapter for s
 
 sitesync checks each call against the adapter's `tools` in the adapters file. A `read` tool is allowed in every request; a `write` tool only in a `publish` during `apply`. Any other call stops the command. A round holds at most 20 calls, and one request at most 10 rounds.
 
-When the calls pass, sitesync writes a work order to `SITE/.sitesync/work/<id>/`, prints the calls, and exits with status 4. Its last line of output is a JSON object naming the order's folder:
+When the calls pass, sitesync writes a work order to `SITE/.sitesync/work/<id>/` (or `DIR/work/<id>/` with `--state DIR`), prints the calls, and exits with status 4. Its last line of output is a JSON object naming the order's folder:
 
 ```text
 call 1: get_artifact {"slug":"0b6f2c1e-4a1d-4c2b-9f3e-2d5a7c8e9f01"}
@@ -365,9 +379,12 @@ call 1: get_artifact {"slug":"0b6f2c1e-4a1d-4c2b-9f3e-2d5a7c8e9f01"}
 
 The agent then:
 
-1. Makes each call exactly as written.
-2. Saves each call's raw output: `sitesync result ORDER N FILE`, or with the output on standard input. A call that failed is saved with `--failed`. Each result is saved once, up to 16 MiB, as UTF-8 text.
-3. Runs `sitesync resume ORDER`.
+1. Reads the calls with `sitesync order show ORDER`, which prints one JSON object after the same hash check `resume` makes: `by`, the program that resumes the order; `agent`, `claude-code` or `codex`, whose tools the calls name; and for each call its number `n`, `tool`, `args`, whether it is a `write`, and whether its result is still `missing`.
+2. Makes each missing call exactly as written.
+3. Saves each call's raw output on standard input: `sitesync result ORDER N`. A call that failed is saved with `--failed`. Each result is saved once, up to 16 MiB, as UTF-8 text. `sitesync result ORDER N FILE` reads a file instead, but an agent should not write a result to a file.
+4. Runs `sitesync resume ORDER`, or `sitesync-live resume ORDER` when `by` is `sitesync-live`.
+
+A work order names the program that resumes it, inside the part its hash covers. `sitesync resume` refuses an order that names `sitesync-live`, which writes orders during `demo:deploy` and `live:test`, and `sitesync-live resume` refuses one that names `sitesync`. The shipped skill `sitesync-agent-step` carries out these steps for Claude Code and Codex.
 
 `resume` refuses an order that changed after sitesync wrote it. It checks the calls against the allowlist again, repeats every check `apply` makes for a publish, and sends the same request again with a `rounds` key:
 

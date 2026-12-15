@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+#MISE description="Check that site:build writes a copy's build with its copy name and forms address, and changes no tracked file"
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+build="$here/build"
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+fail() {
+  echo "site:build-test: $*" >&2
+  exit 1
+}
+before=$(git status --porcelain)
+
+forms=https://github.com/example-person/sitesync/issues/new
+"$build" --site site/chat --copy claude --forms "$forms" --out "$out" >/dev/null
+page=$out/claude/index.html
+grep -qF '<meta name="sitesync-copy" content="claude">' "$page" || fail "$page lacks the claude copy tag"
+grep -qF "<meta name=\"sitesync-forms\" content=\"$forms\">" "$page" || fail "$page lacks the forms address"
+[[ -f $out/claude/shared/sitesync.js ]] || fail "the claude build lacks the shared files"
+
+"$build" --site site/chat --copy chatgpt --project-id appgprj_fake0000example --out "$out" >/dev/null
+hosting=$(cat "$out/chatgpt/.openai/hosting.json")
+[[ $hosting == '{"project_id": "appgprj_fake0000example", "static": {"directory": "dist"}}' ]] ||
+  fail "the chatgpt build's hosting.json is $hosting"
+grep -qF '<meta name="sitesync-copy" content="chatgpt">' "$out/chatgpt/dist/index.html" ||
+  fail "the chatgpt build lacks its page under dist/"
+
+# Refusals: each must exit non-zero and write nothing.
+refuse() {
+  if "$build" "$@" >/dev/null 2>&1; then
+    fail "site:build accepted $*"
+  fi
+}
+refuse --site site/chat --copy 'Bad Name' --out "$out"
+refuse --site site/chat --copy claude --forms 'https://example.com/issues/new' --out "$out"
+refuse --site site/chat --copy claude --forms "$forms\"><script>" --out "$out"
+refuse --site site/chat --copy chatgpt --out "$out"
+refuse --site site/chat --copy claude --out relative/dir
+refuse --copy claude --out "$out"
+
+[[ "$(git status --porcelain)" == "$before" ]] || fail "the build changed a file git tracks"
+echo "site:build-test: ok"
