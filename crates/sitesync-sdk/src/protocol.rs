@@ -129,6 +129,11 @@ pub struct Describe {
     /// `checks_from` key. `apply` then leaves the check against the plan to
     /// the adapter and asks for no `status` before a publish.
     pub checks_from: bool,
+    /// Whether every `status` request of `plan` and `apply` carries the
+    /// build the answer is compared with: `dir`, an absolute path to a
+    /// folder that holds it, and `digest`, its build digest. `false` when
+    /// the answer has no `status_build` key.
+    pub status_build: bool,
 }
 
 impl Describe {
@@ -427,6 +432,7 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                     "limits",
                     "abilities",
                     "checks_from",
+                    "status_build",
                 ],
                 &["ok", "versions", "publish", "access", "agent"],
             )?;
@@ -506,6 +512,11 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err(format!("{what}: checks_from is not true or false")),
             };
+            let status_build = match o.get("status_build") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err(format!("{what}: status_build is not true or false")),
+            };
             Ok(Answer::Describe(Describe {
                 versions,
                 publish: publish.to_string(),
@@ -514,6 +525,7 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                 limit_bytes,
                 abilities,
                 checks_from,
+                status_build,
             }))
         }
         Op::Status => match o.get("live") {

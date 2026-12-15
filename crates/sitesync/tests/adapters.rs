@@ -2557,3 +2557,80 @@ fn plan_with_state_refuses_a_feature_build_whose_manifest_under_the_state_folder
     assert!(out(&o).contains(&want.display().to_string()), "{}", out(&o));
     assert!(t.requests().iter().all(|r| get(r, "op") != "status"));
 }
+
+// ---------- an adapter that asks for the build in status ----------
+
+const DESCRIBE_STATUS_BUILD: &str = r#"{"ok":true,"versions":[1],"publish":"files","access":["write","form"],"agent":true,"status_build":true}"#;
+
+#[test]
+fn an_adapter_that_asks_for_the_build_gets_it_in_every_status() {
+    let (t, d) = publishable("status-build");
+    let mut rules = vec![rule(r#"{"op":"describe"}"#, &[DESCRIBE_STATUS_BUILD])];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    t.clear_log();
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let o = apply(&t);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let statuses: Vec<Value> = t
+        .requests()
+        .into_iter()
+        .filter(|r| get(r, "op") == "status")
+        .collect();
+    let claude: Vec<&Value> = statuses
+        .iter()
+        .filter(|r| get(r, "copy") == "claude")
+        .collect();
+    // plan's, apply's before the publish, and apply's after it.
+    assert_eq!(claude.len(), 3);
+    let dist = fs::canonicalize(t.site.join("dist/claude")).unwrap();
+    assert_eq!(get(claude[0], "dir"), dist.display().to_string());
+    for r in &claude {
+        assert_eq!(get(r, "digest"), d);
+        assert!(Path::new(&get(r, "dir")).is_absolute());
+    }
+}
+
+#[test]
+fn an_adapter_that_does_not_ask_gets_no_build_in_status() {
+    let (t, _) = publishable("no-status-build");
+    t.clear_log();
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let o = apply(&t);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let statuses: Vec<Value> = t
+        .requests()
+        .into_iter()
+        .filter(|r| get(r, "op") == "status")
+        .collect();
+    assert!(!statuses.is_empty());
+    for r in &statuses {
+        assert_eq!(get(r, "dir"), "");
+        assert_eq!(get(r, "digest"), "");
+    }
+}
+
+#[test]
+fn a_plan_resumed_after_its_build_changed_is_refused() {
+    let t = T::new("status-build-resume");
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    t.script(vec![
+        rule(r#"{"op":"describe"}"#, &[DESCRIBE_STATUS_BUILD]),
+        rule(r#"{"op":"status"}"#, &[NEEDS_READ]),
+    ]);
+    let o = t.with(&["plan"]);
+    let order = order_of(&o);
+    assert_eq!(code(&save(&t, &order, 1, "x")), 0);
+    for c in COPIES {
+        t.dist(c, "b");
+    }
+    let o = t.with(&["resume", &order]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("changed after plan stopped"),
+        "{}",
+        out(&o)
+    );
+}

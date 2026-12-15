@@ -13,6 +13,7 @@
 //! - [`artifact`]: finding the artifact, its build digest, and the publish
 //!   calls in each tool set.
 //! - [`builtin`]: reading the built-in tools' text results.
+//! - [`host`]: the form in which the built-in publish stores a build.
 //! - [`page`]: the `<title>` of the build's `index.html`.
 //! - [`rows`]: rows from one database document per reader.
 //! - [`results`]: reading the connector's JSON results.
@@ -22,6 +23,7 @@
 pub mod artifact;
 pub mod builtin;
 pub mod config;
+pub mod host;
 pub mod page;
 pub mod results;
 pub mod rows;
@@ -54,7 +56,7 @@ pub const WRITE_TOOLS: [&str; 2] = ["publish_artifact", "declare_artifact_capabi
 /// The answer to `describe`.
 pub fn describe() -> String {
     format!(
-        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true}}"#,
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true,"status_build":true}}"#,
         artifact::MAX_TOTAL_BYTES
     )
 }
@@ -93,7 +95,7 @@ fn answer(
     env: &BTreeMap<String, String>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<String>, Flow> {
-    let req = request::parse(line)?;
+    let req = request::parse_with(line, true)?;
     let o = &req.obj;
     if req.op == "describe" {
         return Ok(vec![describe()]);
@@ -106,7 +108,18 @@ fn answer(
     let known = artifact::known(rec.as_ref().map(|(h, a)| (h.as_str(), a.as_str())), &cfg)?;
     let mut sess = Session::new(session::rounds_of(o.get("rounds"))?, results::max_result);
     let out = match req.op.as_str() {
-        "status" => status(&mut sess, &cfg, known, &uses)?,
+        "status" => {
+            let build = match (opt_text(o, "dir")?, opt_text(o, "digest")?) {
+                (Some(dir), Some(digest)) => Some(host::read_build(dir, digest)?),
+                (None, None) => None,
+                _ => {
+                    return Err(Flow::Fail(
+                        "the status request holds only one of dir and digest".into(),
+                    ));
+                }
+            };
+            status(&mut sess, &cfg, known, &uses, build.as_ref())?
+        }
         "publish" => {
             let dir =
                 opt_text(o, "dir")?.ok_or_else(|| Flow::Fail("the request has no dir".into()))?;
@@ -131,6 +144,7 @@ fn status(
     cfg: &Config,
     known: Option<Target>,
     uses: &Uses,
+    build: Option<&host::Build>,
 ) -> Result<Vec<String>, Flow> {
     let t = match known {
         Some(t) => t,
@@ -146,7 +160,10 @@ fn status(
     let shown = artifact::inspect(sess, &t, cfg, true)?;
     Ok(vec![json::to_string(&obj([
         ("ok", Value::Bool(true)),
-        ("live", Value::Str(artifact::shown_digest(&shown, uses))),
+        (
+            "live",
+            Value::Str(artifact::shown_digest(&shown, uses, build)),
+        ),
         ("address", Value::Str(shown.url)),
         ("host_id", Value::Str(shown.slug)),
     ]))])
@@ -181,6 +198,7 @@ fn publish(
     notes: &mut Vec<String>,
 ) -> Result<Vec<String>, Flow> {
     let st = artifact::stage(dir, digest)?;
+    let build = host::read_build(dir, digest)?;
     // Claude rewrites a page whose title is not the artifact's, which would
     // change the files after the publish; refuse before any call.
     if st.title != cfg.title {
@@ -190,14 +208,14 @@ fn publish(
         )));
     }
     let Some(t) = known else {
-        return create(sess, cfg, uses, &st, digest, from, notes);
+        return create(sess, cfg, uses, &st, &build, from, notes);
     };
     // Check the artifact against the plan before any write. apply asks for
     // no status before a publish through this adapter (`checks_from`), so
     // this read is the only one, and an artifact that already shows the
     // build gets no write.
     let shown = artifact::inspect(sess, &t, cfg, true)?;
-    let now = artifact::shown_digest(&shown, uses);
+    let now = artifact::shown_digest(&shown, uses, Some(&build));
     if now == digest {
         return Ok(answer_at(shown.url, shown.slug));
     }
@@ -238,7 +256,7 @@ fn publish(
                 slug: Some(shown.slug.clone()),
                 url: Some(shown.url.clone()),
             };
-            match artifact::confirm(sess, &t, cfg, Some(&shown), digest, &caps) {
+            match artifact::confirm(sess, &t, cfg, Some(&shown), &build, &caps) {
                 Ok(c) => Ok(answer_at(c.url, c.slug)),
                 Err(Flow::Fail(e)) => Err(Flow::Fail(match said {
                     Some(s) => format!("the publish failed ({s}), and {e}"),
@@ -257,7 +275,7 @@ fn create(
     cfg: &Config,
     uses: &Uses,
     st: &artifact::Staged,
-    digest: &str,
+    build: &host::Build,
     from: Option<&str>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<String>, Flow> {
@@ -306,7 +324,7 @@ fn create(
                 slug: None,
                 url: Some(url.clone()),
             };
-            match artifact::confirm(sess, &t, cfg, None, digest, &caps) {
+            match artifact::confirm(sess, &t, cfg, None, build, &caps) {
                 Ok(c) => Ok(answer_at(c.url, c.slug)),
                 Err(Flow::Fail(e)) => Err(Flow::Fail(format!(
                     "published {url}, but {e}. Nothing was recorded; set SITESYNC_CLAUDE_URL to {url} and run plan again"
@@ -465,6 +483,7 @@ mod tests {
         assert_eq!(d, describe());
         assert!(d.contains(r#""agent":true"#) && d.contains(r#""access":["write"]"#));
         assert!(d.contains(r#""checks_from":true"#), "{d}");
+        assert!(d.contains(r#""status_build":true"#), "{d}");
         assert!(
             d.contains(
                 r#""abilities":["ai","presence","speech","dictation","upload","connectors"]"#
@@ -480,6 +499,40 @@ mod tests {
             one(r#"{"v":1,"op":"status","site":"chat","copy":"claude","record":null,"token":"x"}"#)
                 .contains("unknown key")
         );
+    }
+
+    #[test]
+    fn a_status_request_with_a_dir_but_no_digest_is_refused() {
+        for extra in [r#","dir":"/tmp/x""#, r#","digest":"sha256:00""#] {
+            let a = one(&format!(
+                r#"{{"v":1,"op":"status","site":"chat","copy":"claude","record":null{extra}}}"#
+            ));
+            assert!(a.contains("only one of dir and digest"), "{a}");
+            assert!(!a.contains("needs"), "{a}");
+        }
+    }
+
+    #[test]
+    fn a_status_request_whose_dir_does_not_hold_its_digest_is_refused() {
+        let d = std::env::temp_dir().join(format!("sitesync-claude-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("index.html"), "<title>chat</title>").unwrap();
+        let a = one(&format!(
+            r#"{{"v":1,"op":"status","site":"chat","copy":"claude","record":null,"dir":{},"digest":"sha256:{}"}}"#,
+            json::to_string(&Value::Str(d.display().to_string())),
+            "0".repeat(64)
+        ));
+        assert!(a.contains("not the request's"), "{a}");
+        assert!(!a.contains("needs"), "{a}");
+    }
+
+    #[test]
+    fn a_status_request_with_a_relative_dir_is_refused() {
+        let a = one(
+            r#"{"v":1,"op":"status","site":"chat","copy":"claude","record":null,"dir":"dist/claude","digest":"sha256:00"}"#,
+        );
+        assert!(a.contains("plain absolute"), "{a}");
     }
 
     #[test]

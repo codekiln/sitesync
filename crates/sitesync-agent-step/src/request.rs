@@ -23,6 +23,9 @@ pub const PUBLISH: [&str; 3] = ["dir", "digest", "from"];
 /// The key `status` and `publish` requests carry to an adapter that lists
 /// abilities.
 pub const ABILITIES: &str = "abilities";
+/// The extra keys of a `status` request to an adapter whose `describe`
+/// says `status_build`: the build the answer is compared with.
+pub const STATUS_BUILD: [&str; 2] = ["dir", "digest"];
 /// The extra keys of a `pull` request.
 pub const PULL: [&str; 3] = ["collection", "kind", "cursor"];
 
@@ -94,6 +97,13 @@ pub struct Request {
 
 /// Read one request line: a JSON object with `v: 1` and an `op`.
 pub fn parse(line: &str) -> Result<Request, String> {
+    parse_with(line, false)
+}
+
+/// Read one request line, as [`parse`] does, for an adapter whose
+/// `describe` says `status_build` when `status_build` is true: its `status`
+/// requests may then hold [`STATUS_BUILD`].
+pub fn parse_with(line: &str, status_build: bool) -> Result<Request, String> {
     let req = json::parse(line.trim_end(), REQUEST_LIMITS)
         .map_err(|e| format!("the request is not JSON: {e}"))?;
     let Value::Obj(o) = req else {
@@ -108,6 +118,9 @@ pub fn parse(line: &str) -> Result<Request, String> {
     };
     match op.as_str() {
         "describe" => keys(&o, &["v", "op"])?,
+        "status" if status_build => {
+            keys(&o, &[&COMMON[..], &[ABILITIES], &STATUS_BUILD[..]].concat())?
+        }
         "status" => keys(&o, &[&COMMON[..], &[ABILITIES]].concat())?,
         "publish" => keys(&o, &[&COMMON[..], &PUBLISH[..], &[ABILITIES]].concat())?,
         "pull" => keys(&o, &[&COMMON[..], &PULL[..]].concat())?,
@@ -179,6 +192,15 @@ pub fn main_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_in_status_is_refused_unless_the_adapter_asks() {
+        let line = r#"{"v":1,"op":"status","site":"a","copy":"b","record":null,"dir":"/tmp/x","digest":"sha256:00"}"#;
+        assert!(parse(line).err().unwrap().contains("unknown key"));
+        assert!(parse_with(line, true).is_ok());
+        let publish = r#"{"v":1,"op":"pull","site":"a","copy":"b","record":null,"collection":"c","kind":"append","cursor":null,"dir":"/tmp/x"}"#;
+        assert!(parse_with(publish, true).is_err());
+    }
 
     #[test]
     fn an_unknown_key_is_refused() {

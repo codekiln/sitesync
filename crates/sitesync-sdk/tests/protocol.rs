@@ -371,3 +371,29 @@ fn a_checks_from_that_is_not_true_or_false_is_refused() {
         assert!(e.contains("checks_from"), "{bad}: {e}");
     }
 }
+
+// ---------- status_build in a describe answer ----------
+
+#[test]
+fn an_adapter_without_status_build_gets_no_build_in_status() {
+    let Answer::Describe(d) = describe_with("").unwrap() else {
+        panic!()
+    };
+    assert!(!d.status_build);
+    let Answer::Describe(d) = describe_with(r#","status_build":true"#).unwrap() else {
+        panic!()
+    };
+    assert!(d.status_build);
+}
+
+#[test]
+fn a_status_build_that_is_not_true_or_false_is_refused() {
+    for bad in [
+        r#","status_build":"yes""#,
+        r#","status_build":1"#,
+        r#","status_build":null"#,
+    ] {
+        let e = describe_with(bad).unwrap_err();
+        assert!(e.contains("status_build"), "{bad}: {e}");
+    }
+}
