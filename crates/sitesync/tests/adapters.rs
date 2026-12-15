@@ -2346,3 +2346,48 @@ fn plan_refuses_a_build_that_uses_features_without_the_manifest() {
     let o = t.with(&["plan"]);
     assert_eq!(code(&o), 2, "{}", out(&o));
 }
+
+#[test]
+fn plan_and_apply_with_state_read_a_feature_sites_build_only_under_the_state_folder() {
+    let t = T::new("state-feature-build");
+    t.features(FEATURES);
+    let d = t.dist_all();
+    t.describes(
+        DESCRIBE_ALL,
+        &["chatgpt", "pages"],
+        publish_rules(&d, false),
+    );
+    let state = state_dir(&t);
+    fs::remove_dir_all(t.site.join("dist")).unwrap();
+    let o = with_state(&t, &state, &["plan", "--copy", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let plan = state.join("plan.json");
+    let o = with_state(
+        &t,
+        &state,
+        &["apply", plan.to_str().unwrap(), "--default-branch", "main"],
+    );
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(publishes(&t), 1);
+}
+
+#[test]
+fn plan_with_state_refuses_a_feature_build_whose_manifest_under_the_state_folder_differs() {
+    let t = T::new("state-feature-differs");
+    t.features(FEATURES);
+    let d = t.dist_all();
+    t.describes(
+        DESCRIBE_ALL,
+        &[],
+        status_rules(&[("claude", &d), ("chatgpt", &d), ("pages", &d)]),
+    );
+    let state = state_dir(&t);
+    // The checkout's build is right; the state folder's, which plan reads,
+    // is not.
+    fs::write(state.join("dist/claude/sitesync.json"), "{}").unwrap();
+    let o = with_state(&t, &state, &["plan", "--copy", "claude"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    let want = state.join("dist/claude/sitesync.json");
+    assert!(out(&o).contains(&want.display().to_string()), "{}", out(&o));
+    assert!(t.requests().iter().all(|r| get(r, "op") != "status"));
+}

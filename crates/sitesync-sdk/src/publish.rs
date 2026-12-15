@@ -85,12 +85,14 @@ fn refuse_unserved(ctx: &mut Ctx, copy: &str) -> Result<(), String> {
 
 /// A copy that uses a feature ships the manifest, byte for byte, in its
 /// build, so a change to `features` always changes the build's digest.
+/// The build is the one `plan` digests: `<dist>/<copy>/` from [`dist_dir`],
+/// under the state folder when the site has one.
 fn refuse_build_without_manifest(site: &Site, copy: &str) -> Result<(), String> {
     if site.manifest.uses(copy).is_empty() {
         return Ok(());
     }
     let ours = site.dir.join(crate::site::MANIFEST);
-    let theirs = site.dir.join("dist").join(copy).join(crate::site::MANIFEST);
+    let theirs = dist_dir(site).join(copy).join(crate::site::MANIFEST);
     let same = match (fs::symlink_metadata(&theirs), fs::read(&ours)) {
         (Ok(m), Ok(want)) if m.is_file() => fs::read(&theirs).is_ok_and(|b| b == want),
         _ => false,
