@@ -384,12 +384,14 @@ The marker is sitesync's own record of what it published, not a hash of what the
 
 A publish reads the Site again and stops when it no longer shows the digest `plan` saw. Then Codex:
 
-1. Runs the step `package_site`. It is not a plugin tool: Codex gets the Site's source credential with `create_source_repository_write_credential`, passes it to the Sites plugin's `site-workflow.mjs` on standard input only, opens the Site's source in the `checkout` folder the call names, replaces every file there except `.git` with the files of `dir`, runs the helper again with `commands: []` and the call's `archive` as `archivePath`, and saves the helper's final JSON as the result. The credential never enters the work order. Prefer an account whose credential has `auth_mode` `work_proxy`, which holds no token.
+1. Runs the step `package_site`. It is not a plugin tool: Codex gets the Site's source credential with `create_source_repository_write_credential`, passes it to the Sites plugin's `site-workflow.mjs` on standard input only, opens the Site's source in the `checkout` folder the call names, replaces every file in the folder the helper reports as `checkout_path` except `.git` with the files of `dir`, runs the helper again with `commands: []` and the call's `archive` as `archivePath`, and saves the helper's final JSON as the result. The credential never enters the work order. Prefer an account whose credential has `auth_mode` `work_proxy`, which holds no token.
 2. Sets the marker with `update_environment_variables`.
 3. Saves and deploys the version: `save_version_and_deploy_private` for a Site only its owner can see, or `save_site_version` and `deploy_site_version` for any other audience, as the Sites plugin's own skill does.
 4. Follows the deployment with `get_deployment_status` until it ends.
 
-Before step 2 the adapter checks that the checkout holds exactly the staged files and that its `HEAD` is the commit the helper reports. A deployment still running when the request's rounds run out stops the publish; the next `plan` sees how it ended.
+When the `checkout` folder is empty, version 1.1.7 of the helper opens the Site in `.sites-checkout` inside it and reports that folder as `checkout_path`. The adapter accepts either the `checkout` folder itself or `<checkout>/.sites-checkout`, and refuses any other `checkout_path`. Codex works in the reported folder only when it is one of those two, and otherwise stops and saves the call as failed.
+
+Before step 2 the adapter checks that the folder the result names holds exactly the staged files and that its `HEAD` is the commit the helper reports. It refuses a checkout folder that is a symbolic link, and, when the result names `.sites-checkout`, a `checkout` folder that holds anything else, such as a `.sites-checkout-*` folder left by an interrupted helper run. A deployment still running when the request's rounds run out stops the publish; the next `plan` sees how it ended.
 
 Two publishes to one Site at the same time can both pass the check against the plan: the Sites tools have no conditional save. Publish each Site from one place.
 

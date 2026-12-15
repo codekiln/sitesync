@@ -68,7 +68,7 @@ A sitesync command that needs an agent's tools stops with exit status 4. Its las
 
    **Other tools.** The live harness's tools are the connector's: call `mcp__claude-artifacts__<tool>`. For Codex, call `mcp__codex_apps__sites_<tool>`, such as `mcp__codex_apps__sites_list_sites`.
 
-   `package_site` is not a plugin tool. Follow step 1 of "What a publish does" in `docs/adapters.md` exactly: get the Site's source credential with `create_source_repository_write_credential`, pass it to the Sites plugin's `site-workflow.mjs` on standard input only, and do nothing more than those steps say.
+   `package_site` is not a plugin tool. Follow step 1 of "What a publish does" in `docs/adapters.md` exactly: get the Site's source credential with `create_source_repository_write_credential`, pass it to the Sites plugin's `site-workflow.mjs` on standard input only, and do nothing more than those steps say. The helper reports the folder it opened as `checkout_path`. Work in that folder only when it is the call's `checkout` or `<checkout>/.sites-checkout`; for any other path, stop and save the call with `--failed`.
 
 5. **Save each raw result right after its call.** Pipe the tool's output, unchanged, to `sitesync result ORDER N` on standard input. Codex saves a tool's whole result, including its `structuredContent`. Never write a result to a file yourself, and never edit, shorten or summarize it. When your client saved a large result to a file of its own and showed you only part of it, pass that file: `sitesync result ORDER N FILE`.
 
