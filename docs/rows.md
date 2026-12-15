@@ -29,7 +29,7 @@ The writer escapes `<`, `>`, `&`, U+2028 and U+2029, so a rows file can be place
 
 The merge works the same way for both:
 
-- The core stamps every row with the host given by `--from`, whatever the row says. A host can only add or change its own rows.
+- The core stamps every row with the host given by `--from`, whatever the row says. A host can only add or change its own rows. Rows written in git and every other host's rows stay as they are, even when another host uses the same id for one of its rows: `claude:r1` and `chatgpt:r1` are different rows.
 - `append`: rows git lacks are added. A row already in git is left alone, so pulling twice adds nothing.
 - `state`: the host's rows in git are replaced by the rows given, but only when the read says it is complete (`--complete`, or `"complete": true` in the file, or an adapter's last page with `complete: true`). Otherwise nothing changes.
 - Removal guard: a complete read that is empty, while git holds rows from that host, stops. So does a read that would remove more than one row and more than half of the host's rows. `--allow-removal` accepts the read.

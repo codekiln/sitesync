@@ -50,3 +50,37 @@ fn a_text_that_matches_its_pattern_only_before_the_mask_is_refused() {
     let e = merge::clean(&row(&[("handle", "a@b.co")]), col).unwrap_err();
     assert!(e.starts_with("handle does not match"), "{e}");
 }
+
+/// The row-merge requirement "The core stamps the origin": a pull from one
+/// host leaves rows written in git and every other host's rows unchanged,
+/// even a row whose id on its own host is the same as a pulled row's.
+#[test]
+fn a_complete_pull_from_one_host_keeps_git_rows_and_another_hosts_row_with_the_same_id() {
+    let text = r#"{"site":"t","copies":["claude","chatgpt"],"collections":{"marks":{"kind":"state","reach":"git","fields":{"mark":{"type":"text","max":40}},"on":{"claude":"write","chatgpt":"write"}}}}"#;
+    let m = manifest::parse(&json::parse(text, json::LIMITS).unwrap()).unwrap();
+    let col = &m.collections["marks"];
+    let git_row = r#"{"host":"git","host_id":"r1","id":"git:r1","mark":"from git"}"#;
+    let chatgpt_row =
+        r#"{"host":"chatgpt","host_id":"r1","id":"chatgpt:r1","mark":"from chatgpt"}"#;
+    let claude_row = r#"{"host":"claude","host_id":"r1","id":"claude:r1","mark":"old"}"#;
+    let existing = merge::read_rows(&format!("{git_row}\n{chatgpt_row}\n{claude_row}\n")).unwrap();
+    let input = [json::parse(r#"{"id":"r1","mark":"new"}"#, json::LIMITS).unwrap()];
+    let pull = merge::Pull {
+        col,
+        host: "claude",
+        complete: true,
+        allow_removal: false,
+    };
+    let out = merge::merge(existing, &input, &pull).unwrap();
+    assert_eq!(out.changed, vec!["claude:r1".to_string()]);
+    assert!(out.new.is_empty() && out.removed.is_empty());
+    let written = merge::write_rows(&out.rows);
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(lines.len(), 3, "{written}");
+    assert!(lines.contains(&git_row), "{written}");
+    assert!(lines.contains(&chatgpt_row), "{written}");
+    assert!(
+        lines.contains(&r#"{"host":"claude","host_id":"r1","id":"claude:r1","mark":"new"}"#),
+        "{written}"
+    );
+}
