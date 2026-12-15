@@ -166,7 +166,7 @@ done
 
 # Layer 4: the agent rule.
 # shellcheck disable=SC2016
-grep -q 'a tool result enters it only through `mise run fixtures:redact`' "$root/AGENTS.md" &&
+grep -q 'A tool result enters the repository only through `mise run fixtures:redact`' "$root/AGENTS.md" &&
   pass "AGENTS.md holds the live-run rule" || fail "AGENTS.md holds the live-run rule"
 
 if [[ $fails -gt 0 ]]; then

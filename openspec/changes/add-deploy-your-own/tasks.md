@@ -65,3 +65,4 @@
 ## 9. Live acceptance
 
 - [ ] 9.1 From a fresh fork with only `gh`, mise, Claude Code and Codex signed in, run `adapters:init`, `demo:deploy` and `live:test` for `pages` and `claude`, and for `chatgpt` once #6 lands, switching to Codex for its orders; verified by a passing report that names each host, an empty `git status`, no slug in any file under the checkout, and `live:teardown --all` listing nothing
+  - Progress: `live:test --hosts claude --keep` passed every step in a Claude Code session started with the state folder readable: deploy, plan-again, rows, pull, check and pull-again, in 18 agent rounds and 2 host writes. Pages, ChatGPT, `demo:deploy` and the fresh-fork run remain.
