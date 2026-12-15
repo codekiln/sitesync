@@ -420,8 +420,17 @@ fn act(env: &Env, hosts: &mut Hosts, dir: &Path) -> (String, (Exit, Vec<String>)
         if c.get("missing") != Some(&Value::Bool(true)) {
             continue;
         }
-        let tool = str_arg(&Value::Obj(c.clone()), "tool");
-        let (ok, out) = hosts.answer(&tool, c.get("args").unwrap_or(&Value::Null));
+        let mut tool = str_arg(&Value::Obj(c.clone()), "tool");
+        let mut args = c.get("args").cloned().unwrap_or(Value::Null);
+        // An agent with the connector makes a Claude operation with its
+        // connector tool and arguments.
+        if let Some(op) = agent::claude_op(&tool) {
+            tool = op.connector.unwrap().to_string();
+            if let Value::Obj(a) = &args {
+                args = a.get("connector").cloned().unwrap();
+            }
+        }
+        let (ok, out) = hosts.answer(&tool, &args);
         agent::save_result(&site, dir, i + 1, out.as_bytes(), !ok).unwrap();
     }
     let run = l.order.by.run.clone().unwrap();

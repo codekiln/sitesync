@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The documents a `db_list` page asks for.
 pub const PAGE_DOCS: i64 = 10;
+/// The documents a built-in `list_rows` asks for: the tool's most, since
+/// this adapter reads one page through it.
+pub const BUILTIN_PAGE_DOCS: i64 = 1000;
 
 /// The rows of one page, and whether every document and row was read.
 #[derive(Debug, Default)]

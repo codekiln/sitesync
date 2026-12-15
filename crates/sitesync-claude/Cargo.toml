@@ -1,6 +1,6 @@
 [package]
 name = "sitesync-claude"
-description = "A sitesync host adapter for Claude artifacts: asks an agent for claude-artifacts tool calls and reads their results"
+description = "A sitesync host adapter for Claude artifacts: asks an agent for Claude artifact tool calls and reads their results"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -176,11 +176,220 @@ pub const CODEX_TOOLS: &[&str] = &[
     "save_version_and_deploy_private",
 ];
 
+/// One operation of the Claude artifact adapter, and the tool each of
+/// Claude Code's tool sets makes it with. A call that names an operation
+/// carries `args` of `{"connector": {…}, "builtin": {…}}`: the agent passes
+/// `connector` to the claude-artifacts server's tool, or `builtin` to the
+/// built-in tool, whichever its session has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaudeOp {
+    pub name: &'static str,
+    /// Whether the operation changes the artifact. A write operation is
+    /// allowed only in a publish during apply, whatever the adapters file
+    /// lists it under.
+    pub write: bool,
+    /// The claude-artifacts server's tool, if that set has one.
+    pub connector: Option<&'static str>,
+    /// The built-in tool and its `action`, if that set has one.
+    pub builtin: Option<(&'static str, &'static str)>,
+    /// The keys `builtin` may hold, `action` among them.
+    pub builtin_keys: &'static [&'static str],
+    /// The keys `builtin` must hold.
+    pub builtin_required: &'static [&'static str],
+}
+
+/// The Claude artifact adapter's operations. `docs/adapters.md` and the
+/// `sitesync-agent-step` skill show the same table.
+pub const CLAUDE_OPS: &[ClaudeOp] = &[
+    ClaudeOp {
+        name: "find_artifact",
+        write: false,
+        connector: Some("list_artifacts"),
+        builtin: Some(("Artifact", "list")),
+        builtin_keys: &["action", "limit", "page_token"],
+        builtin_required: &["action"],
+    },
+    ClaudeOp {
+        name: "read_artifact",
+        write: false,
+        connector: Some("get_artifact"),
+        builtin: Some(("Artifact", "read")),
+        builtin_keys: &["action", "url"],
+        builtin_required: &["action", "url"],
+    },
+    ClaudeOp {
+        name: "list_artifact_files",
+        write: false,
+        connector: Some("list_files"),
+        builtin: Some(("Artifact", "list")),
+        builtin_keys: &["action", "scope", "url"],
+        builtin_required: &["action", "scope", "url"],
+    },
+    ClaudeOp {
+        name: "read_artifact_files",
+        write: false,
+        connector: None,
+        builtin: Some(("Artifact", "read")),
+        builtin_keys: &["action", "url", "paths"],
+        builtin_required: &["action", "url", "paths"],
+    },
+    ClaudeOp {
+        name: "read_artifact_declaration",
+        write: false,
+        connector: Some("read_declaration"),
+        builtin: None,
+        builtin_keys: &[],
+        builtin_required: &[],
+    },
+    ClaudeOp {
+        name: "list_rows",
+        write: false,
+        connector: Some("db_list"),
+        builtin: Some(("ArtifactData", "list")),
+        builtin_keys: &["action", "url", "collection", "query"],
+        builtin_required: &["action", "url", "collection"],
+    },
+    ClaudeOp {
+        name: "declare_artifact_capabilities",
+        write: true,
+        connector: Some("declare_capabilities"),
+        builtin: None,
+        builtin_keys: &[],
+        builtin_required: &[],
+    },
+    ClaudeOp {
+        name: "publish_artifact",
+        write: true,
+        connector: Some("publish_files"),
+        builtin: Some(("Artifact", "publish")),
+        builtin_keys: &[
+            "action",
+            "url",
+            "file_path",
+            "files",
+            "capabilities",
+            "title",
+            "icon",
+        ],
+        builtin_required: &["action", "file_path", "capabilities"],
+    },
+];
+
+/// The Claude operation named `name`.
+pub fn claude_op(name: &str) -> Option<&'static ClaudeOp> {
+    CLAUDE_OPS.iter().find(|o| o.name == name)
+}
+
+/// Check a Claude operation call's arguments: only `connector` and
+/// `builtin`, at least one, each an object, for a tool set the operation
+/// has; `builtin` with exactly the operation's action and keys, so a read
+/// operation can never carry a write action.
+pub fn check_claude_args(op: &ClaudeOp, args: &Value) -> Result<(), String> {
+    let name = quoted(op.name);
+    let Value::Obj(a) = args else {
+        return Err(format!("the operation {name}'s args are not an object"));
+    };
+    if a.is_empty() {
+        return Err(format!(
+            "the operation {name} has no arguments for any tool set"
+        ));
+    }
+    for (k, v) in a {
+        let Value::Obj(set) = v else {
+            return Err(format!(
+                "the operation {name}'s {} arguments are not an object",
+                quoted(k)
+            ));
+        };
+        match k.as_str() {
+            "connector" if op.connector.is_some() => {}
+            "builtin" => {
+                let Some((_, action)) = op.builtin else {
+                    return Err(format!("the operation {name} has no built-in tool"));
+                };
+                if set.get("action") != Some(&Value::Str(action.into())) {
+                    return Err(format!(
+                        "the operation {name}'s built-in action must be {}",
+                        quoted(action)
+                    ));
+                }
+                if let Some(k) = set.keys().find(|k| !op.builtin_keys.contains(&k.as_str())) {
+                    return Err(format!(
+                        "the operation {name}'s built-in arguments hold {}, which it never takes",
+                        quoted(k)
+                    ));
+                }
+                if let Some(k) = op.builtin_required.iter().find(|k| !set.contains_key(**k)) {
+                    return Err(format!(
+                        "the operation {name}'s built-in arguments lack {}",
+                        quoted(k)
+                    ));
+                }
+                if op.name == "list_artifact_files"
+                    && set.get("scope") != Some(&Value::Str("files".into()))
+                {
+                    return Err(format!(
+                        "the operation {name}'s built-in scope must be \"files\""
+                    ));
+                }
+                check_builtin_values(op, set)?;
+            }
+            _ => {
+                return Err(format!(
+                    "the operation {name} takes no arguments under {}",
+                    quoted(k)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check the values of a built-in argument object: an address on
+/// `claude.ai/artifact/`, paths as text, each published file's source as
+/// text or `null`, and the operation's other keys by type.
+fn check_builtin_values(op: &ClaudeOp, set: &BTreeMap<String, Value>) -> Result<(), String> {
+    let name = quoted(op.name);
+    let bad = |k: &str| format!("the operation {name}'s built-in {} is malformed", quoted(k));
+    let text = |v: &Value| matches!(v, Value::Str(t) if !t.is_empty() && t.len() <= 4096 && !t.chars().any(char::is_control));
+    for (k, v) in set {
+        let ok = match k.as_str() {
+            "action" | "scope" => true,
+            "url" => {
+                matches!(v, Value::Str(u) if protocol::valid_address(u) && u.starts_with("https://claude.ai/artifact/"))
+            }
+            "paths" => {
+                matches!(v, Value::Arr(a) if !a.is_empty() && a.len() <= 256 && a.iter().all(text))
+            }
+            "files" => {
+                matches!(v, Value::Obj(f) if f.len() <= 1024 && f.iter().all(|(p, src)| !p.is_empty() && (text(src) || *src == Value::Null)))
+            }
+            "file_path" | "title" | "icon" | "collection" | "page_token" => text(v),
+            "limit" => matches!(v, Value::Int(n) if (1..=1000).contains(n)),
+            "capabilities" | "query" => matches!(v, Value::Obj(_)),
+            _ => false,
+        };
+        if !ok {
+            return Err(bad(k));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a call writes: its tool is listed as a write tool, or it is a
+/// Claude operation that writes.
+pub fn is_write(entry: &Entry, tool: &str) -> bool {
+    entry.write_tools.iter().any(|t| t == tool) || claude_op(tool).is_some_and(|o| o.write)
+}
+
 /// The agent an order's calls need: `claude-code`, `codex`, or `unknown`
 /// when the calls name tools of neither or of both.
 pub fn agent_for(calls: &[Call]) -> &'static str {
     let all = |list: &[&str]| calls.iter().all(|c| list.contains(&c.tool.as_str()));
-    match (all(CLAUDE_CODE_TOOLS), all(CODEX_TOOLS)) {
+    let claude = calls
+        .iter()
+        .all(|c| CLAUDE_CODE_TOOLS.contains(&c.tool.as_str()) || claude_op(&c.tool).is_some());
+    match (claude, all(CODEX_TOOLS)) {
         (true, false) => "claude-code",
         (false, true) => "codex",
         _ => "unknown",
@@ -324,10 +533,7 @@ impl<'a> Ctx<'a> {
             Reply::Answer(a) => Ok(a),
             Reply::Needs(calls) => {
                 let entry = self.entry(copy)?;
-                let writes = calls
-                    .iter()
-                    .map(|c| entry.write_tools.contains(&c.tool))
-                    .collect();
+                let writes = calls.iter().map(|c| is_write(entry, &c.tool)).collect();
                 let order = Order {
                     id: random_id(),
                     by: self.by.clone(),
@@ -365,10 +571,20 @@ fn op_of(request: &Value) -> Result<Op, String> {
 pub fn check_calls(entry: &Entry, op: Op, writes: bool, calls: &[Call]) -> Result<(), String> {
     for c in calls {
         let tool = quoted(&c.tool);
-        if entry.read_tools.contains(&c.tool) {
+        let claude = claude_op(&c.tool);
+        if let Some(o) = claude {
+            check_claude_args(o, &c.args)?;
+        }
+        let write = is_write(entry, &c.tool);
+        if !write && entry.read_tools.contains(&c.tool) {
             continue;
         }
-        if entry.write_tools.contains(&c.tool) {
+        if write && claude.is_some() && !entry.write_tools.contains(&c.tool) {
+            return Err(format!(
+                "the adapter asked for the write operation {tool}, which is not in its write allowlist in the adapters file"
+            ));
+        }
+        if write {
             if op == Op::Publish && writes {
                 continue;
             }
@@ -712,6 +928,27 @@ pub fn load_order(site: &Site, dir: &Path) -> Result<Loaded, String> {
     Ok(l)
 }
 
+/// The tools a Claude operation maps to, as `order show` prints them:
+/// `{"connector": "get_artifact", "builtin": {"tool": "Artifact", "action": "read"}}`,
+/// with `null` for a set that has no such tool.
+pub fn claude_tools(o: &ClaudeOp) -> Value {
+    obj([
+        (
+            "connector",
+            o.connector.map_or(Value::Null, |t| Value::Str(t.into())),
+        ),
+        (
+            "builtin",
+            o.builtin.map_or(Value::Null, |(t, a)| {
+                obj([
+                    ("tool", Value::Str(t.into())),
+                    ("action", Value::Str(a.into())),
+                ])
+            }),
+        ),
+    ])
+}
+
 /// One call of an order, as `sitesync order show` prints it.
 pub fn show(l: &Loaded) -> Result<Value, String> {
     let mut calls = Vec::new();
@@ -720,7 +957,7 @@ pub fn show(l: &Loaded) -> Result<Value, String> {
         let saved = [false, true]
             .iter()
             .any(|f| fs::symlink_metadata(l.result_path(n, *f)).is_ok());
-        calls.push(obj([
+        let mut call = obj([
             ("n", Value::Int(n as i64)),
             ("tool", Value::Str(c.tool.clone())),
             ("args", c.args.clone()),
@@ -729,7 +966,11 @@ pub fn show(l: &Loaded) -> Result<Value, String> {
                 Value::Bool(l.order.writes.get(i).copied().unwrap_or(true)),
             ),
             ("missing", Value::Bool(!saved)),
-        ]));
+        ]);
+        if let (Some(o), Value::Obj(m)) = (claude_op(&c.tool), &mut call) {
+            m.insert("tools".into(), claude_tools(o));
+        }
+        calls.push(call);
     }
     Ok(obj([
         ("by", Value::Str(l.order.by.program.clone())),
@@ -939,4 +1180,173 @@ pub fn resume(
         }
     };
     Ok((l, state))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(read: &[&str], write: &[&str]) -> Entry {
+        Entry {
+            program: PathBuf::from("/bin/true"),
+            env: BTreeMap::new(),
+            read_tools: read.iter().map(|t| t.to_string()).collect(),
+            write_tools: write.iter().map(|t| t.to_string()).collect(),
+        }
+    }
+
+    fn claude_entry() -> Entry {
+        let read: Vec<&str> = CLAUDE_OPS
+            .iter()
+            .filter(|o| !o.write)
+            .map(|o| o.name)
+            .collect();
+        let write: Vec<&str> = CLAUDE_OPS
+            .iter()
+            .filter(|o| o.write)
+            .map(|o| o.name)
+            .collect();
+        entry(&read, &write)
+    }
+
+    fn c(tool: &str, args: &str) -> Call {
+        Call {
+            tool: tool.into(),
+            args: json::parse(args, json::LIMITS).unwrap(),
+        }
+    }
+
+    const URL: &str = "https://claude.ai/artifact/fake000000000000000001";
+
+    #[test]
+    fn a_claude_read_with_both_tool_sets_passes() {
+        let call = c(
+            "read_artifact",
+            &format!(
+                r#"{{"connector":{{"slug":"00000000-0000-4000-8000-000000000001"}},"builtin":{{"action":"read","url":"{URL}"}}}}"#
+            ),
+        );
+        check_calls(&claude_entry(), Op::Status, false, &[call]).unwrap();
+    }
+
+    #[test]
+    fn a_read_operation_that_carries_a_write_action_is_refused() {
+        let call = c(
+            "read_artifact",
+            &format!(r#"{{"builtin":{{"action":"publish","url":"{URL}"}}}}"#),
+        );
+        let e = check_calls(&claude_entry(), Op::Status, false, &[call]).unwrap_err();
+        assert!(e.contains("action must be \"read\""), "{e}");
+    }
+
+    #[test]
+    fn an_operation_with_an_unknown_argument_key_is_refused() {
+        let call = c("list_rows", r#"{"connector":{},"shell":{"cmd":"x"}}"#);
+        let e = check_calls(&claude_entry(), Op::Pull, false, &[call]).unwrap_err();
+        assert!(e.contains("\"shell\""), "{e}");
+        let extra = c(
+            "read_artifact_files",
+            &format!(
+                r#"{{"builtin":{{"action":"read","url":"{URL}","paths":["a"],"out_dir":"/tmp"}}}}"#
+            ),
+        );
+        let e = check_calls(&claude_entry(), Op::Status, false, &[extra]).unwrap_err();
+        assert!(e.contains("out_dir"), "{e}");
+    }
+
+    #[test]
+    fn a_files_listing_without_the_files_scope_is_refused() {
+        let call = c(
+            "list_artifact_files",
+            &format!(r#"{{"builtin":{{"action":"list","scope":"assets","url":"{URL}"}}}}"#),
+        );
+        assert!(check_calls(&claude_entry(), Op::Status, false, &[call]).is_err());
+    }
+
+    #[test]
+    fn a_write_operation_listed_as_a_read_tool_is_still_a_write() {
+        let e = entry(&["publish_artifact"], &[]);
+        let call = c(
+            "publish_artifact",
+            r#"{"builtin":{"action":"publish","file_path":"/s/index.html","capabilities":{}}}"#,
+        );
+        let err = check_calls(&e, Op::Publish, true, std::slice::from_ref(&call)).unwrap_err();
+        assert!(err.contains("write allowlist"), "{err}");
+        let err = check_calls(&claude_entry(), Op::Status, false, &[call]).unwrap_err();
+        assert!(err.contains("only in a publish during apply"), "{err}");
+    }
+
+    #[test]
+    fn an_operation_with_no_tool_in_a_set_refuses_that_set() {
+        let call = c(
+            "read_artifact_declaration",
+            r#"{"builtin":{"action":"read"}}"#,
+        );
+        assert!(check_calls(&claude_entry(), Op::Status, false, &[call]).is_err());
+        let call = c("read_artifact_files", r#"{"connector":{"slug":"x"}}"#);
+        assert!(check_calls(&claude_entry(), Op::Status, false, &[call]).is_err());
+        let call = c("read_artifact", r#"{}"#);
+        assert!(check_calls(&claude_entry(), Op::Status, false, &[call]).is_err());
+    }
+
+    #[test]
+    fn a_publish_that_forces_or_copies_from_another_artifact_is_refused() {
+        for extra in [
+            r#""force":true"#,
+            r#""overwrite_unread":["index.html"]"#,
+            r#""files":{"a.js":{"artifact":"https://claude.ai/artifact/fake000000000000000003","path":"a.js"}}"#,
+        ] {
+            let call = c(
+                "publish_artifact",
+                &format!(
+                    r#"{{"builtin":{{"action":"publish","file_path":"/s/index.html","capabilities":{{}},{extra}}}}}"#
+                ),
+            );
+            assert!(
+                check_calls(&claude_entry(), Op::Publish, true, &[call]).is_err(),
+                "{extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_artifact_list_of_shared_artifacts_is_refused() {
+        let call = c(
+            "find_artifact",
+            r#"{"builtin":{"action":"list","scope":"shared"}}"#,
+        );
+        assert!(check_calls(&claude_entry(), Op::Status, false, &[call]).is_err());
+    }
+
+    #[test]
+    fn an_address_off_claude_is_refused() {
+        let call = c(
+            "read_artifact",
+            r#"{"builtin":{"action":"read","url":"https://example.test/artifact/x"}}"#,
+        );
+        assert!(check_calls(&claude_entry(), Op::Status, false, &[call]).is_err());
+    }
+
+    #[test]
+    fn claude_operations_need_claude_code() {
+        assert_eq!(
+            agent_for(&[c("read_artifact", "{}"), c("db_whoami", "{}")]),
+            "claude-code"
+        );
+        assert_eq!(
+            agent_for(&[c("read_artifact", "{}"), c("list_sites", "{}")]),
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn order_show_names_both_tools() {
+        let t = json::to_string(&claude_tools(claude_op("read_artifact").unwrap()));
+        assert_eq!(
+            t,
+            r#"{"builtin":{"action":"read","tool":"Artifact"},"connector":"get_artifact"}"#
+        );
+        let t = json::to_string(&claude_tools(claude_op("read_artifact_files").unwrap()));
+        assert!(t.contains(r#""connector":null"#), "{t}");
+    }
 }
