@@ -375,6 +375,8 @@ pub fn check_rules(caps: &BTreeMap<String, Value>) -> Result<(), String> {
 pub struct Staged {
     /// Each file's served path and absolute path.
     pub files: Vec<(String, String)>,
+    /// The `<title>` of the build's `index.html`.
+    pub title: String,
 }
 
 fn plain_absolute(p: &Path) -> bool {
@@ -387,7 +389,8 @@ fn plain_absolute(p: &Path) -> bool {
         })
 }
 
-/// Check the staged folder: its digest, `index.html`, and the limits.
+/// Check the staged folder: its digest, `index.html` and its title, and
+/// the limits.
 pub fn stage(dir: &str, digest: &str) -> Result<Staged, String> {
     let root = Path::new(dir);
     if !plain_absolute(root) {
@@ -403,6 +406,7 @@ pub fn stage(dir: &str, digest: &str) -> Result<Staged, String> {
     if !build.files.iter().any(|f| f == "index.html") {
         return Err("the build has no index.html, which an artifact needs".into());
     }
+    let title = crate::page::title_of_file(&root.join("index.html"))?;
     if build.files.len() > MAX_FILES {
         return Err(format!(
             "the build holds {} files; one publish_files call takes at most {MAX_FILES}",
@@ -432,7 +436,7 @@ pub fn stage(dir: &str, digest: &str) -> Result<Staged, String> {
             "the build is over the connector's {MAX_TOTAL_BYTES} bytes a publish"
         ));
     }
-    Ok(Staged { files })
+    Ok(Staged { files, title })
 }
 
 fn files_value(st: &Staged) -> Value {

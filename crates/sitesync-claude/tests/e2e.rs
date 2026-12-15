@@ -91,6 +91,11 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
+/// A build page titled as the adapter's configuration says.
+fn page(body: &str) -> String {
+    format!("<!doctype html><title>{TITLE}</title>{body}")
+}
+
 fn s(v: &str) -> Value {
     Value::Str(v.to_string())
 }
@@ -369,7 +374,7 @@ impl World {
         git(&repo, &["commit", "--quiet", "-m", "start"]);
         let dist = site.join("dist/claude");
         fs::create_dir_all(dist.join("shared")).unwrap();
-        fs::write(dist.join("index.html"), "<p>reading list</p>").unwrap();
+        fs::write(dist.join("index.html"), page("<p>reading list</p>")).unwrap();
         fs::write(dist.join("shared/app.js"), "console.log(1)").unwrap();
         let cfg = root.join("cfg");
         fs::create_dir_all(&cfg).unwrap();
@@ -560,6 +565,33 @@ fn a_first_publish_creates_the_artifact_declares_its_database_and_writes_the_rec
 }
 
 #[test]
+fn a_page_titled_other_than_the_artifact_is_refused_before_any_write() {
+    let mut w = World::new("mismatched-title");
+    fs::write(
+        w.site.join("dist/claude/index.html"),
+        "<!doctype html><title>Reading list - demo</title><p>reading list</p>",
+    )
+    .unwrap();
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 1);
+    w.host.calls.clear();
+    let a = w.apply();
+    assert_eq!(a.status.code(), Some(2), "{}", text(&a));
+    let out = text(&a);
+    assert!(
+        out.contains(r#""Reading list - demo""#) && out.contains(&format!("{TITLE:?}")),
+        "{out}"
+    );
+    // apply reads the copy again before it publishes; no write follows.
+    for c in ["publish_files", "declare_capabilities"] {
+        assert!(!w.host.calls.contains(&c.to_string()), "{:?}", w.host.calls);
+    }
+    assert!(w.host.arts.is_empty());
+    assert!(w.record().is_none());
+}
+
+#[test]
 fn a_changed_build_is_republished_with_the_version_it_read_and_keeps_sharing() {
     let mut w = World::new("republish");
     w.publish();
@@ -567,7 +599,7 @@ fn a_changed_build_is_republished_with_the_version_it_read_and_keeps_sharing() {
     w.host.arts.get_mut(&slug).unwrap().read = "org".into();
     fs::write(
         w.site.join("dist/claude/index.html"),
-        "<p>reading list, v2</p>",
+        page("<p>reading list, v2</p>"),
     )
     .unwrap();
     w.host.calls.clear();
@@ -575,7 +607,7 @@ fn a_changed_build_is_republished_with_the_version_it_read_and_keeps_sharing() {
     assert_eq!(w.host.arts[&slug].read, "org");
     assert_eq!(w.host.arts.len(), 1, "no second artifact");
     assert!(!w.host.calls.contains(&"declare_capabilities".to_string()));
-    let h = hex(&sha256(b"<p>reading list, v2</p>"));
+    let h = hex(&sha256(page("<p>reading list, v2</p>").as_bytes()));
     assert_eq!(w.host.arts[&slug].files["index.html"], h);
 }
 
@@ -583,7 +615,7 @@ fn a_changed_build_is_republished_with_the_version_it_read_and_keeps_sharing() {
 fn a_copy_someone_changed_after_the_plan_is_not_overwritten() {
     let mut w = World::new("changed");
     w.publish();
-    fs::write(w.site.join("dist/claude/index.html"), "<p>v2</p>").unwrap();
+    fs::write(w.site.join("dist/claude/index.html"), page("<p>v2</p>")).unwrap();
     let p = w.plan();
     assert_eq!(p.status.code(), Some(0), "{}", text(&p));
     assert_eq!(w.steps(), 1);
@@ -633,7 +665,7 @@ fn a_result_claiming_another_slug_writes_no_record() {
     let mut w = World::new("other-slug");
     w.publish();
     let rec = w.record().unwrap();
-    fs::write(w.site.join("dist/claude/index.html"), "<p>v3</p>").unwrap();
+    fs::write(w.site.join("dist/claude/index.html"), page("<p>v3</p>")).unwrap();
     w.host.tamper = Some(|tool, out| {
         if tool == "get_artifact" {
             out.replace(&Host::slug(1), "99999999-0000-4000-8000-000000000000")
@@ -879,7 +911,7 @@ fn a_republish_declares_the_database_only_when_the_page_declares_none_and_keeps_
     w.publish();
     let slug = Host::slug(1);
     w.host.arts.get_mut(&slug).unwrap().caps = json::parse(r#"{"ui":{}}"#, json::LIMITS).unwrap();
-    fs::write(w.site.join("dist/claude/index.html"), "<p>v2</p>").unwrap();
+    fs::write(w.site.join("dist/claude/index.html"), page("<p>v2</p>")).unwrap();
     w.publish();
     let caps = json::to_string(&w.host.arts[&slug].caps);
     assert!(caps.contains(r#""ui":{}"#), "{caps}");
@@ -892,7 +924,7 @@ fn a_republish_declares_the_database_only_when_the_page_declares_none_and_keeps_
     )
     .unwrap();
     w.host.arts.get_mut(&slug).unwrap().caps = own.clone();
-    fs::write(w.site.join("dist/claude/index.html"), "<p>v3</p>").unwrap();
+    fs::write(w.site.join("dist/claude/index.html"), page("<p>v3</p>")).unwrap();
     w.publish();
     assert_eq!(w.host.arts[&slug].caps, own);
 }

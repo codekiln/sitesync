@@ -11,6 +11,7 @@
 //!
 //! - [`artifact`]: finding the artifact, its build digest from `list_files`,
 //!   and the conditional `publish_files` call.
+//! - [`page`]: the `<title>` of the build's `index.html`.
 //! - [`rows`]: rows from one database document per reader.
 //! - [`results`]: reading saved tool output.
 //! - [`session`]: the agent rounds of one request, from the
@@ -18,6 +19,7 @@
 
 pub mod artifact;
 pub mod config;
+pub mod page;
 pub mod results;
 pub mod rows;
 pub use sitesync_agent_step::session;
@@ -162,6 +164,14 @@ fn publish(
     notes: &mut Vec<String>,
 ) -> Result<Vec<String>, Flow> {
     let st = artifact::stage(dir, digest)?;
+    // Claude rewrites a page whose title is not the artifact's, which would
+    // change the files after the publish; refuse before any call.
+    if st.title != cfg.title {
+        return Err(Flow::Fail(format!(
+            "the build's index.html is titled {:?}, but the artifact's title is {:?} (SITESYNC_CLAUDE_TITLE, or else the site's name). Claude would rewrite the page's title to the artifact's, so the published files would not match the build. Make the two titles the same; nothing was published",
+            st.title, cfg.title
+        )));
+    }
     let p = match known {
         None => {
             let found = artifact::lookup(sess, &cfg.title)?;

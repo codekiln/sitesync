@@ -137,11 +137,13 @@ A static page has no host to ask, so the adapter's `describe` lists `"abilities"
 
    | Name | Meaning |
    | --- | --- |
-   | `SITESYNC_CLAUDE_TITLE` | The artifact's title. A first publish creates the artifact with it, and sitesync finds the artifact by it before the copy has a record. Default: the site's name. |
+   | `SITESYNC_CLAUDE_TITLE` | The artifact's title, which must equal the `<title>` of the build's `index.html`. A first publish creates the artifact with it, and sitesync finds the artifact by it before the copy has a record. Default: the site's name. |
    | `SITESYNC_CLAUDE_SLUG` | The artifact's slug, the UUID `get_artifact` gives as `slug`. Set it to publish to an artifact that existed before sitesync, or when two of your artifacts share the title. |
    | `SITESYNC_CLAUDE_ICON` | The tab icon a first publish sets, one lowercase word. Default `page`. |
 
    Give each site its own title, or its own entry keyed `<site folder>#claude`.
+
+   Claude keeps a page's `<title>` equal to the artifact's title and rewrites `index.html` when they differ, so the published files would no longer match the build. A publish therefore stops, before any write, when the build's `<title>` differs from the artifact's title, and names both. The adapter reads the title from the first 64 KiB of `index.html` and refuses one that holds markup, a control character, a character reference other than `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;` or a numeric one, white space at either end, or more than 200 characters.
 
 3. Run the agent from the repository's folder, so the connector can read the staged files, and allow its session only the seven tools above while it runs sitesync. The work order names each tool as the connector does, such as `get_artifact`; a client may show it with a prefix, such as `mcp__claude-artifacts__get_artifact` in Claude Code.
 
