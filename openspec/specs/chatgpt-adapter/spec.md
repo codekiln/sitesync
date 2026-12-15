@@ -83,11 +83,11 @@ The adapter SHALL use `SITESYNC_CHATGPT_PROJECT_ID` as the Site's project id, SH
 
 ### Requirement: Publish is conditional and keeps sharing
 
-`publish` SHALL check that the staged folder has the request's digest and that its `.openai/hosting.json` names the Site's project id, SHALL read the Site again and refuse when its digest is not the request's `from`, and SHALL then ask the agent to package exactly the staged folder, set the marker, and save and deploy the version with the calls that match the Site's audience. It SHALL never ask for a call that changes who can see the Site, and SHALL never create a Site.
+`publish` SHALL check that the staged folder has the request's digest and that its `.openai/hosting.json` names the Site's project id, SHALL read the Site again and refuse when its digest is neither `from` nor `digest`, and, when it is `from`, SHALL then ask the agent to package exactly the staged folder, set the marker, and save and deploy the version with the calls that match the Site's audience. It SHALL never ask for a call that changes who can see the Site, and SHALL never create a Site.
 
 #### Scenario: Someone published after the plan
 
-- **WHEN** the Site's digest when `publish` reads it differs from `from`
+- **WHEN** the Site's digest when `publish` reads it differs from both `from` and the request's `digest`
 - **THEN** the adapter answers `ok:false` and asks for no write call
 
 #### Scenario: A Site private to its owner
@@ -160,3 +160,12 @@ The adapter SHALL refuse a saved result over its size limit for that tool, SHALL
 
 - **WHEN** a row's `member_name` is 101 characters
 - **THEN** the row is kept with its member id and no author name
+
+### Requirement: A publish checks the plan itself
+
+The adapter's `describe` answer SHALL say `checks_from: true`. When the Site's digest that `publish` reads is the request's `digest`, `publish` SHALL ask for no write call and SHALL answer the Site's address and project id.
+
+#### Scenario: The Site already shows the build
+
+- **WHEN** the Site's digest when `publish` reads it is the request's `digest`
+- **THEN** the adapter answers `ok:true` with the Site's address and project id and asks for no write call
