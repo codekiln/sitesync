@@ -1,60 +1,139 @@
-/* The document editor demo. Colors come from the shared site variables. */
-.doc-view { border: 1px solid var(--line); border-radius: 8px; display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; }
-.doc-view legend { font-weight: 600; padding: 0 0.25rem; }
-.doc { padding: 0.5rem 1.25rem; }
+/*
+  VOICE work: a document a group edits together
+  IDEA a printed page on a desk, marked up in blue ink, with sticky notes in the margin
+  PICTURE the page itself: serif text on a white sheet, changed blocks ruled in blue, comments as yellow notes beside them
+  COLOUR cool grey desk, white paper, blue-black ink, editor's blue for changes, note yellow for comments; at night a dark desk and a dim sheet
+  TYPE a book serif for the document, the system sans for the tools around it
+  LAYOUT laptop: short title over a toolbar, then the sheet with a margin column for notes; phone: notes drop under their block
+*/
+:root {
+  --bg: light-dark(#e4e7ec, #121418);
+  --surface: light-dark(#ffffff, #1d2026);
+  --surface-2: light-dark(#f0f2f5, #262a31);
+  --ink: light-dark(#191c24, #e7e9ee);
+  --muted: light-dark(#575d6b, #a5abb8);
+  --line: light-dark(#d6dae1, #343943);
+  --accent: light-dark(#2343a3, #93abff);
+  --accent-ink: light-dark(#ffffff, #0d1430);
+  --accent-soft: light-dark(#e6ebfa, #1e2847);
+  --bar: light-dark(#1a2140, #0a0c10);
+  --sticky: light-dark(#fff1a8, #3a3519);
+  --sticky-line: light-dark(#ecd56a, #5b5226);
+  --added: light-dark(#d9f2df, #173a24);
+  --added-ink: light-dark(#14592b, #9be3b1);
+  --removed: light-dark(#a3261d, #ff9a8f);
+}
+
+.doc-intro { max-width: 46rem; margin-bottom: var(--space-4); }
+.doc-intro h1 { font-size: clamp(1.75rem, 1.3rem + 1.6vw, 2.5rem); }
+.doc-intro p { color: var(--muted); }
+
+/* The view switch, as one segmented control. */
+.doc-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-3); }
+.doc-view { min-inline-size: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin: 0; padding: var(--space-1); border: 1px solid var(--line); border-radius: 999px; background: var(--surface); }
+.doc-view legend { float: left; padding: 0 var(--space-2) 0 var(--space-3); font-size: var(--text-sm); color: var(--muted); font-weight: 600; }
+.doc-view label { position: relative; display: inline-flex; align-items: center; min-height: 36px; padding: 0 var(--space-3); border-radius: 999px; font-size: var(--text-sm); font-weight: 600; cursor: pointer; }
+.doc-view label:hover { background: var(--surface-2); }
+.doc-view input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.doc-view label:has(input:checked) { background: var(--accent); color: var(--accent-ink); }
+.doc-view label:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+.doc-hint { margin: 0; }
+@media (max-width: 40rem) {
+  .doc-view { border-radius: var(--radius); }
+  .doc-view legend { width: 100%; padding: var(--space-1) var(--space-2); }
+}
+#status { margin: 0 0 var(--space-3); }
+
+/* The sheet. */
+.card.doc {
+  padding: var(--space-7) var(--space-8);
+  border-radius: 4px;
+  border-color: transparent;
+  box-shadow: 0 1px 2px rgb(20 24 34 / 0.08), 0 12px 32px -16px rgb(20 24 34 / 0.25);
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  line-height: 1.6;
+}
+@media (max-width: 60rem) { .card.doc { padding: var(--space-6) var(--space-5); } }
+@media (max-width: 40rem) { .card.doc { padding: var(--space-4) var(--space-4); font-size: 1.0625rem; } }
 .doc-block {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(12rem, 18rem);
-  gap: 1rem;
-  padding: 0.5rem 0 0.5rem 0.75rem;
-  border-left: 4px solid transparent;
-  border-bottom: 1px solid var(--line);
+  grid-template-columns: minmax(0, 1fr) 17.5rem;
+  gap: var(--space-5);
+  padding: var(--space-2) 0 var(--space-2) var(--space-4);
+  margin-left: calc(-1 * var(--space-4) - 3px);
+  border-left: 3px solid transparent;
 }
-.doc-block:last-child { border-bottom: 0; }
 .doc-block.doc-changed { border-left-color: var(--accent); }
-.doc-block.doc-removed { opacity: 0.75; }
-@media (max-width: 44rem) {
-  .doc-block { grid-template-columns: 1fr; }
+.doc-block.doc-removed .doc-text { opacity: 0.7; }
+@media (max-width: 48rem) {
+  .doc-block { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 }
-.doc-text { margin: 0.25rem 0; }
-h2.doc-text { font-size: 1.25rem; }
-p.doc-item { padding-left: 1.25rem; position: relative; }
-p.doc-item::before { content: "\2022"; position: absolute; left: 0.35rem; }
-.doc-clickable { cursor: text; border-radius: 4px; }
-.doc-clickable:hover { background: var(--here); }
-.doc ins { text-decoration: none; background: var(--here); border-bottom: 2px solid var(--accent); }
-.doc del { color: var(--muted); }
-.doc-byline { margin: 0.15rem 0; font-size: 0.85em; color: var(--muted); }
+.doc-margin:empty { display: none; }
+.doc-text { margin: 0 0 var(--space-1); }
+h2.doc-text { font-size: 1.6rem; line-height: 1.2; margin-top: var(--space-3); letter-spacing: -0.01em; }
+p.doc-item { padding-left: 1.4em; position: relative; }
+p.doc-item::before { content: "\2022"; position: absolute; left: 0.4em; color: var(--accent); }
+.doc-clickable { cursor: text; border-radius: 3px; }
+.doc-clickable:hover { background: var(--accent-soft); box-shadow: 0 0 0 4px var(--accent-soft); }
+.doc ins { text-decoration: underline 2px var(--added-ink); text-underline-offset: 0.2em; background: var(--added); color: var(--added-ink); border-radius: 2px; }
+.doc del { color: var(--removed); text-decoration-thickness: 2px; }
+
+/* Everything that is not the document's own text uses the sans. */
+.doc-byline, .doc-details, .doc-tools, .doc-editor, .doc-comment-form, .doc-margin, .doc .sitesync-fallback { font-family: var(--font-sans); }
+.doc-byline { margin: var(--space-1) 0; font-size: var(--text-xs); color: var(--muted); }
 .doc-byline time { white-space: nowrap; }
-.doc-details summary { cursor: pointer; font-size: 0.85em; color: var(--accent); }
-.doc-history { margin: 0.25rem 0; padding-left: 1.25rem; font-size: 0.9em; }
-.doc-history li { margin-bottom: 0.4rem; }
-.doc-was { margin: 0.1rem 0; }
-.doc-tools { display: flex; gap: 0.5rem; margin: 0.25rem 0; }
+.doc-details summary { cursor: pointer; font-size: var(--text-xs); color: var(--accent); font-weight: 600; width: fit-content; }
+.doc-history { margin: var(--space-2) 0; padding-left: 1.25rem; font-size: var(--text-sm); }
+.doc-history li { margin-bottom: var(--space-2); }
+.doc-was { margin: 0; font-family: var(--font-serif); }
+.doc-tools { display: flex; gap: var(--space-2); margin: var(--space-1) 0; }
 button.doc-secondary {
+  min-height: 32px;
   background: transparent;
   color: var(--accent);
-  border: 1px solid var(--line);
-  padding: 0.2rem 0.6rem;
-  font-size: 0.85em;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  padding: 0 var(--space-3);
+  font-size: var(--text-xs);
+  border-radius: 999px;
 }
-.doc-editor, .doc-comment-form { display: grid; gap: 0.5rem; justify-items: start; margin: 0.25rem 0; }
-.doc-editor textarea, .doc-comment-form textarea {
-  width: 100%;
-  font: inherit;
-  color: var(--ink);
-  background: var(--paper);
-  border: 2px solid var(--accent);
-  border-radius: 6px;
-  padding: 0.4rem 0.5rem;
-}
-.doc-editor textarea.doc-heading { font-size: 1.25rem; font-weight: 700; }
+button.doc-secondary:hover { background: var(--accent-soft); border-color: var(--accent); }
+.doc-editor, .doc-comment-form { display: grid; gap: var(--space-2); justify-items: start; margin: var(--space-1) 0 var(--space-2); padding: var(--space-3); background: var(--accent-soft); border-radius: var(--radius); }
+.doc-editor textarea, .doc-comment-form textarea { border: 2px solid var(--accent); background: var(--surface); }
+.doc-editor textarea { font-family: var(--font-serif); font-size: 1.0625rem; }
+.doc-editor textarea.doc-heading { font-size: 1.4rem; font-weight: 700; }
 .doc-editor textarea:disabled { opacity: 0.6; text-decoration: line-through; }
-.doc-ops { border: 0; padding: 0; margin: 0; display: grid; gap: 0.15rem; font-size: 0.9em; }
-.doc-ops legend { font-weight: 600; padding: 0; }
+.doc-ops { border: 0; padding: 0; margin: 0; display: grid; gap: var(--space-1); font-size: var(--text-sm); }
+.doc-ops legend { font-weight: 700; padding: 0; margin-bottom: var(--space-1); }
+.doc-ops label { font-weight: 500; display: flex; gap: var(--space-2); align-items: center; }
+.doc-ops input { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; }
 .doc-action { width: 100%; }
-.doc-action p { margin: 0.25rem 0; }
-.doc-margin { font-size: 0.9em; }
-.doc-comments { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }
-.doc-comment { background: var(--wash); border: 1px solid var(--line); border-radius: 8px; padding: 0.35rem 0.6rem; }
-.doc-comment p { margin: 0.15rem 0; }
+.doc-action p { margin: var(--space-1) 0; }
+
+/* Margin notes. */
+.doc-margin { font-size: var(--text-sm); }
+.doc-comments { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-2); }
+.doc-comment { background: var(--sticky); border: 1px solid var(--sticky-line); border-radius: 3px 3px 12px 3px; padding: var(--space-2) var(--space-3); box-shadow: 0 2px 6px -3px rgb(0 0 0 / 0.25); }
+.doc-comment p { margin: 0 0 var(--space-1); }
+.doc-comment .doc-byline { margin: 0 0 var(--space-1); }
+.doc-comment .origin { background: rgb(0 0 0 / 0.07); }
+
+details.model { margin-top: var(--space-5); }
+
+/* On a wide screen the Edit and Comment buttons sit in the margin column, beside the block they act on. */
+@media (min-width: 48.01rem) {
+  .doc-body { display: contents; }
+  .doc-block { row-gap: 0; align-content: start; }
+  .doc-block > .doc-body > * { grid-column: 1; }
+  .doc-block .doc-tools { grid-column: 2; grid-row: 1; margin-top: var(--space-1); align-self: start; align-items: flex-start; }
+  .doc-block .doc-margin { grid-column: 2; grid-row: 2 / span 4; }
+  .doc-block:not(:has(.doc-tools)) .doc-margin { grid-row: 1 / span 4; }
+}
+
+@media (max-width: 40rem) {
+  .doc-intro p { font-size: var(--text-sm); }
+  .doc-view { flex-wrap: nowrap; overflow-x: auto; border-radius: 999px; max-width: 100%; }
+  .doc-view legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); padding: 0; }
+  .doc-view label { white-space: nowrap; flex: none; }
+  .doc-hint, #status { font-size: var(--text-xs); }
+}
