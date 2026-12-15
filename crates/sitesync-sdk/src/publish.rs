@@ -49,6 +49,33 @@ pub fn copy_request(
     Ok(r)
 }
 
+/// A `status` request for `copy`. To an adapter whose `describe` says
+/// `status_build`, it also carries the build the answer is compared with:
+/// `dir`, an absolute path to the folder that holds it, and `digest`.
+pub fn status_request(
+    ctx: &mut Ctx,
+    copy: &str,
+    record: Option<&Record>,
+    dir: &Path,
+    digest: &str,
+) -> Result<Value, String> {
+    let mut r = copy_request(ctx, "status", copy, record)?;
+    if ctx.describe(copy)?.status_build
+        && let Value::Obj(o) = &mut r
+    {
+        o.insert("dir".into(), Value::Str(dir.display().to_string()));
+        o.insert("digest".into(), Value::Str(digest.to_string()));
+    }
+    Ok(r)
+}
+
+/// The absolute path of a copy's build folder, sent in `status` to an
+/// adapter that asks for the build.
+fn build_dir(site: &Site, copy: &str) -> Result<PathBuf, String> {
+    let dir = dist_dir(site).join(copy);
+    fs::canonicalize(&dir).map_err(|e| format!("the build of {copy}: {}: {e}", dir.display()))
+}
+
 /// Every feature the manifest gives `copy` as `use` whose ability the
 /// copy's adapter does not list.
 pub fn feature_problems(site: &Site, copy: &str, d: &Describe) -> Vec<String> {
@@ -450,8 +477,30 @@ pub fn plan(
         let build = build_of(site, copy)?;
         let rec = record::read(site, copy)?;
         let (req, rounds) = match pend.take() {
-            Some(p) => p,
-            None => (copy_request(ctx, "status", copy, rec.as_ref())?, Vec::new()),
+            Some(p) => {
+                // A request saved with a build is compared with that build;
+                // one rebuilt while the order waited needs a new plan.
+                if let Value::Obj(o) = &p.0
+                    && let Some(d) = o.get("digest")
+                    && d != &Value::Str(build.digest.clone())
+                {
+                    return Err(Stop::Failed(format!(
+                        "the build of {copy} changed after plan stopped for the agent; run plan again"
+                    )));
+                }
+                p
+            }
+            None => {
+                let dir = if ctx.describe(copy)?.status_build {
+                    build_dir(site, copy)?
+                } else {
+                    PathBuf::new()
+                };
+                (
+                    status_request(ctx, copy, rec.as_ref(), &dir, &build.digest)?,
+                    Vec::new(),
+                )
+            }
         };
         let progress = || {
             obj([
@@ -817,7 +866,7 @@ pub fn apply(
             )));
         }
         if phase == Phase::Status {
-            let fresh = copy_request(ctx, "status", copy, rec.as_ref())?;
+            let fresh = status_request(ctx, copy, rec.as_ref(), &dir, &step.to)?;
             let (req, rounds) = take(&mut pend, fresh);
             let live = status_of(ctx.ask_or_stop(
                 "apply",
@@ -878,7 +927,7 @@ pub fn apply(
             report.lines.push(format!("{copy}: published {}", step.to));
         }
         delegated = false;
-        let fresh = copy_request(ctx, "status", copy, rec.as_ref())?;
+        let fresh = status_request(ctx, copy, rec.as_ref(), &dir, &step.to)?;
         let (req, rounds) = take(&mut pend, fresh);
         let live = status_of(ctx.ask_or_stop(
             "apply",

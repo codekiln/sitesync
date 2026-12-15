@@ -4,6 +4,7 @@
 //! `sitesync result`, and runs `sitesync resume`. No test opens a network
 //! connection.
 
+use sitesync_claude::host::{WRAP_HEAD, WRAP_TAIL};
 use sitesync_sdk::digest::{hex, sha256};
 use sitesync_sdk::json::{self, Value};
 use std::collections::BTreeMap;
@@ -164,6 +165,8 @@ struct Host {
     builtin: bool,
     /// Answer every built-in publish with a refusal that changes nothing.
     refuse_publish: bool,
+    /// The text a built-in publish stores before and after `index.html`.
+    wrap: Option<(String, String)>,
 }
 
 impl Host {
@@ -313,7 +316,10 @@ impl Host {
             }
             "publish_artifact" => {
                 let page_path = text_of(b, "file_path");
-                let page_bytes = fs::read(page_path).unwrap();
+                let mut page_bytes = fs::read(page_path).unwrap();
+                if let Some((head, tail)) = &self.wrap {
+                    page_bytes = [head.as_bytes(), &page_bytes, tail.as_bytes()].concat();
+                }
                 let mut files = slug
                     .as_ref()
                     .map(|k| (self.arts[k].files.clone(), self.arts[k].sizes.clone()))
@@ -1407,6 +1413,7 @@ fn a_record_whose_address_names_another_artifact_is_refused() {
 fn builtin_world(name: &str) -> World {
     let mut w = World::new(name);
     w.host.builtin = true;
+    w.host.wrap = Some((WRAP_HEAD.to_string(), WRAP_TAIL.to_string()));
     w
 }
 
@@ -1554,4 +1561,128 @@ fn a_builtin_create_result_naming_an_existing_artifact_is_refused() {
     assert_ne!(a.status.code(), Some(0), "{}", text(&a));
     assert!(text(&a).contains("artifact addresses"), "{}", text(&a));
     assert!(w.record().is_none());
+}
+
+/// The SHA-256 of `page` with `head` before it and `tail` after it.
+fn sha_of(head: &str, page: &[u8], tail: &str) -> String {
+    hex(&sha256(&[head.as_bytes(), page, tail.as_bytes()].concat()))
+}
+
+#[test]
+fn a_built_in_publish_stored_in_its_host_form_is_recorded_and_planned_once() {
+    let mut w = builtin_world("builtin-wrapped");
+    w.publish();
+    let slug = Host::slug(1);
+    assert!(w.host.arts[&slug].page.starts_with(WRAP_HEAD));
+    let build = sitesync_sdk::digest::digest_folder(&w.site.join("dist/claude"))
+        .unwrap()
+        .digest;
+    let record = w.record().unwrap();
+    assert!(
+        record.contains(&format!(r#""digest":"{build}""#)),
+        "{record}"
+    );
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 0);
+}
+
+#[test]
+fn a_page_that_only_looks_wrapped_is_not_the_build() {
+    let page_bytes = fs::read(
+        World::new("builtin-lookalike-page")
+            .site
+            .join("dist/claude/index.html"),
+    )
+    .unwrap();
+    for (n, stored) in [
+        // The wrapper around other content.
+        sha_of(
+            WRAP_HEAD,
+            b"<title>Reading list</title><p>other</p>",
+            WRAP_TAIL,
+        ),
+        // The wrapper around the build's page, with text added after it.
+        sha_of(
+            WRAP_HEAD,
+            &page_bytes,
+            &format!("{WRAP_TAIL}<script>x()</script>"),
+        ),
+        // The wrapper twice.
+        sha_of(
+            &format!("{WRAP_HEAD}{WRAP_HEAD}"),
+            &page_bytes,
+            &format!("{WRAP_TAIL}{WRAP_TAIL}"),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut w = builtin_world(&format!("builtin-lookalike-{n}"));
+        w.publish();
+        let slug = Host::slug(1);
+        w.host
+            .arts
+            .get_mut(&slug)
+            .unwrap()
+            .files
+            .insert("index.html".into(), stored);
+        let p = w.plan();
+        assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+        assert_eq!(w.steps(), 1, "case {n}");
+    }
+}
+
+#[test]
+fn a_changed_wrapper_fails_the_confirming_read_and_writes_no_record() {
+    let mut w = builtin_world("builtin-new-wrapper");
+    w.host.wrap = Some((WRAP_HEAD.replace("14px", "15px"), WRAP_TAIL.to_string()));
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    let a = w.apply();
+    assert_ne!(a.status.code(), Some(0), "{}", text(&a));
+    let t = text(&a);
+    assert!(t.contains("neither the build's"), "{t}");
+    assert!(t.contains("WRAP_HEAD"), "{t}");
+    assert!(w.record().is_none());
+}
+
+#[test]
+fn a_built_in_publish_read_with_the_connector_is_published_once_more() {
+    let mut w = builtin_world("builtin-then-connector");
+    w.publish();
+    w.host.builtin = false;
+    w.host.wrap = None;
+    // The connector shows the wrapped page as it is, so plan publishes the
+    // build over it once, and then has nothing to do. The record already
+    // names the build, so it stays as it is.
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 1);
+    let a = w.apply();
+    assert_eq!(a.status.code(), Some(0), "{}", text(&a));
+    assert!(!w.host.arts[&Host::slug(1)].page.starts_with(WRAP_HEAD));
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 0);
+}
+
+#[test]
+fn a_status_request_carries_the_build_it_is_compared_with() {
+    let mut w = builtin_world("builtin-status-build");
+    w.publish();
+    let p = w.run(&["plan", "site", "--detailed-exitcode"]);
+    assert_eq!(p.status.code(), Some(4), "{}", text(&p));
+    let stdout = String::from_utf8_lossy(&p.stdout);
+    let order = text_of(
+        &json::parse(stdout.lines().last().unwrap(), json::LIMITS).unwrap(),
+        "order",
+    )
+    .to_string();
+    let ord = fs::read_to_string(Path::new(&order).join("order.json")).unwrap();
+    let dist = fs::canonicalize(w.site.join("dist/claude")).unwrap();
+    assert!(
+        ord.contains(&json::to_string(&s(&dist.display().to_string()))),
+        "{ord}"
+    );
 }

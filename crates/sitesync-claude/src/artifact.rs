@@ -12,6 +12,7 @@ use crate::config::{
     Config, valid_artifact_url, valid_cursor, valid_path, valid_slug, valid_title, valid_url,
     valid_version,
 };
+use crate::host::Build;
 use crate::results::{connector_start, first_object};
 use crate::session::{Flow, Session, cut};
 use sitesync_sdk::digest::{Sha256, digest_folder, hex};
@@ -296,6 +297,8 @@ pub struct Shown {
     pub capabilities: BTreeMap<String, Value>,
     /// The paths of its files, as the built-in listing shows them.
     pub paths: Vec<String>,
+    /// The full SHA-256 of its `index.html`, when the built-in read gave it.
+    pub page_sha256: Option<String>,
 }
 
 /// The digest of `(path, hex sha256)` pairs, as the core computes a build's.
@@ -480,6 +483,7 @@ fn inspect_connector(
         title: title.to_string(),
         capabilities,
         paths: Vec::new(),
+        page_sha256: None,
     })
 }
 
@@ -526,6 +530,7 @@ fn inspect_builtin(
     }
     let paths: Vec<String> = l.files.iter().map(|f| f.path.clone()).collect();
     let mut d = String::new();
+    let mut page_sha256 = None;
     if digest {
         if paths.is_empty() || paths.len() > MAX_FILES {
             return Err(Flow::Fail(format!(
@@ -568,6 +573,9 @@ fn inspect_builtin(
                     f.path
                 )));
             }
+            if f.path == "index.html" {
+                page_sha256 = Some(hash.clone());
+            }
             items.push((f.path.clone(), hash.clone()));
         }
         d = digest_of(items);
@@ -582,6 +590,7 @@ fn inspect_builtin(
         title: p.title,
         capabilities: l.capabilities,
         paths,
+        page_sha256,
     })
 }
 
@@ -853,7 +862,7 @@ pub fn confirm(
     t: &Target,
     cfg: &Config,
     before: Option<&Shown>,
-    digest: &str,
+    build: &Build,
     caps: &BTreeMap<String, Value>,
 ) -> Result<Shown, Flow> {
     let c = inspect(sess, t, cfg, true)?;
@@ -871,10 +880,15 @@ pub fn confirm(
             c.url, c.version
         )));
     }
-    if c.digest != digest {
+    if files_digest_as_build(&c, Some(build)) != build.digest {
         return Err(Flow::Fail(format!(
-            "after the publish, artifact {} shows digest {}, not the build's {digest}",
-            c.url, c.digest
+            "after the publish, artifact {} shows digest {}, which is neither the build's {} nor its host form's {} (the build's index.html inside the built-in Artifact tool's wrapper). Its index.html has SHA-256 {}; the wrapped build page has {}. If the tool now wraps pages differently, update WRAP_HEAD and WRAP_TAIL in crates/sitesync-claude/src/host.rs",
+            c.url,
+            c.digest,
+            build.digest,
+            build.host.as_deref().unwrap_or("none"),
+            c.page_sha256.as_deref().unwrap_or("unknown"),
+            build.wrapped_page.as_deref().unwrap_or("none"),
         )));
     }
     if &c.capabilities != caps {
@@ -1007,16 +1021,33 @@ pub fn needs_declare(existing: Option<&BTreeMap<String, Value>>, uses: &Uses) ->
     }
 }
 
-/// The digest `status` answers: the files' digest when the declaration's
-/// ability capabilities match the request, and otherwise a digest that no
-/// build has, so `plan` lists a publish that fixes the declaration.
-pub fn shown_digest(shown: &Shown, uses: &Uses) -> String {
+/// The build digest the artifact's files stand for: `build`'s digest when,
+/// read with the built-in tools, they are exactly `build`'s host form, and
+/// otherwise their own digest. The connector stores pages as sent, so its
+/// files always count as their own.
+pub fn files_digest_as_build(shown: &Shown, build: Option<&Build>) -> String {
+    match build {
+        Some(b)
+            if shown.set == Set::Builtin && b.host.as_deref() == Some(shown.digest.as_str()) =>
+        {
+            b.digest.clone()
+        }
+        _ => shown.digest.clone(),
+    }
+}
+
+/// The digest `status` answers, and a publish compares with `from` and its
+/// `digest`: [`files_digest_as_build`] when the declaration's ability
+/// capabilities match the request, and otherwise a digest that no build
+/// has, so `plan` lists a publish that fixes the declaration.
+pub fn shown_digest(shown: &Shown, uses: &Uses, build: Option<&Build>) -> String {
+    let files = files_digest_as_build(shown, build);
     if abilities_match(&shown.capabilities, uses) {
-        shown.digest.clone()
+        files
     } else {
         let mut h = Sha256::new();
         h.update(b"sitesync-claude: the declared capabilities differ from the manifest\n");
-        h.update(shown.digest.as_bytes());
+        h.update(files.as_bytes());
         format!("sha256:{}", hex(&h.finish()))
     }
 }
@@ -1208,11 +1239,82 @@ mod tests {
             read: "owner".into(),
             title: "t".into(),
             capabilities: parsed(r#"{"db":{}}"#),
+            page_sha256: None,
         };
-        assert_eq!(shown_digest(&shown, &uses("{}")), shown.digest);
-        let d = shown_digest(&shown, &uses(r#"{"ai":{}}"#));
+        assert_eq!(shown_digest(&shown, &uses("{}"), None), shown.digest);
+        let d = shown_digest(&shown, &uses(r#"{"ai":{}}"#), None);
         assert_ne!(d, shown.digest);
         assert!(sitesync_sdk::protocol::valid_digest(&d));
+    }
+
+    fn wrapped(set: Set, files: &str) -> (Shown, Build) {
+        let build = Build {
+            digest: format!("sha256:{}", "b".repeat(64)),
+            host: Some(format!("sha256:{}", "c".repeat(64))),
+            wrapped_page: None,
+        };
+        let shown = Shown {
+            set,
+            paths: Vec::new(),
+            slug: SLUG.into(),
+            digest: files.to_string(),
+            url: String::new(),
+            version: "1".into(),
+            read: String::new(),
+            title: "t".into(),
+            capabilities: parsed(r#"{"db":{}}"#),
+            page_sha256: None,
+        };
+        (shown, build)
+    }
+
+    #[test]
+    fn built_in_files_in_the_builds_host_form_show_the_builds_digest() {
+        let host = format!("sha256:{}", "c".repeat(64));
+        let (shown, build) = wrapped(Set::Builtin, &host);
+        assert_eq!(
+            shown_digest(&shown, &uses("{}"), Some(&build)),
+            build.digest
+        );
+        // No build in the request: the files count as their own.
+        assert_eq!(shown_digest(&shown, &uses("{}"), None), host);
+    }
+
+    #[test]
+    fn a_wrapped_build_with_a_stale_declaration_maps_before_the_capability_check() {
+        let host = format!("sha256:{}", "c".repeat(64));
+        let (shown, build) = wrapped(Set::Builtin, &host);
+        let mut b = shown.clone();
+        b.digest = build.digest.clone();
+        // The same answer as for the unwrapped build with the same
+        // declaration, so plan's from and publish's check agree.
+        assert_eq!(
+            shown_digest(&shown, &uses(r#"{"ai":{}}"#), Some(&build)),
+            shown_digest(&b, &uses(r#"{"ai":{}}"#), None)
+        );
+        assert_ne!(
+            shown_digest(&shown, &uses(r#"{"ai":{}}"#), Some(&build)),
+            build.digest
+        );
+    }
+
+    #[test]
+    fn connector_files_in_the_host_form_count_as_their_own() {
+        let host = format!("sha256:{}", "c".repeat(64));
+        let (shown, build) = wrapped(Set::Connector, &host);
+        assert_eq!(shown_digest(&shown, &uses("{}"), Some(&build)), host);
+    }
+
+    #[test]
+    fn files_that_are_neither_the_build_nor_its_host_form_count_as_their_own() {
+        let other = format!("sha256:{}", "d".repeat(64));
+        let (shown, build) = wrapped(Set::Builtin, &other);
+        assert_eq!(shown_digest(&shown, &uses("{}"), Some(&build)), other);
+        let none = Build {
+            host: None,
+            ..build
+        };
+        assert_eq!(shown_digest(&shown, &uses("{}"), Some(&none)), other);
     }
 
     #[test]
