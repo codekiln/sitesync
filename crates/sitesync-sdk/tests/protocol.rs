@@ -7,7 +7,8 @@ use sitesync_sdk::json;
 use sitesync_sdk::manifest;
 use sitesync_sdk::merge::{self, Pull};
 use sitesync_sdk::protocol::{
-    Answer, Call, Op, read_answer, row_to_input, valid_address, valid_host_id,
+    Answer, Call, Op, check_list_read, check_list_request, read_answer, row_to_input,
+    valid_address, valid_host_id,
 };
 use sitesync_sdk::record::Record;
 use sitesync_sdk::text::printable;
@@ -532,4 +533,130 @@ fn file_line_outside_a_pull_answer_is_refused() {
     )
     .unwrap_err();
     assert!(e.contains("a file line in the answer to status"), "{e}");
+}
+
+fn page(lines: &[&str]) -> sitesync_sdk::protocol::Page {
+    match read(Op::Pull, lines).unwrap() {
+        Answer::Page(p) => p,
+        a => panic!("{a:?}"),
+    }
+}
+
+fn list_request() -> json::Value {
+    json::parse(
+        r#"{"v":1,"op":"pull","collection":"messages","lists":true}"#,
+        json::LIMITS,
+    )
+    .unwrap()
+}
+
+fn plain_request() -> json::Value {
+    json::parse(
+        r#"{"v":1,"op":"pull","collection":"messages"}"#,
+        json::LIMITS,
+    )
+    .unwrap()
+}
+
+const LIST_LAST: &str = r#"{"ok":true,"cursor":null,"complete":true,"lists":true}"#;
+
+#[test]
+fn list_lines_are_read_beside_rows() {
+    let row = r#"{"row":{"id":"m1","author":{"id":"r1"},"fields":{}}}"#;
+    let p = page(&[
+        row,
+        r#"{"list":{"author":"r1"}}"#,
+        r#"{"list":{"author":"r2"}}"#,
+        LIST_LAST,
+    ]);
+    assert_eq!(p.lists, ["r1", "r2"]);
+    assert!(p.lists_ack);
+    assert!(check_list_read(&list_request(), &p).is_ok());
+}
+
+#[test]
+fn list_line_without_lists_request_is_refused() {
+    let p = page(&[r#"{"list":{"author":"r1"}}"#, LAST]);
+    let e = check_list_read(&plain_request(), &p).unwrap_err();
+    assert!(e.contains("asked for no list read"), "{e}");
+    let p = page(&[LIST_LAST]);
+    let e = check_list_read(&plain_request(), &p).unwrap_err();
+    assert!(e.contains("asked for no list read"), "{e}");
+}
+
+#[test]
+fn repeated_list_author_is_refused() {
+    let line = r#"{"list":{"author":"r1"}}"#;
+    let e = read(Op::Pull, &[line, line, LIST_LAST]).unwrap_err();
+    assert!(e.contains("a second list line for author r1"), "{e}");
+}
+
+#[test]
+fn list_read_without_acknowledgement_is_refused() {
+    let p = page(&[r#"{"list":{"author":"r1"}}"#, LAST]);
+    let e = check_list_read(&list_request(), &p).unwrap_err();
+    assert!(e.contains("does not say"), "{e}");
+    // A page with a cursor may leave the acknowledgement to the last page.
+    let p = page(&[r#"{"ok":true,"cursor":"c2"}"#]);
+    assert!(check_list_read(&list_request(), &p).is_ok());
+    // Only true acknowledges.
+    let e = read(
+        Op::Pull,
+        &[r#"{"ok":true,"cursor":null,"complete":true,"lists":false}"#],
+    )
+    .unwrap_err();
+    assert!(e.contains("lists is not true"), "{e}");
+}
+
+#[test]
+fn file_line_in_list_read_is_refused() {
+    let p = page(&[&file_line("asset-1", b"x"), LIST_LAST]);
+    let e = check_list_read(&list_request(), &p).unwrap_err();
+    assert!(e.contains("holds a file line"), "{e}");
+    let p = page(&[r#"{"skipped":{"id":"m2","reason":"gone"}}"#, LIST_LAST]);
+    let e = check_list_read(&list_request(), &p).unwrap_err();
+    assert!(e.contains("holds a skipped line"), "{e}");
+}
+
+#[test]
+fn list_line_with_an_author_shaped_like_a_path_is_refused() {
+    for line in [
+        r#"{"list":{"author":"../admin"}}"#,
+        r#"{"list":{"author":""}}"#,
+        r#"{"list":{"author":"r1","rows":3}}"#,
+        r#"{"list":{}}"#,
+        r#"{"list":"r1"}"#,
+    ] {
+        assert!(read(Op::Pull, &[line, LIST_LAST]).is_err(), "{line}");
+    }
+    let e = read(
+        Op::Status,
+        &[r#"{"list":{"author":"r1"}}"#, r#"{"ok":true,"live":null}"#],
+    )
+    .unwrap_err();
+    assert!(e.contains("a list line in the answer to status"), "{e}");
+}
+
+#[test]
+fn list_request_goes_only_to_an_adapter_that_says_restore() {
+    let describe = |restore: bool| {
+        let line = format!(
+            r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":false,"restore":{restore}}}"#
+        );
+        match read(Op::Describe, &[&line]).unwrap() {
+            Answer::Describe(d) => d,
+            a => panic!("{a:?}"),
+        }
+    };
+    let e = check_list_request(&list_request(), &describe(false)).unwrap_err();
+    assert!(e.contains("says restore"), "{e}");
+    assert!(check_list_request(&list_request(), &describe(true)).is_ok());
+    assert!(check_list_request(&plain_request(), &describe(false)).is_ok());
+    let with_have = json::parse(
+        r#"{"v":1,"op":"pull","lists":true,"have":[]}"#,
+        json::LIMITS,
+    )
+    .unwrap();
+    let e = check_list_request(&with_have, &describe(true)).unwrap_err();
+    assert!(e.contains("no have"), "{e}");
 }
