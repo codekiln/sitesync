@@ -501,7 +501,14 @@ impl<'a> Ctx<'a> {
                 Value::Arr(rounds.iter().map(Round::to_value).collect()),
             );
         }
+        if op == Op::Pull {
+            protocol::check_list_request(request, &d).map_err(|e| format!("{copy}: {e}"))?;
+        }
         match self.exchange(copy, op, &req)? {
+            Answer::Page(page) => {
+                protocol::check_list_read(request, &page).map_err(|e| format!("{copy}: {e}"))?;
+                Ok(Reply::Answer(Answer::Page(page)))
+            }
             Answer::Needs(calls) => {
                 if !d.agent {
                     return Err(format!(

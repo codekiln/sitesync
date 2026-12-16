@@ -215,6 +215,12 @@ pub struct Page {
     pub files: Vec<PulledFile>,
     /// The rows the adapter skipped, and why.
     pub skipped: Vec<Skipped>,
+    /// The authors of the `{"list":{"author"}}` lines: in a list read, the
+    /// readers whose list of the collection exists on the host.
+    pub lists: Vec<String>,
+    /// Whether the ok line says `"lists": true`, the acknowledgement that
+    /// the adapter answered a list read.
+    pub lists_ack: bool,
 }
 
 /// A `{"file":{"ref","sha256","base64"}}` line: the bytes of the host asset
@@ -354,6 +360,74 @@ fn read_file(v: &Value, at: &str) -> Result<PulledFile, String> {
     })
 }
 
+/// Check a list line's object and give its author id, which follows the
+/// author-id rule.
+fn read_list(v: &Value, at: &str) -> Result<String, String> {
+    let what = format!("{at}: the list");
+    let o = keys(v, &what, &["author"], &["author"])?;
+    let author = text(o, "author", &what)?;
+    if !crate::merge::author_id(author) {
+        return Err(format!(
+            "{what}: the author is not 1 to 128 letters, digits, _ or -"
+        ));
+    }
+    Ok(author.to_string())
+}
+
+/// Whether a pull request asks for a list read: `"lists": true`.
+pub fn asks_lists(request: &Value) -> bool {
+    matches!(request, Value::Obj(o) if o.get("lists") == Some(&Value::Bool(true)))
+}
+
+/// Check a pull request before it is sent: a list read goes only to an
+/// adapter that says `restore`, and never carries `have`.
+pub fn check_list_request(request: &Value, d: &Describe) -> Result<(), String> {
+    let Value::Obj(o) = request else {
+        return Ok(());
+    };
+    match o.get("lists") {
+        None => Ok(()),
+        Some(Value::Bool(true)) if !d.restore => {
+            Err("a list read goes only to an adapter whose describe answer says restore".into())
+        }
+        Some(Value::Bool(true)) if o.contains_key("have") => {
+            Err("a list read carries no have".into())
+        }
+        Some(Value::Bool(true)) => Ok(()),
+        Some(_) => Err("a request's lists is not true".into()),
+    }
+}
+
+/// Check one page of a pull answer against the request it answers. A list
+/// line, or `"lists": true` on the ok line, answers only a list read. A list
+/// read's answer carries no file or skipped lines, and its last page says
+/// `"lists": true`. A repeated author across pages is the caller's to find.
+pub fn check_list_read(request: &Value, page: &Page) -> Result<(), String> {
+    if !asks_lists(request) {
+        if !page.lists.is_empty() {
+            return Err(
+                "the answer holds a list line, but the request asked for no list read".into(),
+            );
+        }
+        if page.lists_ack {
+            return Err("the answer says lists, but the request asked for no list read".into());
+        }
+        return Ok(());
+    }
+    if !page.files.is_empty() {
+        return Err("the answer to a list read holds a file line".into());
+    }
+    if !page.skipped.is_empty() {
+        return Err("the answer to a list read holds a skipped line".into());
+    }
+    if page.cursor.is_none() && !page.lists_ack {
+        return Err(
+            "the last page of a list read does not say \"lists\": true, so the adapter may have ignored the request".into(),
+        );
+    }
+    Ok(())
+}
+
 /// Check a skipped line's object.
 fn read_skipped(v: &Value, at: &str) -> Result<Skipped, String> {
     let what = format!("{at}: the skipped row");
@@ -424,6 +498,7 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
     let mut rows = Vec::new();
     let mut files = Vec::new();
     let mut skipped = Vec::new();
+    let mut lists: Vec<String> = Vec::new();
     let mut bytes = 0usize;
     let mut last: Option<Value> = None;
     for (n, line) in lines.iter().enumerate() {
@@ -445,10 +520,12 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
         if last.is_some() {
             return Err(format!("{at}: output after the ok line"));
         }
-        let kind = ["row", "file", "skipped"]
+        let kind = ["row", "file", "skipped", "list"]
             .into_iter()
             .find(|k| o.contains_key(*k))
-            .ok_or_else(|| format!("{at}: neither a row, a file, a skipped row nor an ok line"))?;
+            .ok_or_else(|| {
+                format!("{at}: neither a row, a file, a skipped row, a list nor an ok line")
+            })?;
         if op != Op::Pull {
             return Err(format!(
                 "{at}: a {kind} line in the answer to {}",
@@ -462,6 +539,17 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
         }
         if kind == "skipped" {
             skipped.push(read_skipped(&o["skipped"], &at)?);
+            continue;
+        }
+        if kind == "list" {
+            let author = read_list(&o["list"], &at)?;
+            if lists.contains(&author) {
+                return Err(format!("{at}: a second list line for author {author}"));
+            }
+            lists.push(author);
+            if lists.len() > MAX_ROWS {
+                return Err(format!("the answer holds more than {MAX_ROWS} list lines"));
+            }
             continue;
         }
         check_row(&o["row"]).map_err(|e| format!("{at}: {e}"))?;
@@ -666,9 +754,14 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
             let o = keys(
                 &last,
                 &what,
-                &["ok", "cursor", "complete"],
+                &["ok", "cursor", "complete", "lists"],
                 &["ok", "cursor"],
             )?;
+            let lists_ack = match o.get("lists") {
+                None => false,
+                Some(Value::Bool(true)) => true,
+                Some(_) => return Err(format!("{what}: lists is not true")),
+            };
             let (cursor, complete) = match (&o["cursor"], o.get("complete")) {
                 (Value::Null, Some(Value::Bool(c))) => (None, *c),
                 (Value::Null, None) => {
@@ -701,6 +794,8 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                 complete,
                 files,
                 skipped,
+                lists,
+                lists_ack,
             }))
         }
         Op::Restore => {

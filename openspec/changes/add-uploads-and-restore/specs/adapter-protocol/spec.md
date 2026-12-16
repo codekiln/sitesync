@@ -62,7 +62,7 @@ For `plan --restore` and for `apply`'s reads around a restore, the core SHALL se
 
 ### Requirement: A list read is refused or incomplete when it cannot be trusted
 
-The core SHALL refuse a list read's answer when a `list` line repeats an author, when a `list` line answers a request without `lists`, or when the last page lacks `"lists": true`. It SHALL treat the read as incomplete when a page says `complete: false`, a row's author has no `list` line, a row fails the merge's field checks, or a file or skipped line appears.
+The core SHALL refuse a list read's answer when a `list` line repeats an author, when a `list` line or `"lists": true` answers a request without `lists`, when the last page lacks `"lists": true`, or when a file or skipped line appears. It SHALL treat the read as incomplete when a page says `complete: false`, a row's author has no `list` line, or a row fails the merge's field checks.
 
 #### Scenario: An adapter that ignores the list key
 
