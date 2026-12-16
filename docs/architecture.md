@@ -59,6 +59,7 @@ flowchart TB
     json["json: strict reader and writer"]
     text["text: patterns, trimming, email mask"]
     digest["digest: SHA-256, build digest"]
+    files["files: base64 and hash checks for uploads"]
   end
   Commands --> Hosts --> Site --> Base
 ```
@@ -68,6 +69,7 @@ flowchart TB
 | `json` | The only JSON reader and writer. It refuses fractions, duplicate keys, deep nesting and oversized input, and writes sorted keys with `<`, `>` and `&` escaped. |
 | `text` | Field patterns, a small regular-expression subset matched in linear time; whitespace trimming; the email mask; and cleaning adapter text before it is printed. |
 | `digest` | SHA-256, and the digest of a build folder. |
+| `files` | Uploaded files: strict base64 decoding and checking the bytes against the SHA-256 an adapter sent. |
 | `manifest` | Parsing `sitesync.json` into types where a contradiction cannot be represented, such as a link with no reason, including each feature's ability and the merged abilities a copy uses. |
 | `merge` | The format of `data/<collection>.jsonl`, and merging one host's rows of one collection into it, with the removal guard. |
 | `git` | The few questions the core asks `git`, run with an argument list and a cleared environment. |
