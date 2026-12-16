@@ -15,6 +15,18 @@ sitesync reads rows that anyone who can open a copy may have written, and writes
 
 Row text stays data from end to end. The writer escapes the characters that could close a `<script>` element, and the demo pages insert row text as text, never as markup.
 
+## Uploaded images
+
+A reader can upload a picture for an `image` field. The picture becomes a file in the site's `data/files/` folder, published with every copy, so the file must not carry script, the reader's location or a payload that exhausts a browser. sitesync keeps a file in `data/files/` only when it meets every rule below, and `sitesync check` reports, with exit 1, each file that breaks one.
+
+- **Still images of four types.** A file is a PNG, JPEG, GIF or WebP, recognized by its first bytes. The extension comes from those bytes, whatever type the host reports. SVG, HTML and every other type are refused, as are animated images.
+- **Sizes a browser can open.** Each side of the image, and of every frame inside it, is 1 to 8,192 pixels, and the image holds at most 25,000,000 pixels. A file holds at most 10,000 parts. A JPEG with a height of 0 or two frame headers is refused. A file is no larger than the smallest `max_bytes` of the fields that name it; `check` does not read a larger one.
+- **Only what the image needs to display.** sitesync rebuilds each file from the parts a browser uses to draw it, and drops the rest: Exif with its GPS location, IPTC, XMP, text chunks, a second picture and any bytes after the end of the image. A JPEG keeps its orientation. `check` reports a file that rebuilding would change, such as a phone photo committed by hand with its location still in it.
+- **Named by its hash.** A file is named `<sha256>.<ext>`, where the hash is of the rebuilt bytes. `check` reports a file whose bytes no longer match its name, such as one edited by hand, and any other name, including a temporary file a stopped write left behind.
+- **No links and no strays.** `data`, `data/files` and every entry in `data/files` are real folders and regular files; a symbolic link is refused. `check` reports a file that no row names.
+
+A row holds only the file's name, never a path or an address. [Rows in git](rows.md#image-values) describes the value, and [Manifest](manifest.md#an-image-field) describes the field.
+
 ## No crates
 
 The SDK and the CLI use the Rust standard library and nothing else. A crate that a build pulls in runs with the developer's rights at build time, through build scripts and procedural macros, and with the user's rights at run time. With no crates, the code that reads and writes the git record of reader data has no such path.
