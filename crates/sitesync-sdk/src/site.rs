@@ -9,7 +9,7 @@
 use crate::git::{Git, refuse_default_branch};
 use crate::json::{self, Value};
 use crate::manifest::{
-    self, Ability, Access, Collection, Entry, GIT_ORIGIN, Kind, Manifest, Reach, valid_name,
+    self, Ability, Access, Collection, Entry, GIT_ORIGIN, Kind, Manifest, Reach, Type, valid_name,
 };
 use crate::merge::{self, Pull, Row};
 use std::collections::{BTreeMap, BTreeSet};
@@ -400,6 +400,7 @@ fn check_rows(
     per_host: &mut BTreeMap<String, usize>,
     problems: &mut Vec<String>,
 ) {
+    let files = path.parent().unwrap_or(Path::new(".")).join("files");
     let mut seen = BTreeSet::new();
     for r in rows {
         let (id, host) = (row_str(r, "id"), row_str(r, "host"));
@@ -425,6 +426,23 @@ fn check_rows(
                 quoted(&id)
             )),
             Err(e) => problems.push(format!("{name}: row {}: {e}", quoted(&id))),
+        }
+        // An image value in the file-name form must name a regular file in
+        // `data/files/`; a value in any other form was reported above.
+        for (f, field) in &col.fields {
+            if let (Type::Image { .. }, Some(Value::Str(v))) = (&field.ty, r.get(f))
+                && merge::image_name(v)
+            {
+                let file = files.join(v);
+                let regular = fs::symlink_metadata(&file).is_ok_and(|md| md.is_file());
+                if !regular {
+                    problems.push(format!(
+                        "{name}: row {}: {f} names {}, which is missing or not a regular file",
+                        quoted(&id),
+                        file.display()
+                    ));
+                }
+            }
         }
     }
     let mut sorted = rows.to_vec();
