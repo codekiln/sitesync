@@ -33,7 +33,10 @@ pub struct Entry {
     pub program: PathBuf,
     pub env: BTreeMap<String, String>,
     pub read_tools: Vec<String>,
+    /// Tools an adapter may ask for only in a publish during apply.
     pub write_tools: Vec<String>,
+    /// Tools an adapter may ask for only in a restore during apply.
+    pub restore_tools: Vec<String>,
 }
 
 /// The adapters file, read and checked.
@@ -224,21 +227,27 @@ impl Adapters {
             };
             check_trusted(&program, "the adapter program", worktree)
                 .map_err(|m| format!("{at}: {m}"))?;
-            let (read_tools, write_tools) = match e.get("tools") {
-                None => (Vec::new(), Vec::new()),
+            let (read_tools, write_tools, restore_tools) = match e.get("tools") {
+                None => (Vec::new(), Vec::new(), Vec::new()),
                 Some(t) => {
-                    let t = only(t, &format!("{at}.tools"), &["read", "write"])?;
+                    let t = only(t, &format!("{at}.tools"), &["read", "write", "restore"])?;
                     let read = strings(t.get("read"), &format!("{at}.tools.read"))?;
                     let write = strings(t.get("write"), &format!("{at}.tools.write"))?;
-                    // A tool in both lists would pass as a read tool in any
-                    // request, so the write rule would never apply to it.
-                    if let Some(both) = write.iter().find(|w| read.contains(w)) {
-                        return Err(format!(
-                            "{at}.tools: {} is in both read and write; list a tool once",
-                            quoted(both)
-                        ));
+                    let restore = strings(t.get("restore"), &format!("{at}.tools.restore"))?;
+                    // A tool in two lists would pass under the looser rule of
+                    // either list, so the stricter rule would never apply.
+                    let lists = [("read", &read), ("write", &write), ("restore", &restore)];
+                    for (i, (a, la)) in lists.iter().enumerate() {
+                        for (b, lb) in &lists[i + 1..] {
+                            if let Some(both) = la.iter().find(|x| lb.contains(x)) {
+                                return Err(format!(
+                                    "{at}.tools: {} is in both {a} and {b}; list a tool once",
+                                    quoted(both)
+                                ));
+                            }
+                        }
                     }
-                    (read, write)
+                    (read, write, restore)
                 }
             };
             entries.insert(
@@ -248,6 +257,7 @@ impl Adapters {
                     env: env(e.get("env"), &format!("{at}.env"))?,
                     read_tools,
                     write_tools,
+                    restore_tools,
                 },
             );
         }

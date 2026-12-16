@@ -32,7 +32,7 @@ The adapters file maps each copy to the program that serves it. sitesync reads i
 
 - `program` is an absolute path to a regular file. sitesync starts it with no shell and no arguments, in the folder `/`.
 - `env` is the program's whole environment. Nothing from your shell reaches the adapter, so give `PATH` and any credential the adapter needs here.
-- `tools` lists the tool calls the adapter may ask an agent to make; see [The agent step](#the-agent-step). For the Claude artifact adapter it lists operations, which [Claude operations](#claude-operations) maps to tools. A tool may be listed under `read` or `write`, not both. An adapter that needs no agent leaves it out.
+- `tools` lists the tool calls the adapter may ask an agent to make; see [The agent step](#the-agent-step). For the Claude artifact adapter it lists operations, which [Claude operations](#claude-operations) maps to tools. A tool may be listed under `read`, `write` or `restore`, and under only one of them; a `restore` tool is one the adapter may ask for only while it puts rows back into a host's store. An adapter that needs no agent leaves it out.
 - A key `<absolute site folder>#<copy>` overrides `<copy>` for that site only.
 - `git` gives the environment `git` runs with. Without it, `git` gets only your `PATH` and `HOME`, and never a `GIT_*` variable.
 
@@ -260,7 +260,7 @@ Each call names one of these operations. Its `args` holds `connector`, the argum
 | `declare_artifact_capabilities` | yes | `declare_capabilities` | none |
 | `publish_artifact` | yes | `publish_files` | `Artifact` `publish` |
 
-sitesync refuses a Claude operation call, before it writes a work order, when its `args` holds a key other than `connector` and `builtin`, when its `builtin` arguments name another action than the table's or a key the operation never takes, such as `out_dir` or `force`, or when an address is not on `https://claude.ai/artifact/`. A write operation is a write even when the adapters file lists it under `read`, so it is allowed only in a publish during `apply`.
+sitesync refuses a Claude operation call, before it writes a work order, when its `args` holds a key other than `connector` and `builtin`, when its `builtin` arguments name another action than the table's or a key the operation never takes, such as `out_dir` or `force`, or when an address is not on `https://claude.ai/artifact/`. A write operation is a write even when the adapters file lists it under `read`, so it is allowed only during `apply`: in a publish when it is listed under `write`, and in a restore when it is listed under `restore`.
 
 The first round of a request asks for operations both sets have. The adapter tells the sets apart by their results, JSON from the connector and text from the built-in tools, and asks every later round of the request in the set that answered. With the connector, `status` and `publish` take one more round than with earlier versions of the adapter.
 
@@ -498,7 +498,7 @@ Some hosts publish only through tools in an AI agent's session. An adapter for s
 {"ok":true,"needs":[{"tool":"list_sites","args":{"limit":50}}]}
 ```
 
-sitesync checks each call against the adapter's `tools` in the adapters file. A `read` tool is allowed in every request; a `write` tool only in a `publish` during `apply`. Any other call stops the command. A Claude operation that writes is a write wherever the adapters file lists it, and sitesync also checks its arguments; see [Claude operations](#claude-operations). A round holds at most 20 calls, and one request at most 10 rounds.
+sitesync checks each call against the adapter's `tools` in the adapters file. A `read` tool is allowed in every request, a `write` tool only in a `publish` during `apply`, and a `restore` tool only in a `restore` during `apply`. Any other call stops the command. A Claude operation that writes is a write wherever the adapters file lists it, and sitesync also checks its arguments; see [Claude operations](#claude-operations). A round holds at most 20 calls, and one request at most 10 rounds.
 
 When the calls pass, sitesync writes a work order to `SITE/.sitesync/work/<id>/` (or `DIR/work/<id>/` with `--state DIR`), prints the calls, and exits with status 4. Its last line of output is a JSON object naming the order's folder:
 

@@ -661,6 +661,42 @@ fn a_write_tool_also_listed_as_a_read_tool_is_refused() {
 }
 
 #[test]
+fn tool_in_write_and_restore_is_refused() {
+    let t = T::new("tool-write-restore");
+    let entry = format!(
+        r#"{{"program": "{}", "env": {}, "tools": {{"read": ["get_artifact"], "write": ["publish_files", "db_write"], "restore": ["db_write"]}}}}"#,
+        fake(),
+        t.fake_env()
+    );
+    t.adapters(Some(&format!(
+        r#"{{"v": 1, "adapters": {{"claude": {entry}, "chatgpt": {entry}, "pages": {entry}}}}}"#
+    )));
+    let e = refused_adapters(
+        &t,
+        &["plan", "--adapters", t.adapters_path().to_str().unwrap()],
+    );
+    assert!(e.contains("in both write and restore"), "{e}");
+}
+
+#[test]
+fn a_restore_tool_also_listed_as_a_read_tool_is_refused() {
+    let t = T::new("tool-read-restore");
+    let entry = format!(
+        r#"{{"program": "{}", "env": {}, "tools": {{"read": ["get_artifact", "db_write"], "restore": ["db_write"]}}}}"#,
+        fake(),
+        t.fake_env()
+    );
+    t.adapters(Some(&format!(
+        r#"{{"v": 1, "adapters": {{"claude": {entry}, "chatgpt": {entry}, "pages": {entry}}}}}"#
+    )));
+    let e = refused_adapters(
+        &t,
+        &["plan", "--adapters", t.adapters_path().to_str().unwrap()],
+    );
+    assert!(e.contains("in both read and restore"), "{e}");
+}
+
+#[test]
 fn an_adapters_file_given_as_a_relative_path_is_refused() {
     let t = T::new("file-relative");
     let e = refused_adapters(&t, &["plan", "--adapters", "../../cfg/adapters.json"]);

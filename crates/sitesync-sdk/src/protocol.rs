@@ -52,6 +52,7 @@ pub enum Op {
     Status,
     Publish,
     Pull,
+    Restore,
 }
 
 impl Op {
@@ -61,6 +62,7 @@ impl Op {
             Op::Status => "status",
             Op::Publish => "publish",
             Op::Pull => "pull",
+            Op::Restore => "restore",
         }
     }
     pub fn from_name(s: &str) -> Option<Op> {
@@ -69,6 +71,7 @@ impl Op {
             "status" => Some(Op::Status),
             "publish" => Some(Op::Publish),
             "pull" => Some(Op::Pull),
+            "restore" => Some(Op::Restore),
             _ => None,
         }
     }
@@ -243,6 +246,8 @@ pub enum Answer {
         host_id: String,
     },
     Page(Page),
+    /// How many rows the adapter says a restore wrote.
+    Restored(i64),
     Needs(Vec<Call>),
     /// `ok:false`, with the error text made printable.
     Failed(String),
@@ -697,6 +702,13 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                 files,
                 skipped,
             }))
+        }
+        Op::Restore => {
+            let o = keys(&last, &what, &["ok", "restored"], &["ok", "restored"])?;
+            match o["restored"] {
+                Value::Int(n) if n >= 0 => Ok(Answer::Restored(n)),
+                _ => Err(format!("{what}: restored is not a count")),
+            }
         }
     }
 }
