@@ -2708,3 +2708,109 @@ fn image_collection_on_adapter_with_files_passes_check() {
     let o = t.with(&["check"]);
     assert_eq!(code(&o), 0, "{}", out(&o));
 }
+
+#[test]
+fn pull_request_for_image_collection_names_images_and_have() {
+    let t = T::new("image-pull-have");
+    with_photos(&t);
+    // Rows git holds from claude, from chatgpt and from git; the same
+    // host id appears on two hosts. The files they name are made up:
+    // these rows never reach a rows check.
+    let hash = |c: char| c.to_string().repeat(64);
+    let mut rows = String::new();
+    for (host, hid, c) in [
+        ("claude", "r1-p2", 'b'),
+        ("claude", "r1-p1", 'a'),
+        ("chatgpt", "r9-p9", 'c'),
+        ("git", "r1-p3", 'd'),
+        ("chatgpt", "r1-p4", 'e'),
+    ] {
+        rows.push_str(&format!(
+            "{{\"host\":\"{host}\",\"host_id\":\"{hid}\",\"id\":\"{host}:{hid}\",\"photo\":\"{}.png\"}}\n",
+            hash(c)
+        ));
+    }
+    fs::write(t.site.join("data/photos.jsonl"), rows).unwrap();
+    t.commit("rows");
+    t.git(&["switch", "--quiet", "-c", "pull-rows"]);
+    let d = DESCRIBE.replacen(r#""agent":true"#, r#""agent":true,"files":true"#, 1);
+    t.script(vec![
+        rule(r#"{"op":"describe"}"#, &[&d]),
+        rule(
+            r#"{"op":"pull"}"#,
+            &[r#"{"ok":true,"cursor":null,"complete":true}"#],
+        ),
+    ]);
+    let o = t.with(&["pull", "--from", "claude", "--default-branch", "main"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let reqs = t.requests();
+    let of = |c: &str| -> Value {
+        reqs.iter()
+            .find(|r| get(r, "collection") == c)
+            .cloned()
+            .unwrap_or_else(|| panic!("no pull request for {c}: {reqs:?}"))
+    };
+    let Value::Obj(photos) = of("photos") else {
+        panic!()
+    };
+    assert_eq!(
+        photos.get("images"),
+        Some(&parse(r#"{"photo":1048576}"#)),
+        "{photos:?}"
+    );
+    assert_eq!(
+        photos.get("have"),
+        Some(&parse(r#"["r1-p1","r1-p2"]"#)),
+        "{photos:?}"
+    );
+    // A collection without an image field gets neither key.
+    for c in ["comments", "ratings"] {
+        let Value::Obj(r) = of(c) else { panic!() };
+        assert!(
+            !r.contains_key("images") && !r.contains_key("have"),
+            "{c}: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn pull_request_for_image_state_collection_names_images_without_have() {
+    let t = T::new("image-pull-state");
+    let m = MANIFEST.replacen(
+        r#""stars": {"type": "int", "min": 1, "max": 5}},"#,
+        r#""stars": {"type": "int", "min": 1, "max": 5}, "cover": {"type": "image"}},"#,
+        1,
+    );
+    assert_ne!(m, MANIFEST);
+    fs::write(t.site.join("sitesync.json"), m).unwrap();
+    t.commit("cover");
+    t.git(&["switch", "--quiet", "-c", "pull-rows"]);
+    let d = DESCRIBE.replacen(r#""agent":true"#, r#""agent":true,"files":true"#, 1);
+    t.script(vec![
+        rule(r#"{"op":"describe"}"#, &[&d]),
+        rule(
+            r#"{"op":"pull"}"#,
+            &[r#"{"ok":true,"cursor":null,"complete":true}"#],
+        ),
+    ]);
+    let o = t.with(&[
+        "pull",
+        "--from",
+        "claude",
+        "--collection",
+        "ratings",
+        "--default-branch",
+        "main",
+    ]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let reqs = t.requests();
+    let Some(Value::Obj(r)) = reqs.iter().find(|r| get(r, "collection") == "ratings") else {
+        panic!("{reqs:?}")
+    };
+    assert_eq!(
+        r.get("images"),
+        Some(&parse(r#"{"cover":2097152}"#)),
+        "{r:?}"
+    );
+    assert!(!r.contains_key("have"), "{r:?}");
+}
