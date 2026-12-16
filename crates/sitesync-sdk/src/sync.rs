@@ -6,15 +6,17 @@
 //! writes the rows files, all together.
 
 use crate::agent::{self, Ctx, Loaded, Pending, Resumed, Stop};
+use crate::files;
 use crate::git::{Git, refuse_default_branch};
 use crate::json::{self, Value};
 use crate::manifest::{Access, Collection, Kind, Type};
 use crate::protocol::{
-    self, Answer, MAX_PAGES, MAX_PULL_BYTES, MAX_ROWS, kind_name, obj, row_to_input,
+    self, Answer, MAX_PAGES, MAX_PULL_BYTES, MAX_ROWS, Skipped, kind_name, obj, row_to_input,
 };
 use crate::publish::{self, ApplyReport, Plan, pull_collections, request};
 use crate::record;
 use crate::site::{self, PullReport, Site, quoted};
+use crate::text::printable;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -23,15 +25,26 @@ pub struct AdapterPull<'a> {
     pub copy: &'a str,
     pub collection: Option<&'a str>,
     pub allow_removal: bool,
+    /// Accept a pull that adds more than [`MAX_NEW_FILES`] files or
+    /// [`MAX_NEW_FILE_BYTES`] bytes of files.
+    pub allow_large_files: bool,
     pub default_branch: Option<&'a str>,
 }
+
+/// The most new files one pull may add without `--allow-large-files`.
+pub const MAX_NEW_FILES: usize = 200;
+/// The most bytes of new files, as sent, one pull may add without
+/// `--allow-large-files`.
+pub const MAX_NEW_FILE_BYTES: usize = 64 << 20;
 
 /// The result of a pull through an adapter.
 #[derive(Default)]
 pub struct AdapterPullReport {
     pub reports: Vec<PullReport>,
-    /// Collections left unchanged, and why.
+    /// Collections left unchanged, rows the adapter skipped, and why.
     pub notes: Vec<String>,
+    /// File lines no row named, which were not written.
+    pub ignored_files: usize,
 }
 
 /// The rows of one collection gathered so far.
@@ -40,6 +53,71 @@ struct Gathered {
     rows: Vec<Value>,
     bytes: usize,
     complete: bool,
+    skipped: Vec<Skipped>,
+}
+
+/// A file the adapter sent, kept by its `ref` until the pull ends.
+#[derive(Clone)]
+struct Held {
+    sha256: String,
+    bytes: Vec<u8>,
+}
+
+/// The order file that lists the files gathered so far, one
+/// `{"ref","sha256"}` line each; each file's bytes are in `pulled-<sha256>`.
+const PULLED_FILES: &str = "pulled-files.jsonl";
+
+fn pulled_file(sha256: &str) -> String {
+    format!("pulled-{sha256}")
+}
+
+fn skipped_file(name: &str) -> String {
+    format!("skipped-{name}.jsonl")
+}
+
+fn encode_skipped(skipped: &[Skipped]) -> Vec<u8> {
+    let mut s = String::new();
+    for k in skipped {
+        json::write(
+            &obj([
+                ("id", Value::Str(k.id.clone())),
+                ("reason", Value::Str(k.reason.clone())),
+            ]),
+            &mut s,
+        );
+        s.push('\n');
+    }
+    s.into_bytes()
+}
+
+/// The value of key `k` in an object.
+fn key<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
+    match v {
+        Value::Obj(o) => o.get(k),
+        _ => None,
+    }
+}
+
+fn decode_skipped(bytes: &[u8]) -> Result<Vec<Skipped>, String> {
+    let bad = || "a saved skipped list is malformed".to_string();
+    let text = std::str::from_utf8(bytes).map_err(|_| bad())?;
+    text.split('\n')
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let v = json::parse(l, json::LIMITS)?;
+            match (key(&v, "id"), key(&v, "reason")) {
+                (Some(Value::Str(id)), Some(Value::Str(reason)))
+                    if protocol::valid_host_id(id.as_str()) =>
+                {
+                    Ok(Skipped {
+                        id: id.clone(),
+                        reason: reason.clone(),
+                    })
+                }
+                _ => Err(bad()),
+            }
+        })
+        .collect()
 }
 
 fn rows_file(name: &str) -> String {
@@ -74,6 +152,8 @@ struct PullState {
     seen: Vec<String>,
     pages: usize,
     gathered: BTreeMap<String, Gathered>,
+    /// Every file sent so far in this pull, by `ref`.
+    files: BTreeMap<String, Held>,
 }
 
 impl PullState {
@@ -103,6 +183,7 @@ impl PullState {
                 ),
             ),
             ("allow_removal", Value::Bool(p.allow_removal)),
+            ("allow_large_files", Value::Bool(p.allow_large_files)),
             (
                 "default_branch",
                 p.default_branch
@@ -112,10 +193,28 @@ impl PullState {
     }
 
     fn files(&self) -> Vec<(String, Vec<u8>)> {
-        self.gathered
-            .iter()
-            .map(|(k, g)| (rows_file(k), encode(&g.rows)))
-            .collect()
+        let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+        for (k, g) in &self.gathered {
+            out.push((rows_file(k), encode(&g.rows)));
+            out.push((skipped_file(k), encode_skipped(&g.skipped)));
+        }
+        let mut index = String::new();
+        let mut seen = BTreeSet::new();
+        for (r, h) in &self.files {
+            json::write(
+                &obj([
+                    ("ref", Value::Str(r.clone())),
+                    ("sha256", Value::Str(h.sha256.clone())),
+                ]),
+                &mut index,
+            );
+            index.push('\n');
+            if seen.insert(h.sha256.clone()) {
+                out.push((pulled_file(&h.sha256), h.bytes.clone()));
+            }
+        }
+        out.push((PULLED_FILES.to_string(), index.into_bytes()));
+        out
     }
 
     fn from_order(l: &Loaded) -> Result<PullState, String> {
@@ -147,9 +246,34 @@ impl PullState {
                         bytes: bytes.len(),
                         rows: decode(&bytes)?,
                         complete: *v == Value::Bool(true),
+                        skipped: decode_skipped(&l.file(&skipped_file(k))?)?,
                     },
                 );
             }
+        }
+        let mut held = BTreeMap::new();
+        let index = l.file(PULLED_FILES)?;
+        let index = std::str::from_utf8(&index).map_err(|_| bad())?;
+        for line in index.split('\n').filter(|x| !x.is_empty()) {
+            let v = json::parse(line, json::LIMITS)?;
+            let (Some(Value::Str(r)), Some(Value::Str(sha))) = (key(&v, "ref"), key(&v, "sha256"))
+            else {
+                return Err(bad());
+            };
+            if !protocol::valid_host_id(r) || !files::is_sha256_hex(sha) {
+                return Err(bad());
+            }
+            let bytes = l.file(&pulled_file(sha))?;
+            if files::sha256_hex(&bytes) != *sha {
+                return Err(bad());
+            }
+            held.insert(
+                r.clone(),
+                Held {
+                    sha256: sha.clone(),
+                    bytes,
+                },
+            );
         }
         Ok(PullState {
             names: strs("collections")?,
@@ -161,17 +285,20 @@ impl PullState {
             seen: strs("seen")?,
             pages: int("pages")?,
             gathered,
+            files: held,
         })
     }
 }
 
-/// The options a pull order was started with.
-pub fn pull_options(progress: &Value) -> (bool, Option<String>) {
+/// The options a pull order was started with: `--allow-removal`,
+/// `--allow-large-files` and the default branch.
+pub fn pull_options(progress: &Value) -> (bool, bool, Option<String>) {
     let Value::Obj(o) = progress else {
-        return (false, None);
+        return (false, false, None);
     };
     (
         o.get("allow_removal") == Some(&Value::Bool(true)),
+        o.get("allow_large_files") == Some(&Value::Bool(true)),
         match o.get("default_branch") {
             Some(Value::Str(b)) => Some(b.clone()),
             _ => None,
@@ -267,6 +394,7 @@ pub fn pull(
                     seen: Vec::new(),
                     pages: 0,
                     gathered: BTreeMap::new(),
+                    files: BTreeMap::new(),
                 },
                 None,
             )
@@ -309,9 +437,37 @@ pub fn pull(
             if st.pages > MAX_PAGES {
                 return Err(Stop::Failed(format!("{name}: more than {MAX_PAGES} pages")));
             }
+            for f in page.files {
+                match st.files.get(&f.reference) {
+                    Some(h) if h.sha256 != f.sha256 => {
+                        return Err(Stop::Failed(format!(
+                            "{name}: the adapter sent ref {} twice with different bytes; nothing was written",
+                            f.reference
+                        )));
+                    }
+                    Some(_) => {}
+                    None => {
+                        let total: usize =
+                            st.files.values().map(|h| h.bytes.len()).sum::<usize>() + f.bytes.len();
+                        if total > MAX_PULL_BYTES {
+                            return Err(Stop::Failed(format!(
+                                "{name}: the adapter sent more than {MAX_PULL_BYTES} bytes of files; nothing was written"
+                            )));
+                        }
+                        st.files.insert(
+                            f.reference,
+                            Held {
+                                sha256: f.sha256,
+                                bytes: f.bytes,
+                            },
+                        );
+                    }
+                }
+            }
             let g = st.gathered.get_mut(&name).expect("inserted above");
             g.bytes += page.bytes;
             g.rows.extend(page.rows);
+            g.skipped.extend(page.skipped);
             if g.rows.len() > MAX_ROWS || g.bytes > MAX_PULL_BYTES {
                 return Err(Stop::Failed(format!(
                     "{name}: the host returned more than {MAX_ROWS} rows or {MAX_PULL_BYTES} bytes; nothing was written"
@@ -338,8 +494,11 @@ pub fn pull(
         st.seen.clear();
         st.pages = 0;
     }
+    let mut report = AdapterPullReport {
+        ignored_files: check_files(site, &st, p.allow_large_files)?,
+        ..AdapterPullReport::default()
+    };
     let mut prepared = Vec::new();
-    let mut report = AdapterPullReport::default();
     for name in &st.names {
         let col = &site.manifest.collections[name];
         let g = &st.gathered[name];
@@ -348,6 +507,13 @@ pub fn pull(
                 "{name}: unchanged; the adapter did not say its read of this state collection was complete"
             ));
             continue;
+        }
+        for k in &g.skipped {
+            report.notes.push(format!(
+                "{name}: the adapter skipped row {}: {}",
+                k.id,
+                printable(&k.reason)
+            ));
         }
         let input: Vec<Value> = g.rows.iter().map(|r| row_to_input(r, col)).collect();
         prepared.push(site::prepare(
@@ -361,6 +527,58 @@ pub fn pull(
     }
     report.reports = site::write_prepared(site, prepared)?;
     Ok(report)
+}
+
+/// The refs the gathered rows name in an `image` field.
+fn named_refs(site: &Site, st: &PullState) -> BTreeSet<String> {
+    let mut named = BTreeSet::new();
+    for (name, g) in &st.gathered {
+        let Some(col) = site.manifest.collections.get(name) else {
+            continue;
+        };
+        for row in &g.rows {
+            let Some(Value::Obj(fields)) = key(row, "fields") else {
+                continue;
+            };
+            for (f, field) in &col.fields {
+                if let (Type::Image { .. }, Some(Value::Str(r))) = (&field.ty, fields.get(f)) {
+                    named.insert(r.clone());
+                }
+            }
+        }
+    }
+    named
+}
+
+/// Bound the files a pull adds, and count the file lines no row names.
+/// A named file is new unless its rebuilt form is already in `data/files/`;
+/// one that cannot be rebuilt counts as new.
+fn check_files(site: &Site, st: &PullState, allow_large: bool) -> Result<usize, Stop> {
+    let named = named_refs(site, st);
+    let ignored = st.files.keys().filter(|r| !named.contains(*r)).count();
+    let dir = site.dir.join("data").join("files");
+    let mut new = BTreeSet::new();
+    let mut new_bytes = 0usize;
+    for (r, h) in &st.files {
+        if !named.contains(r) || new.contains(&h.sha256) {
+            continue;
+        }
+        let held = files::rebuild_image(&h.bytes).is_ok_and(|(kind, rebuilt)| {
+            let file = format!("{}.{}", files::sha256_hex(&rebuilt), kind.extension());
+            std::fs::symlink_metadata(dir.join(file)).is_ok_and(|m| m.is_file())
+        });
+        if !held {
+            new.insert(h.sha256.clone());
+            new_bytes += h.bytes.len();
+        }
+    }
+    if !allow_large && (new.len() > MAX_NEW_FILES || new_bytes > MAX_NEW_FILE_BYTES) {
+        return Err(Stop::Failed(format!(
+            "the adapter sent {} new files, {new_bytes} bytes; a pull adds at most {MAX_NEW_FILES} files and {MAX_NEW_FILE_BYTES} bytes without --allow-large-files; nothing was written",
+            new.len()
+        )));
+    }
+    Ok(ignored)
 }
 
 /// `check --adapters`: ask each copy's adapter to describe itself and
@@ -458,7 +676,7 @@ pub fn resume(
                 .map(ResumeDone::Apply)
         }
         ("pull", Resumed::Ready(p)) => {
-            let (allow_removal, branch) = pull_options(&p.progress);
+            let (allow_removal, allow_large_files, branch) = pull_options(&p.progress);
             let copy = p.copy.clone();
             pull(
                 ctx,
@@ -467,6 +685,7 @@ pub fn resume(
                     copy: &copy,
                     collection: None,
                     allow_removal,
+                    allow_large_files,
                     default_branch: branch.as_deref(),
                 },
                 Some((&loaded, p)),

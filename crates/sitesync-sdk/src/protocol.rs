@@ -1,7 +1,8 @@
 //! The messages between the core and a host adapter.
 //!
 //! The core writes one request line to the adapter and reads its answer:
-//! zero or more `{"row": …}` lines for a `pull`, then exactly one line with
+//! zero or more `{"row": …}`, `{"file": …}` and `{"skipped": …}` lines for
+//! a `pull`, then exactly one line with
 //! an `ok` key, then nothing. Every line is one JSON object read with the
 //! strict reader, and a key the protocol does not define is an error. Every
 //! text an adapter supplies is treated as hostile: an address or a host id
@@ -206,6 +207,30 @@ pub struct Page {
     pub bytes: usize,
     pub cursor: Option<String>,
     pub complete: bool,
+    /// The files the adapter sent, each already decoded and checked
+    /// against its `sha256`.
+    pub files: Vec<PulledFile>,
+    /// The rows the adapter skipped, and why.
+    pub skipped: Vec<Skipped>,
+}
+
+/// A `{"file":{"ref","sha256","base64"}}` line: the bytes of the host asset
+/// `ref`, decoded and checked against `sha256`. Neither `ref` nor `sha256`
+/// ever builds a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PulledFile {
+    pub reference: String,
+    pub sha256: String,
+    pub bytes: Vec<u8>,
+}
+
+/// A `{"skipped":{"id","reason"}}` line: a row the adapter left out, such
+/// as one whose asset is missing or too large, without making the read
+/// incomplete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    pub id: String,
+    pub reason: String,
 }
 
 /// A checked answer.
@@ -300,6 +325,48 @@ pub fn check_row(v: &Value) -> Result<(), String> {
     }
 }
 
+/// Check a file line's object and decode its bytes.
+fn read_file(v: &Value, at: &str) -> Result<PulledFile, String> {
+    let what = format!("{at}: the file");
+    let o = keys(
+        v,
+        &what,
+        &["ref", "sha256", "base64"],
+        &["ref", "sha256", "base64"],
+    )?;
+    let reference = text(o, "ref", &what)?;
+    if !valid_host_id(reference) {
+        return Err(format!("{what}: the ref is not [A-Za-z0-9._:-]{{1,200}}"));
+    }
+    let sha256 = text(o, "sha256", &what)?;
+    let base64 = text(o, "base64", &what)?;
+    let bytes = crate::files::decode_checked(base64, sha256)
+        .map_err(|e| format!("{what} {}: {e}", reference))?;
+    Ok(PulledFile {
+        reference: reference.to_string(),
+        sha256: sha256.to_string(),
+        bytes,
+    })
+}
+
+/// Check a skipped line's object.
+fn read_skipped(v: &Value, at: &str) -> Result<Skipped, String> {
+    let what = format!("{at}: the skipped row");
+    let o = keys(v, &what, &["id", "reason"], &["id", "reason"])?;
+    let id = text(o, "id", &what)?;
+    if !valid_host_id(id) {
+        return Err(format!("{what}: the id is not [A-Za-z0-9._:-]{{1,200}}"));
+    }
+    let reason = text(o, "reason", &what)?;
+    if reason.len() > MAX_ERROR {
+        return Err(format!("{what}: the reason is over {MAX_ERROR} bytes"));
+    }
+    Ok(Skipped {
+        id: id.to_string(),
+        reason: reason.to_string(),
+    })
+}
+
 /// Map a checked pull row to the merge's input: `id` stays `id` (the merge
 /// makes it the host id), `at` becomes `created_at`, the author's id and
 /// name become `author_id` and `author_name`, and `fields` gives the
@@ -350,6 +417,8 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
     let body = out.strip_suffix(b"\n").unwrap_or(out);
     let lines: Vec<&[u8]> = body.split(|b| *b == b'\n').collect();
     let mut rows = Vec::new();
+    let mut files = Vec::new();
+    let mut skipped = Vec::new();
     let mut bytes = 0usize;
     let mut last: Option<Value> = None;
     for (n, line) in lines.iter().enumerate() {
@@ -371,13 +440,25 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
         if last.is_some() {
             return Err(format!("{at}: output after the ok line"));
         }
-        if !o.contains_key("row") {
-            return Err(format!("{at}: neither a row nor an ok line"));
-        }
+        let kind = ["row", "file", "skipped"]
+            .into_iter()
+            .find(|k| o.contains_key(*k))
+            .ok_or_else(|| format!("{at}: neither a row, a file, a skipped row nor an ok line"))?;
         if op != Op::Pull {
-            return Err(format!("{at}: a row in the answer to {}", op.name()));
+            return Err(format!(
+                "{at}: a {kind} line in the answer to {}",
+                op.name()
+            ));
         }
-        let o = keys(&v, &at, &["row"], &["row"])?;
+        let o = keys(&v, &at, &[kind], &[kind])?;
+        if kind == "file" {
+            files.push(read_file(&o["file"], &at)?);
+            continue;
+        }
+        if kind == "skipped" {
+            skipped.push(read_skipped(&o["skipped"], &at)?);
+            continue;
+        }
         check_row(&o["row"]).map_err(|e| format!("{at}: {e}"))?;
         bytes += line.len() + 1;
         rows.push(o["row"].clone());
@@ -613,6 +694,8 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                 bytes,
                 cursor,
                 complete,
+                files,
+                skipped,
             }))
         }
     }

@@ -83,6 +83,7 @@ Options:
   --complete                 The rows file is everything the host holds; needed for a
                              state collection
   --allow-removal            Accept a read that removes more than half of the host's rows
+  --allow-large-files        Accept a pull that adds more than 200 files or 64 MiB of files
   --default-branch <NAME>    The default branch [default: refs/remotes/origin/HEAD]
   --adapters <FILE>          The adapters file [default: $XDG_CONFIG_HOME/sitesync/adapters.json,
                              then ~/.config/sitesync/adapters.json]
@@ -375,6 +376,9 @@ fn print_adapter_pull(r: &AdapterPullReport) {
     for n in &r.notes {
         println!("{}", printable(n));
     }
+    if r.ignored_files > 0 {
+        println!("ignored file lines that no row names: {}", r.ignored_files);
+    }
 }
 
 fn print_plan(site: &Site, p: &Plan, out: &Path) {
@@ -453,6 +457,7 @@ struct PullArgs {
     file: Option<PathBuf>,
     complete: bool,
     allow_removal: bool,
+    allow_large_files: bool,
     default_branch: Option<String>,
 }
 
@@ -495,6 +500,7 @@ fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
             copy: &a.copy,
             collection: a.collection.as_deref(),
             allow_removal: a.allow_removal,
+            allow_large_files: a.allow_large_files,
             default_branch: a.default_branch.as_deref(),
         },
         None,
@@ -679,6 +685,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
     let (mut host, mut collection, mut out, mut branch, mut adapters, mut timeout) =
         (None, None, None, None, None, None);
     let (mut complete, mut allow_removal, mut detailed, mut failed) = (false, false, false, false);
+    let mut allow_large_files = false;
     let mut used_adapters = false;
     let mut only: Vec<String> = Vec::new();
     let mut state: Option<PathBuf> = None;
@@ -691,6 +698,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
             "--collection" if c == "pull" => collection = Some(val()?),
             "--complete" if c == "pull" => complete = true,
             "--allow-removal" if c == "pull" => allow_removal = true,
+            "--allow-large-files" if c == "pull" => allow_large_files = true,
             "--default-branch" if matches!(c, "pull" | "apply" | "resume") => branch = Some(val()?),
             "--out" if c == "plan" => out = Some(PathBuf::from(val()?)),
             "--detailed-exitcode" if c == "plan" => detailed = true,
@@ -797,6 +805,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
                     file,
                     complete,
                     allow_removal,
+                    allow_large_files,
                     default_branch: branch,
                 },
                 opts,
