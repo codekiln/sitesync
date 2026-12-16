@@ -106,3 +106,43 @@ pub fn decode_checked(base64: &str, sha256: &str) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
+
+/// The image types the core accepts for an uploaded file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageKind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
+
+impl ImageKind {
+    /// The extension a file of this type is written with.
+    pub fn extension(self) -> &'static str {
+        match self {
+            ImageKind::Png => "png",
+            ImageKind::Jpeg => "jpg",
+            ImageKind::Gif => "gif",
+            ImageKind::Webp => "webp",
+        }
+    }
+}
+
+/// Recognizes a file's type from its first bytes alone: the PNG signature,
+/// the JPEG start-of-image marker followed by the first byte of a marker,
+/// `GIF87a` or `GIF89a`, or a RIFF header whose form type is `WEBP`. Whatever
+/// type a host or a row reports is ignored. Every other file is refused, SVG
+/// and HTML included.
+pub fn image_kind(bytes: &[u8]) -> Result<ImageKind, String> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Ok(ImageKind::Png)
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Ok(ImageKind::Jpeg)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Ok(ImageKind::Gif)
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Ok(ImageKind::Webp)
+    } else {
+        Err("file does not begin with the signature of PNG, JPEG, GIF or WebP".to_string())
+    }
+}
