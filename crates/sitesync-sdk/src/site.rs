@@ -419,6 +419,17 @@ fn check_rows(
         for k in ["id", "host", "host_id"] {
             body.remove(k);
         }
+        // An author id that breaks the rule gets its own report; `clean`
+        // drops it, so the comparison below leaves it out.
+        if let Some(a) = body.get("author_id")
+            && !matches!(a, Value::Str(t) if merge::author_id(t))
+        {
+            problems.push(format!(
+                "{name}: row {}: author_id is not 1 to 128 letters, digits, _ or -",
+                quoted(&id)
+            ));
+            body.remove("author_id");
+        }
         match merge::clean(&body, col) {
             Ok(c) if c == body => {}
             Ok(_) => problems.push(format!(
