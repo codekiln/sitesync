@@ -3283,10 +3283,7 @@ fn skipped_state_row_keeps_its_git_version() {
     };
     assert_eq!(line("a3"), old("a3"));
     assert_eq!(line("a4"), old("a4"));
-    assert!(
-        line("a1").contains(&format!(r#""caption":"changed""#)),
-        "{text}"
-    );
+    assert!(line("a1").contains(r#""caption":"changed""#), "{text}");
     assert!(line("a1").contains(&new_name), "{text}");
     assert!(line("a2").contains(r#""caption":"changed""#), "{text}");
     assert!(!out(&o).contains("\n- "), "{}", out(&o));
