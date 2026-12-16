@@ -104,7 +104,7 @@ Three models reviewed the first draft: a Fable 5.2 subagent, GPT 6.2 Sol through
 | Symbolic links at `data`, swapped folders, partial writes, an existing file with other bytes. | GPT, Gemini | Check every folder from the site root; temporary file and rename; exit 2 on a mismatched or non-regular existing entry. |
 | Restore leaves image rows out, so a later pull deletes them from git. | Fable, GPT, Gemini | Image rows are restored by file name; `pull` accepts a value naming a file git holds. |
 | `pull` never deletes files, so a removed photo stays published and `check` fails. | Fable, GPT | `pull` removes files no row names; the build copies only named files. |
-| `write` on an image collection for a copy whose adapter lacks `files` passes silently. | Fable, Gemini | `check --adapters`, `plan` and `pull` exit 2. |
+| `write` on an image collection for a copy whose adapter lacks `files` passes silently. | Fable, Gemini | `check --adapters` reports it, and `plan` and `pull` exit 2. |
 | More than 50 documents need several `db_write` calls; one key for all is wrong. | GPT, Fable, Gemini | Batches of 50 with a key per batch; a stopped restore resumes from the same plan. |
 | The pull and restore requests lacked the inputs the adapter needs. | Gemini | `images` and `have` on pull; `v`, `record` and `key` on restore. |
 | A page could build an image address from a live value. | Fable | `sitesync.js` builds `files/<name>` only from the hash form and shows nothing for an address. |

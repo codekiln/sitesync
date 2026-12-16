@@ -397,3 +397,31 @@ fn a_status_build_that_is_not_true_or_false_is_refused() {
         assert!(e.contains("status_build"), "{bad}: {e}");
     }
 }
+
+// ---------- files and restore in a describe answer ----------
+
+#[test]
+fn an_adapter_without_files_or_restore_serves_neither() {
+    let Answer::Describe(d) = describe_with("").unwrap() else {
+        panic!()
+    };
+    assert!(!d.files && !d.restore);
+    let Answer::Describe(d) = describe_with(r#","files":true,"restore":true"#).unwrap() else {
+        panic!()
+    };
+    assert!(d.files && d.restore);
+    let Answer::Describe(d) = describe_with(r#","files":true,"restore":false"#).unwrap() else {
+        panic!()
+    };
+    assert!(d.files && !d.restore);
+}
+
+#[test]
+fn a_files_or_restore_that_is_not_true_or_false_is_refused() {
+    for key in ["files", "restore"] {
+        for bad in [r#""yes""#, "1", "null", "[true]", "{}"] {
+            let e = describe_with(&format!(r#","{key}":{bad}"#)).unwrap_err();
+            assert!(e.contains(key), "{key} {bad}: {e}");
+        }
+    }
+}

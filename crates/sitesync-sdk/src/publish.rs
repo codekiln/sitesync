@@ -96,10 +96,52 @@ pub fn feature_problems(site: &Site, copy: &str, d: &Describe) -> Vec<String> {
     problems
 }
 
-/// Refuse a copy whose adapter cannot serve every feature it uses.
+/// Every collection with an `image` field on which the manifest gives
+/// `copy` write access, when the copy's adapter does not say `files`: a
+/// pull through that adapter could bring rows naming files it cannot send.
+pub fn image_problems(site: &Site, copy: &str, d: &Describe) -> Vec<String> {
+    if d.files {
+        return Vec::new();
+    }
+    let mut problems = Vec::new();
+    for (name, col) in &site.manifest.collections {
+        if col.on.get(copy) != Some(&Access::Write) {
+            continue;
+        }
+        if let Some((field, _)) = col
+            .fields
+            .iter()
+            .find(|(_, f)| matches!(f.ty, crate::manifest::Type::Image { .. }))
+        {
+            problems.push(format!(
+                "{name}: the manifest gives {copy} write access to image field {field}, but its adapter does not send files; give {copy} link or none for {name}"
+            ));
+        }
+    }
+    problems
+}
+
+/// Refuse a pull from `copy` when its adapter cannot send the files of an
+/// image collection the copy writes.
+pub fn refuse_without_files(ctx: &mut Ctx, copy: &str) -> Result<(), String> {
+    let d = ctx.describe(copy)?;
+    let problems = image_problems(ctx.site, copy, &d);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{copy}: nothing was pulled: {}",
+            problems.join("; ")
+        ))
+    }
+}
+
+/// Refuse a copy whose adapter cannot serve every feature it uses, or
+/// cannot send the files of an image collection it writes.
 fn refuse_unserved(ctx: &mut Ctx, copy: &str) -> Result<(), String> {
     let d = ctx.describe(copy)?;
-    let problems = feature_problems(ctx.site, copy, &d);
+    let mut problems = feature_problems(ctx.site, copy, &d);
+    problems.extend(image_problems(ctx.site, copy, &d));
     if problems.is_empty() {
         Ok(())
     } else {

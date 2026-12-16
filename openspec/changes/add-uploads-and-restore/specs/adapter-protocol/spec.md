@@ -2,12 +2,12 @@
 
 ### Requirement: describe says whether a host serves files and restore
 
-The `describe` answer SHALL accept optional boolean keys `files` and `restore`, each false when absent. `check --adapters`, `plan` and `pull` SHALL exit 2 when a copy has `write` access to a collection with an `image` field and its adapter does not set `files`. The core SHALL send a `restore` request only to an adapter that sets `restore`.
+The `describe` answer SHALL accept optional boolean keys `files` and `restore`, each false when absent. When a copy has `write` access to a collection with an `image` field and its adapter does not set `files`, `check --adapters` SHALL report a problem and exit 1, as it does for every other difference between the manifest and an adapter, and `plan` and `pull` SHALL exit 2. The core SHALL send a `restore` request only to an adapter that sets `restore`.
 
 #### Scenario: An image collection on a copy whose adapter cannot read files
 
 - **WHEN** `photos` has an `image` field, the `chatgpt` copy's access is `write`, and the ChatGPT adapter's `describe` has no `files: true`
-- **THEN** `plan` exits 2 and says to give that copy `link` or `none`
+- **THEN** `plan` and `pull --from chatgpt` exit 2 and say to give that copy `link` or `none`, and `check --adapters` reports the same problem and exits 1
 
 ### Requirement: A pull request names the image fields
 
