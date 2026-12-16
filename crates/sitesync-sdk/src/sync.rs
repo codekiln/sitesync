@@ -189,6 +189,7 @@ pub fn pull(
     let site = ctx.site;
     refuse_default_branch(git, p.default_branch, "pull")?;
     site::check_host(&site.manifest, p.copy)?;
+    publish::refuse_without_files(ctx, p.copy)?;
     let (mut st, mut pend) = match resumed {
         Some((l, pending)) => (
             PullState::from_order(l)?,
@@ -318,7 +319,8 @@ pub fn pull(
 
 /// `check --adapters`: ask each copy's adapter to describe itself and
 /// compare what it supports with the access the manifest declares, and the
-/// abilities it serves with every feature the manifest gives it as `use`.
+/// abilities it serves with every feature the manifest gives it as `use`,
+/// and whether it sends files for every image collection the copy writes.
 pub fn check_adapters(ctx: &mut Ctx) -> Vec<String> {
     let m = &ctx.site.manifest;
     let mut problems = Vec::new();
@@ -351,6 +353,7 @@ pub fn check_adapters(ctx: &mut Ctx) -> Vec<String> {
     for copy in &m.copies {
         if let Ok(d) = ctx.describe(copy) {
             problems.extend(publish::feature_problems(ctx.site, copy, &d));
+            problems.extend(publish::image_problems(ctx.site, copy, &d));
         }
     }
     problems

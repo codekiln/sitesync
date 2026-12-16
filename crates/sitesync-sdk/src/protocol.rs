@@ -134,6 +134,13 @@ pub struct Describe {
     /// folder that holds it, and `digest`, its build digest. `false` when
     /// the answer has no `status_build` key.
     pub status_build: bool,
+    /// Whether `pull` sends the files an `image` field names. `false` when
+    /// the answer has no `files` key; a copy with `write` on a collection
+    /// that has an `image` field is then refused.
+    pub files: bool,
+    /// Whether the adapter takes a `restore` request. `false` when the
+    /// answer has no `restore` key; the core then sends none.
+    pub restore: bool,
 }
 
 impl Describe {
@@ -433,6 +440,8 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                     "abilities",
                     "checks_from",
                     "status_build",
+                    "files",
+                    "restore",
                 ],
                 &["ok", "versions", "publish", "access", "agent"],
             )?;
@@ -512,11 +521,14 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err(format!("{what}: checks_from is not true or false")),
             };
-            let status_build = match o.get("status_build") {
-                None => false,
-                Some(Value::Bool(b)) => *b,
-                Some(_) => return Err(format!("{what}: status_build is not true or false")),
+            let flag = |k: &str| match o.get(k) {
+                None => Ok(false),
+                Some(Value::Bool(b)) => Ok(*b),
+                Some(_) => Err(format!("{what}: {k} is not true or false")),
             };
+            let status_build = flag("status_build")?;
+            let files = flag("files")?;
+            let restore = flag("restore")?;
             Ok(Answer::Describe(Describe {
                 versions,
                 publish: publish.to_string(),
@@ -526,6 +538,8 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                 abilities,
                 checks_from,
                 status_build,
+                files,
+                restore,
             }))
         }
         Op::Status => match o.get("live") {

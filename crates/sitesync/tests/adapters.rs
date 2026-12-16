@@ -2634,3 +2634,77 @@ fn a_plan_resumed_after_its_build_changed_is_refused() {
         out(&o)
     );
 }
+
+// ---------- files: an image collection needs an adapter that sends files ----------
+
+/// The test manifest with a `photos` collection that has an `image` field
+/// and that only the `claude` copy writes.
+fn with_photos(t: &T) {
+    let photos = r#""photos": {
+      "kind": "append", "reach": "git",
+      "fields": {"photo": {"type": "image", "required": true, "max_bytes": 1048576},
+                 "caption": {"type": "text", "max": 200}},
+      "on": {"claude": "write", "chatgpt": {"link": "claude", "reason": "Photos are uploaded on Claude."}, "pages": {"none": true, "reason": "A page cannot take an upload."}}
+    },
+    "comments": {"#;
+    let m = MANIFEST.replacen(r#""comments": {"#, photos, 1);
+    fs::write(t.site.join("sitesync.json"), m).unwrap();
+    t.commit("photos");
+}
+
+#[test]
+fn image_collection_on_adapter_without_files_is_refused() {
+    let t = T::new("image-without-files");
+    with_photos(&t);
+    for c in COPIES {
+        t.dist(c, "a");
+    }
+    t.script(vec![]);
+    let o = t.with(&["check"]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    let text = out(&o);
+    assert!(
+        text.contains("photos: the manifest gives claude write access to image field photo, but its adapter does not send files; give claude link or none for photos"),
+        "{text}"
+    );
+    assert!(!text.contains("gives chatgpt"), "{text}");
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("claude: nothing was planned or published"),
+        "{}",
+        out(&o)
+    );
+    assert!(
+        out(&o).contains("give claude link or none for photos"),
+        "{}",
+        out(&o)
+    );
+    assert!(!t.plan_file().exists());
+    t.git(&["switch", "--quiet", "-c", "pull-rows"]);
+    let o = t.with(&["pull", "--from", "claude", "--default-branch", "main"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("claude: nothing was pulled"),
+        "{}",
+        out(&o)
+    );
+    assert!(t.requests().is_empty(), "{:?}", t.requests());
+    // A pull from a copy that only links to the image collection goes on.
+    t.script(vec![rule(
+        r#"{"op":"pull"}"#,
+        &[r#"{"ok":true,"cursor":null,"complete":true}"#],
+    )]);
+    let o = t.with(&["pull", "--from", "chatgpt", "--default-branch", "main"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+}
+
+#[test]
+fn image_collection_on_adapter_with_files_passes_check() {
+    let t = T::new("image-with-files");
+    with_photos(&t);
+    let d = DESCRIBE.replacen(r#""agent":true"#, r#""agent":true,"files":true"#, 1);
+    t.script(vec![rule(r#"{"op":"describe"}"#, &[&d])]);
+    let o = t.with(&["check"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+}
