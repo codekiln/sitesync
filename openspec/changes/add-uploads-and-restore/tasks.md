@@ -4,7 +4,7 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 
 ## 1. The image field type and author ids
 
-- [ ] 1.1 Add `Type::Image { max_bytes }` to `manifest.rs`, with the 2 MiB default and 4 MiB cap, and refuse an `image` field in a `reach: host` collection or on a copy with `form` access; verify with `image_max_bytes_above_cap_is_refused`, `image_field_through_a_form_is_refused` and `image_field_kept_on_host_is_refused`.
+- [x] 1.1 Add `Type::Image { max_bytes }` to `manifest.rs`, with the 2 MiB default and 4 MiB cap, and refuse an `image` field in a `reach: host` collection or on a copy with `form` access; verify with `image_max_bytes_above_cap_is_refused`, `image_field_through_a_form_is_refused` and `image_field_kept_on_host_is_refused`.
 - [ ] 1.2 Check an `image` value in a git row as `<64 hex>.<png|jpg|gif|webp>` in `site.rs`; verify with `image_value_shaped_like_a_path_is_reported` and `image_value_holding_an_address_is_reported`.
 - [ ] 1.3 Keep `author_id` only when it matches `[A-Za-z0-9_-]{1,128}` in `pull`, and report one that breaks it in `check`; verify with `author_id_shaped_like_a_path_is_dropped` and `hand_written_author_id_with_slash_is_reported`.
 - [ ] 1.4 Document the `image` type, `max_bytes` and the author-id rule in `docs/manifest.md` and `docs/rows.md`; verify the example manifest passes `sitesync check`.

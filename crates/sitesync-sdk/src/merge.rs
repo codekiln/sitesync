@@ -59,6 +59,19 @@ fn raw_empty(v: Option<&Value>) -> bool {
     matches!(v, None | Some(Value::Null)) || matches!(v, Some(Value::Str(s)) if s.is_empty())
 }
 
+/// Whether `t` is `<64 lowercase hex>.<png|jpg|gif|webp>`, the only form
+/// an `image` value takes in git.
+pub fn image_name(t: &str) -> bool {
+    let Some((hash, ext)) = t.split_once('.') else {
+        return false;
+    };
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && matches!(ext, "png" | "jpg" | "gif" | "webp")
+}
+
 /// A row with only its declared fields, checked, and no email.
 pub fn clean(row: &Row, col: &Collection) -> Result<Row, String> {
     let mut out = Row::new();
@@ -102,11 +115,21 @@ pub fn clean(row: &Row, col: &Collection) -> Result<Row, String> {
                 }
             }
             (Type::Bool, Some(Value::Bool(_))) => {}
+            // An image value is the name of a file in `data/files/`, which
+            // the core computes from the bytes; anything else is refused.
+            (Type::Image { .. }, Some(Value::Str(t))) => {
+                if !image_name(t) {
+                    return Err(format!(
+                        "{f} is not a file name of the form <sha256>.<png|jpg|gif|webp>"
+                    ));
+                }
+            }
             (ty, Some(_)) => {
                 let want = match ty {
                     Type::Text { .. } => "text",
                     Type::Int { .. } => "an integer",
                     Type::Bool => "true or false",
+                    Type::Image { .. } => "a file name",
                 };
                 return Err(format!("{f} is not {want}"));
             }
