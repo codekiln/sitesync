@@ -1,6 +1,8 @@
 //! Base64 decoding and SHA-256 checks for uploaded files.
 
-use sitesync_sdk::files::{decode_base64, decode_checked, is_sha256_hex, sha256_hex};
+use sitesync_sdk::files::{
+    ImageKind, decode_base64, decode_checked, image_kind, is_sha256_hex, sha256_hex,
+};
 
 #[test]
 fn base64_matches_the_rfc_4648_vectors() {
@@ -96,4 +98,57 @@ fn sha256_in_upper_case_or_wrong_length_is_refused() {
     assert!(!is_sha256_hex(
         "../7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     ));
+}
+
+#[test]
+fn each_signature_names_its_type_and_extension() {
+    for (bytes, kind, ext) in [
+        (&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], ImageKind::Png, "png"),
+        (&[0xff, 0xd8, 0xff, 0xe0][..], ImageKind::Jpeg, "jpg"),
+        (&b"GIF87a\x01\0\x01\0"[..], ImageKind::Gif, "gif"),
+        (&b"GIF89a\x01\0\x01\0"[..], ImageKind::Gif, "gif"),
+        (&b"RIFF\x24\0\0\0WEBPVP8 "[..], ImageKind::Webp, "webp"),
+    ] {
+        let got = image_kind(bytes).unwrap();
+        assert_eq!(got, kind);
+        assert_eq!(got.extension(), ext);
+    }
+}
+
+#[test]
+fn svg_named_as_png_is_refused() {
+    // The host reports image/png; only the bytes count.
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
+    assert!(image_kind(svg).is_err());
+    let with_declaration = b"<?xml version=\"1.0\"?><svg/>";
+    assert!(image_kind(with_declaration).is_err());
+}
+
+#[test]
+fn html_file_is_refused() {
+    assert!(image_kind(b"<!DOCTYPE html><html><body>hi</body></html>").is_err());
+    // A PNG signature further in, after HTML, is still refused.
+    assert!(image_kind(b"<html>\x89PNG\r\n\x1a\n").is_err());
+}
+
+#[test]
+fn jpeg_reported_as_gif_gets_jpg() {
+    // The host reports image/gif; the JPEG signature decides.
+    let jpeg = [0xff, 0xd8, 0xff, 0xe1, 0x00, 0x10, b'E', b'x', b'i', b'f'];
+    assert_eq!(image_kind(&jpeg).unwrap().extension(), "jpg");
+}
+
+#[test]
+fn truncated_or_near_signatures_are_refused() {
+    for bytes in [
+        &b""[..],
+        &b"\x89PNG\r\n\x1a"[..],
+        &[0xff, 0xd8][..],
+        &b"GIF88a"[..],
+        &b"gif89a"[..],
+        &b"RIFF\0\0\0\0WAVE"[..],
+        &b"RIFF\0\0\0\0WEB"[..],
+    ] {
+        assert!(image_kind(bytes).is_err(), "{bytes:?}");
+    }
 }
