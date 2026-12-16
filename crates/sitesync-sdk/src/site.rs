@@ -1,19 +1,23 @@
 //! A site on disk: `<dir>/sitesync.json` and `<dir>/data/<collection>.jsonl`.
 //!
-//! `check` and `pull` read only the manifest, the rows files and the input
-//! file they are given, and `pull` writes only `data/<collection>.jsonl`,
+//! `check` reads only the manifest, the rows files and the uploaded files in
+//! `data/files/`; `pull` reads the manifest, the rows files and the input
+//! file it is given, and writes only `data/<collection>.jsonl`,
 //! through a temporary file and a rename. Every path is built from names
 //! the manifest parser has already checked, and a symbolic link where a
 //! folder or a rows file belongs is refused.
 
+use crate::files;
 use crate::git::{Git, refuse_default_branch};
 use crate::json::{self, Value};
 use crate::manifest::{
-    self, Ability, Access, Collection, Entry, GIT_ORIGIN, Kind, Manifest, Reach, Type, valid_name,
+    self, Ability, Access, Collection, Entry, GIT_ORIGIN, IMAGE_MAX_BYTES_CAP, Kind, Manifest,
+    Reach, Type, valid_name,
 };
 use crate::merge::{self, Pull, Row};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The file name of a site's manifest.
@@ -314,6 +318,7 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
     let data = site.data_dir()?;
     let mut problems = Vec::new();
     let mut collections = Vec::new();
+    let mut named = BTreeMap::new();
     for (name, col) in &m.collections {
         let on = col
             .on
@@ -331,7 +336,17 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
             }
         } else {
             let (list, text) = site.load_rows(name)?;
-            check_rows(name, col, m, &list, &text, &path, &mut rows, &mut problems);
+            check_rows(
+                name,
+                col,
+                m,
+                &list,
+                &text,
+                &path,
+                &mut rows,
+                &mut named,
+                &mut problems,
+            );
         }
         collections.push(CollectionSummary {
             name: name.clone(),
@@ -359,6 +374,7 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
             }
         }
     }
+    check_files(&data, &named, &mut problems);
     let mut features = Vec::new();
     for (name, f) in &m.features {
         if f.ability() == Ability::Ai
@@ -398,6 +414,7 @@ fn check_rows(
     text: &str,
     path: &Path,
     per_host: &mut BTreeMap<String, usize>,
+    named: &mut BTreeMap<String, usize>,
     problems: &mut Vec<String>,
 ) {
     let files = path.parent().unwrap_or(Path::new(".")).join("files");
@@ -441,9 +458,11 @@ fn check_rows(
         // An image value in the file-name form must name a regular file in
         // `data/files/`; a value in any other form was reported above.
         for (f, field) in &col.fields {
-            if let (Type::Image { .. }, Some(Value::Str(v))) = (&field.ty, r.get(f))
+            if let (Type::Image { max_bytes }, Some(Value::Str(v))) = (&field.ty, r.get(f))
                 && merge::image_name(v)
             {
+                let cap = named.entry(v.clone()).or_insert(*max_bytes);
+                *cap = (*cap).min(*max_bytes);
                 let file = files.join(v);
                 let regular = fs::symlink_metadata(&file).is_ok_and(|md| md.is_file());
                 if !regular {
@@ -463,6 +482,102 @@ fn check_rows(
             "{name}: {} is not in sorted, canonical form",
             path.display()
         ));
+    }
+}
+
+/// Report each entry in `data/files/` that breaks a rule an uploaded file is
+/// written under, and each file no row names. `named` maps every file name a
+/// row holds to the smallest `max_bytes` of the fields naming it. A file is
+/// read only when it is a regular file within that cap, or within
+/// [`IMAGE_MAX_BYTES_CAP`] when no row names it.
+fn check_files(data: &Path, named: &BTreeMap<String, usize>, problems: &mut Vec<String>) {
+    let dir = data.join("files");
+    match fs::symlink_metadata(&dir) {
+        Err(_) => return,
+        Ok(md) if md.file_type().is_symlink() => {
+            problems.push(format!("{}: is a symbolic link", dir.display()));
+            return;
+        }
+        Ok(md) if !md.is_dir() => {
+            problems.push(format!("{}: not a folder", dir.display()));
+            return;
+        }
+        Ok(_) => {}
+    }
+    let mut entries: Vec<PathBuf> = match fs::read_dir(&dir) {
+        Ok(list) => list.flatten().map(|e| e.path()).collect(),
+        Err(e) => {
+            problems.push(format!("{}: {e}", dir.display()));
+            return;
+        }
+    };
+    entries.sort();
+    for path in entries {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // The name comes from the folder, so it is quoted: a name may hold
+        // control characters.
+        let shown = format!("{}/{}", dir.display(), quoted(&name));
+        let md = match fs::symlink_metadata(&path) {
+            Ok(md) => md,
+            Err(e) => {
+                problems.push(format!("{shown}: {e}"));
+                continue;
+            }
+        };
+        if md.file_type().is_symlink() {
+            problems.push(format!("{shown}: is a symbolic link"));
+            continue;
+        }
+        if !md.is_file() {
+            problems.push(format!("{shown}: not a regular file"));
+            continue;
+        }
+        if !files::is_file_name(&name) {
+            problems.push(format!("{shown}: not a file named <sha256>.<ext>"));
+            continue;
+        }
+        let (cap, allowed_by) = match named.get(&name) {
+            Some(cap) => (*cap, "the fields naming it"),
+            None => {
+                problems.push(format!("{shown}: no row names this file"));
+                (IMAGE_MAX_BYTES_CAP, "any image field")
+            }
+        };
+        let too_large = format!("{shown}: larger than {cap} bytes, the most {allowed_by} allow");
+        if md.len() > cap as u64 {
+            problems.push(too_large);
+            continue;
+        }
+        let mut bytes = Vec::new();
+        let read =
+            fs::File::open(&path).and_then(|f| f.take(cap as u64 + 1).read_to_end(&mut bytes));
+        if let Err(e) = read {
+            problems.push(format!("{shown}: {e}"));
+            continue;
+        }
+        if bytes.len() > cap {
+            problems.push(too_large);
+            continue;
+        }
+        let (hash, ext) = name.split_once('.').unwrap_or_default();
+        if files::sha256_hex(&bytes) != hash {
+            problems.push(format!("{shown}: its bytes do not hash to its name"));
+            continue;
+        }
+        match files::rebuild_image(&bytes) {
+            Err(e) => problems.push(format!("{shown}: {e}")),
+            Ok((kind, _)) if kind.extension() != ext => problems.push(format!(
+                "{shown}: its bytes are {}, not .{ext}",
+                kind.extension()
+            )),
+            Ok((_, rebuilt)) if rebuilt != bytes => problems.push(format!(
+                "{shown}: cleaning would change it; it holds parts beyond what an image needs to display"
+            )),
+            Ok(_) => {}
+        }
     }
 }
 
