@@ -26,7 +26,7 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 - [x] 3.3 Accept `{"file":…}` and `{"skipped":…}` lines with exactly their keys; refuse a bad `ref`, a hash mismatch, one `ref` with two different files anywhere in the pull, and more than 64 MiB or 200 new files without `--allow-large-files`; ignore and count file lines no row names; verify with `file_line_with_unknown_key_is_refused`, `file_ref_shaped_like_a_path_is_refused`, `same_ref_with_other_bytes_on_a_later_page_is_refused`, `file_bytes_not_matching_sha256_are_refused`, `file_flood_without_flag_is_refused` and `unnamed_file_line_is_not_written`.
 - [x] 3.4 Resolve `image` values in `pull`: a file line by `ref`, a name of a file git holds, or an append row in `have`; skip anything else; keep git's `state` row for each skipped host id; write files the final rows name before the rows files, none when no rows file is written, then remove files no row names; verify with `row_pointing_to_missing_file_is_skipped`, `two_rows_share_one_file`, `restored_row_naming_a_git_file_is_kept`, `skipped_state_row_keeps_its_git_version`, `removal_guard_leaves_files_unchanged`, `duplicate_append_row_with_other_image_writes_no_file` and `removed_photo_row_removes_its_file`.
 - [x] 3.5 Refuse `pull` from a rows file for a collection with an `image` field; verify with `rows_file_for_image_collection_is_refused`.
-- [ ] 3.6 Document file and skipped lines, `images` and `have` in `docs/adapters.md`.
+- [x] 3.6 Document file and skipped lines, `images` and `have` in `docs/adapters.md`.
 
 ## 4. Restore in the core
 
