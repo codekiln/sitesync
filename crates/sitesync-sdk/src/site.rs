@@ -773,9 +773,17 @@ pub fn pull(site: &Site, p: &PullFrom) -> Result<PullReport, String> {
     let m = &site.manifest;
     check_host(m, p.host)?;
     let collection = collection_of(p)?;
-    if !m.collections.contains_key(&collection) {
+    let Some(col) = m.collections.get(&collection) else {
         return Err(format!(
             "{}: not a collection in the manifest",
+            quoted(&collection)
+        ));
+    };
+    // A rows file carries no image bytes, so an image value in it could
+    // only name a file without the checks a pull through an adapter makes.
+    if col.has_image() {
+        return Err(format!(
+            "{}: has an image field; images arrive only through an adapter, so pull it without a rows file",
             quoted(&collection)
         ));
     }

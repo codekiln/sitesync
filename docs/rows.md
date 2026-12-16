@@ -36,7 +36,7 @@ The merge works the same way for both:
 - Only declared fields are kept. A row that breaks a field's type, length or pattern, or holds a control character, is skipped with the reason. Email addresses in text become `[email removed]`. A field's length and pattern are checked after that change, on the text as it is stored, so a text near its maximum that holds an address can be skipped as too long.
 - An author name that breaks the rule in [Author names](#author-names) is dropped, and its row is kept.
 
-A rows file is a JSON list of rows, or an object `{"rows": [...], "complete": true}`. Each row has `id` and the fields; it may have the author, time and source keys.
+A rows file is a JSON list of rows, or an object `{"rows": [...], "complete": true}`. Each row has `id` and the fields; it may have the author, time and source keys. `pull` refuses a rows file for a collection with an `image` field and exits 2, because images arrive only through an adapter.
 
 `pull` writes `data/<collection>.jsonl`, and the image files its rows name in `data/files/`, each through a temporary file and a rename. It refuses to run on the default branch: commit the result on a branch and merge it through a pull request, so a person or CI reviews every row before it reaches the default branch. sitesync finds the default branch from `--default-branch NAME`, or else from `refs/remotes/origin/HEAD`, and refuses when it has neither.
 

@@ -514,7 +514,7 @@ pub fn pull(
                 printable(&k.reason)
             ));
         }
-        let have = if col.kind == Kind::Append && has_image(col) {
+        let have = if col.kind == Kind::Append && col.has_image() {
             copy_host_ids(site, name, p.copy)?
         } else {
             BTreeSet::new()
@@ -567,13 +567,6 @@ pub fn pull(
         report.files_removed = remove_unnamed_files(&files_dir, named)?;
     }
     Ok(report)
-}
-
-/// Whether a collection has an `image` field.
-fn has_image(col: &Collection) -> bool {
-    col.fields
-        .iter()
-        .any(|(_, f)| matches!(f.ty, Type::Image { .. }))
 }
 
 /// The host ids of `copy`'s rows of `collection` that git holds, which a
@@ -690,7 +683,7 @@ fn site_image_names(
     let mut named = BTreeSet::new();
     let mut any = false;
     for (name, col) in &site.manifest.collections {
-        if !has_image(col) {
+        if !col.has_image() {
             continue;
         }
         any = true;
