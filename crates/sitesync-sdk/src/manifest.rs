@@ -53,7 +53,17 @@ pub enum Type {
         max: Option<i64>,
     },
     Bool,
+    /// A file a reader uploaded, stored in git as `<sha256>.<ext>` under
+    /// the site's `data/files/`; `max_bytes` caps the file as sent.
+    Image {
+        max_bytes: usize,
+    },
 }
+
+/// The `max_bytes` an `image` field gets when it names none: 2 MiB.
+pub const IMAGE_MAX_BYTES_DEFAULT: usize = 2 * 1024 * 1024;
+/// The largest `max_bytes` an `image` field may name: 4 MiB.
+pub const IMAGE_MAX_BYTES_CAP: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Field {
@@ -438,13 +448,21 @@ fn int(v: Option<&Value>, at: &str) -> Result<Option<i64>, String> {
 }
 
 fn field(v: &Value, at: &str) -> Result<Field, String> {
-    let o = obj(v, at, &["type", "required", "max", "min", "pattern"])?;
+    let o = obj(
+        v,
+        at,
+        &["type", "required", "max", "min", "pattern", "max_bytes"],
+    )?;
+    let ty_name = string(o.get("type"), &format!("{at}.type"))?;
+    if ty_name != "image" && o.contains_key("max_bytes") {
+        return Err(format!("{at}: max_bytes applies to image fields"));
+    }
     let required = match o.get("required") {
         None => false,
         Some(Value::Bool(b)) => *b,
         _ => return Err(format!("{at}.required: expected true or false")),
     };
-    let ty = match string(o.get("type"), &format!("{at}.type"))?.as_str() {
+    let ty = match ty_name.as_str() {
         "text" => {
             if o.contains_key("min") {
                 return Err(format!("{at}: min applies to int fields"));
@@ -474,7 +492,27 @@ fn field(v: &Value, at: &str) -> Result<Field, String> {
             }
             Type::Bool
         }
-        t => return Err(format!("{at}.type: {t:?} is not text, int or bool")),
+        "image" => {
+            if let Some(k) = ["max", "min", "pattern"]
+                .iter()
+                .find(|k| o.contains_key(**k))
+            {
+                return Err(format!(
+                    "{at}: an image field takes only type, required and max_bytes, not {k}"
+                ));
+            }
+            let max_bytes = match int(o.get("max_bytes"), &format!("{at}.max_bytes"))? {
+                None => IMAGE_MAX_BYTES_DEFAULT,
+                Some(n) if n >= 1 && n <= IMAGE_MAX_BYTES_CAP as i64 => n as usize,
+                Some(n) => {
+                    return Err(format!(
+                        "{at}.max_bytes: {n} is outside 1 to {IMAGE_MAX_BYTES_CAP}"
+                    ));
+                }
+            };
+            Type::Image { max_bytes }
+        }
+        t => return Err(format!("{at}.type: {t:?} is not text, int, bool or image")),
     };
     Ok(Field { ty, required })
 }
@@ -861,6 +899,24 @@ fn collection(v: &Value, at: &str, copies: &[String]) -> Result<Collection, Vec<
                 errs.push(format!("{at}.on.{host}: a form can add a row but cannot change or take one back, so a state collection cannot use one"))
             }
             _ => {}
+        }
+    }
+    let image = fields
+        .iter()
+        .find(|(_, f)| matches!(f.ty, Type::Image { .. }))
+        .map(|(n, _)| n.clone());
+    if let Some(img) = &image {
+        if reach == Reach::HostOnly {
+            errs.push(format!(
+                "{at}.fields.{img}: an image field brings files into git, so a collection with reach \"host\" cannot hold one"
+            ));
+        }
+        for (host, a) in &on {
+            if let Access::Form { .. } = a {
+                errs.push(format!(
+                    "{at}.on.{host}: a form cannot carry the file for image field {img:?}; use write, link or none"
+                ));
+            }
         }
     }
     if errs.is_empty() {
