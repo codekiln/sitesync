@@ -46,7 +46,13 @@ A rows file is a JSON list of rows, or an object `{"rows": [...], "complete": tr
 
 `pull` keeps an author name only when, with white space trimmed from each end, it has at most 100 characters (Unicode code points) and holds no control character (tab and newline included), no bidirectional formatting character, no line or paragraph separator (U+2028, U+2029), no invisible U+200B, U+2060 or U+FEFF, and no email address. Otherwise it drops the name and keeps the row. `check` reports a row in `data/` whose name breaks this rule; remove or shorten the name in git.
 
+`pull` keeps an `author_id` only when, with white space trimmed from each end, it is 1 to 128 ASCII letters, digits, `_` or `-`. Otherwise it drops the id and keeps the row, so an id such as `../admin` never reaches git. `check` reports a row in `data/` whose author id breaks this rule, including one with white space at either end, because git holds the trimmed form.
+
 A name reaches the rows file, the repository's history and every copy that shows the collection, so a page that asks for a name should say so. An `append` pull leaves a row git already holds alone, so a name added or changed on the host later does not reach that row.
+
+### Image values
+
+A field of type `image` holds the name of a file in the site's `data/files/` folder: the file's SHA-256 as 64 lowercase hexadecimal digits, a dot, and `png`, `jpg`, `gif` or `webp`, such as `9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.png`. `pull` skips a row whose value has any other form, such as a path or an address. `check` reports a row in `data/` whose value has another form, or whose file is missing, is a folder or is a symbolic link.
 
 ## Rows written in git
 
