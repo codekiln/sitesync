@@ -8,14 +8,14 @@
 use crate::agent::{self, Ctx, Loaded, Pending, Resumed, Stop};
 use crate::git::{Git, refuse_default_branch};
 use crate::json::{self, Value};
-use crate::manifest::{Access, Kind};
+use crate::manifest::{Access, Collection, Kind, Type};
 use crate::protocol::{
     self, Answer, MAX_PAGES, MAX_PULL_BYTES, MAX_ROWS, kind_name, obj, row_to_input,
 };
 use crate::publish::{self, ApplyReport, Plan, pull_collections, request};
 use crate::record;
 use crate::site::{self, PullReport, Site, quoted};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// What to pull through an adapter.
@@ -179,6 +179,48 @@ pub fn pull_options(progress: &Value) -> (bool, Option<String>) {
     )
 }
 
+/// The keys a pull request adds for a collection with `image` fields:
+/// `images`, each field's name and `max_bytes`, and, for an `append`
+/// collection, `have`, the host ids of this copy's rows git already holds,
+/// sorted. A collection with no `image` field adds neither.
+fn image_inputs(
+    site: &Site,
+    name: &str,
+    col: &Collection,
+    copy: &str,
+) -> Result<Vec<(&'static str, Value)>, Stop> {
+    let images: BTreeMap<String, Value> = col
+        .fields
+        .iter()
+        .filter_map(|(f, field)| match field.ty {
+            Type::Image { max_bytes } => {
+                Some((f.clone(), Value::Int(i64::try_from(max_bytes).ok()?)))
+            }
+            _ => None,
+        })
+        .collect();
+    if images.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = vec![("images", Value::Obj(images))];
+    if col.kind == Kind::Append {
+        let (rows, _) = site.load_rows(name)?;
+        let have: BTreeSet<String> = rows
+            .iter()
+            .filter(|r| r.get("host") == Some(&Value::Str(copy.to_string())))
+            .filter_map(|r| match r.get("host_id") {
+                Some(Value::Str(h)) => Some(h.clone()),
+                _ => None,
+            })
+            .collect();
+        out.push((
+            "have",
+            Value::Arr(have.into_iter().map(Value::Str).collect()),
+        ));
+    }
+    Ok(out)
+}
+
 /// Pull every eligible collection from one copy through its adapter.
 pub fn pull(
     ctx: &mut Ctx,
@@ -239,6 +281,7 @@ pub fn pull(
             .get(&name)
             .ok_or_else(|| format!("{}: not a collection in the manifest", quoted(&name)))?;
         st.gathered.entry(name.clone()).or_default();
+        let images = image_inputs(site, &name, col, p.copy)?;
         loop {
             let (req, rounds) = pend.take().unwrap_or_else(|| {
                 let mut r = request("pull", site, p.copy, rec.as_ref());
@@ -249,6 +292,9 @@ pub fn pull(
                         "cursor".into(),
                         st.cursor.clone().map_or(Value::Null, Value::Str),
                     );
+                    for (k, v) in &images {
+                        o.insert(k.to_string(), v.clone());
+                    }
                 }
                 (r, Vec::new())
             });
