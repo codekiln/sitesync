@@ -8,6 +8,10 @@
 //! one file has exactly one encoding.
 
 use crate::digest::{hex, sha256};
+use crate::site::quoted;
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 
 /// The value of each byte in the standard alphabet, or 255 for a byte outside it.
 const VALUES: [u8; 256] = {
@@ -742,4 +746,136 @@ fn rebuild_webp(b: &[u8], parts: &[Part]) -> Vec<u8> {
     out.extend_from_slice(b"WEBP");
     out.extend(body);
     out
+}
+
+/// Whether `name` has the form `<64 lowercase hex>.<png|jpg|gif|webp>`, the
+/// only name an uploaded file is written under.
+pub fn is_file_name(name: &str) -> bool {
+    match name.split_once('.') {
+        Some((hash, ext)) => is_sha256_hex(hash) && matches!(ext, "png" | "jpg" | "gif" | "webp"),
+        None => false,
+    }
+}
+
+/// Refuses a symbolic link or anything other than a folder at `path`, and
+/// reports whether a folder is there.
+fn folder_there(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            Err(format!("{}: is a symbolic link; refusing", path.display()))
+        }
+        Ok(m) if m.is_dir() => Ok(true),
+        Ok(_) => Err(format!("{}: not a folder; refusing", path.display())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Writes each `(name, bytes)` as `data/files/<name>` inside the site folder
+/// `site_dir`, and returns how many files it wrote.
+///
+/// Every check runs before anything is written. A name must have the form
+/// `<sha256>.<ext>`, the bytes must hash to it, and their first bytes must
+/// name the same type as the extension. `data` and `data/files` must each be
+/// a real folder or missing. An existing entry with the same name must be a
+/// regular file holding the same bytes, and it is then left as it is. Any
+/// other case refuses the whole set and writes nothing.
+///
+/// Each file is written to a new temporary file in `data/files/`, and the
+/// renames into place run only after every temporary file is complete.
+pub fn write_files(site_dir: &Path, files: &[(String, Vec<u8>)]) -> Result<usize, String> {
+    let data = site_dir.join("data");
+    let dir = data.join("files");
+    let data_there = folder_there(&data)?;
+    let dir_there = data_there && folder_there(&dir)?;
+    let mut todo: Vec<(&str, &[u8])> = Vec::new();
+    for (name, bytes) in files {
+        if !is_file_name(name) {
+            return Err(format!(
+                "{}: not a file name of the form <sha256>.<ext>",
+                quoted(name)
+            ));
+        }
+        let (hash, ext) = name.split_once('.').unwrap_or_default();
+        if sha256_hex(bytes) != hash {
+            return Err(format!(
+                "{}: the bytes do not hash to the name",
+                quoted(name)
+            ));
+        }
+        let kind = image_kind(bytes).map_err(|e| format!("{}: {e}", quoted(name)))?;
+        if kind.extension() != ext {
+            return Err(format!(
+                "{}: the bytes are {}, not .{ext}",
+                quoted(name),
+                kind.extension()
+            ));
+        }
+        if todo.iter().any(|(n, _)| n == name) {
+            continue;
+        }
+        if dir_there {
+            let path = dir.join(name);
+            match fs::symlink_metadata(&path) {
+                Ok(m) if m.file_type().is_file() => {
+                    let held = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    if held == *bytes {
+                        continue;
+                    }
+                    return Err(format!(
+                        "{}: exists with other bytes; refusing",
+                        path.display()
+                    ));
+                }
+                Ok(_) => {
+                    return Err(format!(
+                        "{}: exists and is not a regular file; refusing",
+                        path.display()
+                    ));
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+        todo.push((name, bytes));
+    }
+    if todo.is_empty() {
+        return Ok(0);
+    }
+    for (there, folder) in [(data_there, &data), (dir_there, &dir)] {
+        if !there {
+            fs::create_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        }
+    }
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let stage = |name: &str, bytes: &[u8], staged: &mut Vec<(PathBuf, PathBuf)>| {
+        let tmp = dir.join(format!(".{name}.tmp"));
+        if let Ok(m) = fs::symlink_metadata(&tmp)
+            && m.file_type().is_file()
+        {
+            // Left by a run that stopped before its rename.
+            let _ = fs::remove_file(&tmp);
+        }
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        staged.push((tmp.clone(), dir.join(name)));
+        f.write_all(bytes)
+            .and_then(|_| f.sync_all())
+            .map_err(|e| format!("{}: {e}", tmp.display()))
+    };
+    for (name, bytes) in &todo {
+        if let Err(e) = stage(name, bytes, &mut staged) {
+            for (tmp, _) in &staged {
+                let _ = fs::remove_file(tmp);
+            }
+            return Err(e);
+        }
+    }
+    for (tmp, path) in &staged {
+        fs::rename(tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(staged.len())
 }
