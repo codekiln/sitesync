@@ -80,6 +80,15 @@ pub struct Collection {
     pub on: BTreeMap<String, Access>,
 }
 
+impl Collection {
+    /// Whether the collection has an `image` field.
+    pub fn has_image(&self) -> bool {
+        self.fields
+            .iter()
+            .any(|(_, f)| matches!(f.ty, Type::Image { .. }))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Manifest {
     pub site: String,

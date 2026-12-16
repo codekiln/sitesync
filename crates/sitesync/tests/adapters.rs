@@ -3371,3 +3371,37 @@ fn removed_photo_row_removes_its_file() {
         out(&o)
     );
 }
+
+#[test]
+fn rows_file_for_image_collection_is_refused() {
+    let t = T::new("rows-file-photos");
+    with_photos(&t);
+    t.git(&["switch", "--quiet", "-c", "pull-rows"]);
+    // The value names a file name in the form git keeps, which a rows file
+    // could otherwise use to point a row at any file it likes.
+    let name = format!("{}.png", "a".repeat(64));
+    let rows = t.cfg.join("rows.json");
+    fs::write(
+        &rows,
+        format!(r#"[{{"id":"r1","fields":{{"photo":"{name}"}}}}]"#),
+    )
+    .unwrap();
+    let o = t.with(&[
+        "pull",
+        "--from",
+        "claude",
+        "--collection",
+        "photos",
+        "--default-branch",
+        "main",
+        rows.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("images arrive only through an adapter"),
+        "{}",
+        out(&o)
+    );
+    nothing_written(&t);
+    assert!(t.requests().is_empty(), "{:?}", t.requests());
+}
