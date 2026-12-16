@@ -185,8 +185,9 @@ pub const CODEX_TOOLS: &[&str] = &[
 pub struct ClaudeOp {
     pub name: &'static str,
     /// Whether the operation changes the artifact. A write operation is
-    /// allowed only in a publish during apply, whatever the adapters file
-    /// lists it under.
+    /// allowed only during apply, in a publish when the adapters file lists
+    /// it under `write` and in a restore when it lists it under `restore`,
+    /// and never when it lists it under `read`.
     pub write: bool,
     /// The claude-artifacts server's tool, if that set has one.
     pub connector: Option<&'static str>,
@@ -376,10 +377,12 @@ fn check_builtin_values(op: &ClaudeOp, set: &BTreeMap<String, Value>) -> Result<
     Ok(())
 }
 
-/// Whether a call writes: its tool is listed as a write tool, or it is a
-/// Claude operation that writes.
+/// Whether a call writes: its tool is listed as a write or restore tool, or
+/// it is a Claude operation that writes.
 pub fn is_write(entry: &Entry, tool: &str) -> bool {
-    entry.write_tools.iter().any(|t| t == tool) || claude_op(tool).is_some_and(|o| o.write)
+    entry.write_tools.iter().any(|t| t == tool)
+        || entry.restore_tools.iter().any(|t| t == tool)
+        || claude_op(tool).is_some_and(|o| o.write)
 }
 
 /// The agent an order's calls need: `claude-code`, `codex`, or `unknown`
@@ -478,7 +481,8 @@ impl<'a> Ctx<'a> {
     }
 
     /// Send one request, with the agent rounds so far. `writes` says whether
-    /// the adapter may ask for its write tools: only a publish during apply.
+    /// the adapter may ask for a write tool: only a publish or a restore
+    /// during apply.
     pub fn ask(
         &mut self,
         copy: &str,
@@ -567,7 +571,8 @@ fn op_of(request: &Value) -> Result<Op, String> {
 }
 
 /// Check calls against the adapter's allowlist: a read tool is allowed in
-/// every request, a write tool only in a publish during apply.
+/// every request, a tool from `tools.write` only in a publish during apply,
+/// and a tool from `tools.restore` only in a restore during apply.
 pub fn check_calls(entry: &Entry, op: Op, writes: bool, calls: &[Call]) -> Result<(), String> {
     for c in calls {
         let tool = quoted(&c.tool);
@@ -579,23 +584,26 @@ pub fn check_calls(entry: &Entry, op: Op, writes: bool, calls: &[Call]) -> Resul
         if !write && entry.read_tools.contains(&c.tool) {
             continue;
         }
-        if write && claude.is_some() && !entry.write_tools.contains(&c.tool) {
+        let (list, allowed) = if entry.restore_tools.contains(&c.tool) {
+            ("restore", Op::Restore)
+        } else if entry.write_tools.contains(&c.tool) {
+            ("write", Op::Publish)
+        } else if write && claude.is_some() {
             return Err(format!(
-                "the adapter asked for the write operation {tool}, which is not in its write allowlist in the adapters file"
+                "the adapter asked for the write operation {tool}, which is in neither its write nor its restore allowlist in the adapters file"
+            ));
+        } else {
+            return Err(format!(
+                "the adapter asked for the tool {tool}, which is not in its allowlist in the adapters file"
+            ));
+        };
+        if op != allowed || !writes {
+            return Err(format!(
+                "the adapter asked for the {list} tool {tool} in a {} request; {list} tools are allowed only in a {} during apply",
+                op.name(),
+                allowed.name()
             ));
         }
-        if write {
-            if op == Op::Publish && writes {
-                continue;
-            }
-            return Err(format!(
-                "the adapter asked for the write tool {tool} in a {} request; write tools are allowed only in a publish during apply",
-                op.name()
-            ));
-        }
-        return Err(format!(
-            "the adapter asked for the tool {tool}, which is not in its allowlist in the adapters file"
-        ));
     }
     Ok(())
 }
@@ -1187,11 +1195,16 @@ mod tests {
     use super::*;
 
     fn entry(read: &[&str], write: &[&str]) -> Entry {
+        restore_entry(read, write, &[])
+    }
+
+    fn restore_entry(read: &[&str], write: &[&str], restore: &[&str]) -> Entry {
         Entry {
             program: PathBuf::from("/bin/true"),
             env: BTreeMap::new(),
             read_tools: read.iter().map(|t| t.to_string()).collect(),
             write_tools: write.iter().map(|t| t.to_string()).collect(),
+            restore_tools: restore.iter().map(|t| t.to_string()).collect(),
         }
     }
 
@@ -1263,6 +1276,59 @@ mod tests {
         assert!(check_calls(&claude_entry(), Op::Status, false, &[call]).is_err());
     }
 
+    fn restore_tools_entry() -> Entry {
+        restore_entry(&["db_list"], &["publish_files"], &["db_write"])
+    }
+
+    #[test]
+    fn publish_asking_for_restore_tool_is_refused() {
+        let call = c("db_write", r#"{"writes":[]}"#);
+        let e = check_calls(&restore_tools_entry(), Op::Publish, true, &[call]).unwrap_err();
+        assert!(e.contains("restore tool"), "{e}");
+        assert!(e.contains("only in a restore during apply"), "{e}");
+    }
+
+    #[test]
+    fn restore_asking_for_publish_tool_is_refused() {
+        let call = c("publish_files", r#"{"files":["index.html"]}"#);
+        let e = check_calls(&restore_tools_entry(), Op::Restore, true, &[call]).unwrap_err();
+        assert!(e.contains("write tool"), "{e}");
+        assert!(e.contains("only in a publish during apply"), "{e}");
+    }
+
+    #[test]
+    fn pull_asking_for_db_write_is_refused() {
+        let call = c("db_write", r#"{"writes":[]}"#);
+        for writes in [false, true] {
+            let e = check_calls(
+                &restore_tools_entry(),
+                Op::Pull,
+                writes,
+                std::slice::from_ref(&call),
+            )
+            .unwrap_err();
+            assert!(e.contains("in a pull request"), "{e}");
+        }
+    }
+
+    #[test]
+    fn each_write_list_is_allowed_in_its_own_operation_during_apply() {
+        let e = restore_tools_entry();
+        let restore = c("db_write", r#"{"writes":[]}"#);
+        let publish = c("publish_files", r#"{"files":["index.html"]}"#);
+        let read = c("db_list", r#"{}"#);
+        check_calls(&e, Op::Restore, true, &[restore.clone(), read.clone()]).unwrap();
+        check_calls(&e, Op::Publish, true, &[publish, read.clone()]).unwrap();
+        check_calls(&e, Op::Pull, false, &[read]).unwrap();
+        assert!(check_calls(&e, Op::Restore, false, &[restore]).is_err());
+    }
+
+    #[test]
+    fn a_restore_tool_is_a_write() {
+        assert!(is_write(&restore_tools_entry(), "db_write"));
+        assert!(!is_write(&restore_tools_entry(), "db_list"));
+    }
+
     #[test]
     fn a_write_operation_listed_as_a_read_tool_is_still_a_write() {
         let e = entry(&["publish_artifact"], &[]);
@@ -1271,7 +1337,10 @@ mod tests {
             r#"{"builtin":{"action":"publish","file_path":"/s/index.html","capabilities":{}}}"#,
         );
         let err = check_calls(&e, Op::Publish, true, std::slice::from_ref(&call)).unwrap_err();
-        assert!(err.contains("write allowlist"), "{err}");
+        assert!(
+            err.contains("neither its write nor its restore allowlist"),
+            "{err}"
+        );
         let err = check_calls(&claude_entry(), Op::Status, false, &[call]).unwrap_err();
         assert!(err.contains("only in a publish during apply"), "{err}");
     }
