@@ -425,3 +425,111 @@ fn a_files_or_restore_that_is_not_true_or_false_is_refused() {
         }
     }
 }
+
+// ---------- file and skipped lines in a pull answer ----------
+
+/// Standard base64 with padding, for building file lines.
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn file_line(reference: &str, bytes: &[u8]) -> String {
+    format!(
+        r#"{{"file":{{"ref":"{reference}","sha256":"{}","base64":"{}"}}}}"#,
+        sitesync_sdk::files::sha256_hex(bytes),
+        base64(bytes)
+    )
+}
+
+const LAST: &str = r#"{"ok":true,"cursor":null,"complete":true}"#;
+
+#[test]
+fn file_and_skipped_lines_are_read_beside_rows() {
+    let row = r#"{"row":{"id":"r1","fields":{"photo":"asset-1"}}}"#;
+    let file = file_line("asset-1", b"not checked here");
+    let skipped = r#"{"skipped":{"id":"r2","reason":"the asset is missing"}}"#;
+    let Answer::Page(p) = read(Op::Pull, &[row, &file, skipped, LAST]).unwrap() else {
+        panic!()
+    };
+    assert_eq!(p.rows.len(), 1);
+    assert_eq!(p.files.len(), 1);
+    assert_eq!(p.files[0].reference, "asset-1");
+    assert_eq!(p.files[0].bytes, b"not checked here");
+    assert_eq!(p.skipped.len(), 1);
+    assert_eq!(p.skipped[0].id, "r2");
+    assert_eq!(p.skipped[0].reason, "the asset is missing");
+}
+
+#[test]
+fn file_line_with_unknown_key_is_refused() {
+    let line = file_line("asset-1", b"x").replacen(r#""ref""#, r#""name":"a.png","ref""#, 1);
+    let e = read(Op::Pull, &[&line, LAST]).unwrap_err();
+    assert!(e.contains("unknown key"), "{e}");
+    let line = file_line("asset-1", b"x").replacen(r#"{"file""#, r#"{"path":"x","file""#, 1);
+    let e = read(Op::Pull, &[&line, LAST]).unwrap_err();
+    assert!(e.contains("unknown key"), "{e}");
+    let line = file_line("asset-1", b"x").replacen(r#","base64":"eA==""#, "", 1);
+    let e = read(Op::Pull, &[&line, LAST]).unwrap_err();
+    assert!(e.contains("has no base64"), "{e}");
+}
+
+#[test]
+fn skipped_line_with_unknown_key_or_bad_id_is_refused() {
+    for line in [
+        r#"{"skipped":{"id":"r2","reason":"gone","path":"x"}}"#,
+        r#"{"skipped":{"id":"../r2","reason":"gone"}}"#,
+        r#"{"skipped":{"id":"r2"}}"#,
+        r#"{"skipped":{"id":"r2","reason":7}}"#,
+    ] {
+        assert!(read(Op::Pull, &[line, LAST]).is_err(), "{line}");
+    }
+    let long = format!(
+        r#"{{"skipped":{{"id":"r2","reason":"{}"}}}}"#,
+        "a".repeat(5000)
+    );
+    assert!(read(Op::Pull, &[&long, LAST]).is_err());
+}
+
+#[test]
+fn file_ref_shaped_like_a_path_is_refused() {
+    for r in ["../../.git/config", "a/b", "", "x y"] {
+        let e = read(Op::Pull, &[&file_line(r, b"x"), LAST]).unwrap_err();
+        assert!(e.contains("the ref is not"), "{r}: {e}");
+    }
+}
+
+#[test]
+fn file_bytes_not_matching_sha256_are_refused() {
+    let line = file_line("asset-1", b"one").replacen(&base64(b"one"), &base64(b"two"), 1);
+    let e = read(Op::Pull, &[&line, LAST]).unwrap_err();
+    assert!(e.contains("not the sha256 the adapter sent"), "{e}");
+    let upper = file_line("asset-1", b"one").replace(
+        &sitesync_sdk::files::sha256_hex(b"one"),
+        &sitesync_sdk::files::sha256_hex(b"one").to_uppercase(),
+    );
+    assert!(read(Op::Pull, &[&upper, LAST]).is_err());
+}
+
+#[test]
+fn file_line_outside_a_pull_answer_is_refused() {
+    let e = read(
+        Op::Status,
+        &[&file_line("asset-1", b"x"), r#"{"ok":true,"live":null}"#],
+    )
+    .unwrap_err();
+    assert!(e.contains("a file line in the answer to status"), "{e}");
+}

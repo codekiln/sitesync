@@ -2814,3 +2814,269 @@ fn pull_request_for_image_state_collection_names_images_without_have() {
     );
     assert!(!r.contains_key("have"), "{r:?}");
 }
+
+// ---------- files: file lines in a pull answer ----------
+
+/// Standard base64 with padding, for building file lines.
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// A small PNG whose width makes it different from every other.
+fn tiny_png(width: u32) -> Vec<u8> {
+    let chunk = |tag: &[u8; 4], data: &[u8]| {
+        let mut out = (data.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(tag);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out
+    };
+    let mut ihdr = width.to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&1u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    out.extend(chunk(b"IHDR", &ihdr));
+    out.extend(chunk(b"IDAT", &[0x78, 0x9c]));
+    out.extend(chunk(b"IEND", &[]));
+    out
+}
+
+fn file_line(reference: &str, bytes: &[u8]) -> String {
+    format!(
+        r#"{{"file":{{"ref":"{reference}","sha256":"{}","base64":"{}"}}}}"#,
+        sitesync_sdk::files::sha256_hex(bytes),
+        base64(bytes)
+    )
+}
+
+fn photo_row(id: &str, reference: &str) -> String {
+    format!(r#"{{"row":{{"id":"{id}","fields":{{"photo":"{reference}"}}}}}}"#)
+}
+
+/// A test site with the photos collection, on a branch, whose claude
+/// adapter says it sends files and answers the photos pull with `pages`:
+/// (cursor sent, lines before the ok line, ok line).
+fn photos_pull(name: &str, pages: &[(&str, Vec<String>, &str)]) -> T {
+    let t = T::new(name);
+    with_photos(&t);
+    t.git(&["switch", "--quiet", "-c", "pull-rows"]);
+    let d = DESCRIBE.replacen(r#""agent":true"#, r#""agent":true,"files":true"#, 1);
+    let mut rules = vec![rule(r#"{"op":"describe"}"#, &[&d])];
+    for (cursor, lines, last) in pages {
+        let mut all: Vec<&str> = lines.iter().map(String::as_str).collect();
+        all.push(last);
+        rules.push(rule(
+            &format!(r#"{{"op":"pull","collection":"photos","cursor":{cursor}}}"#),
+            &all,
+        ));
+    }
+    t.script(rules);
+    t
+}
+
+fn pull_photos(t: &T, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "pull",
+        "--from",
+        "claude",
+        "--collection",
+        "photos",
+        "--default-branch",
+        "main",
+    ];
+    args.extend_from_slice(extra);
+    t.with(&args)
+}
+
+/// Nothing under data/ changed: no rows file and no files folder.
+fn nothing_written(t: &T) {
+    assert!(!t.site.join("data/photos.jsonl").exists());
+    assert!(!t.site.join("data/files").exists());
+    assert_eq!(t.git(&["status", "--porcelain", "--", "."]), "");
+}
+
+#[test]
+fn same_ref_with_other_bytes_on_a_later_page_is_refused() {
+    let t = photos_pull(
+        "file-same-ref",
+        &[
+            (
+                "null",
+                vec![
+                    photo_row("r1", "asset-9"),
+                    file_line("asset-9", &tiny_png(1)),
+                ],
+                r#"{"ok":true,"cursor":"p2"}"#,
+            ),
+            (
+                "\"p2\"",
+                vec![
+                    photo_row("r2", "asset-9"),
+                    file_line("asset-9", &tiny_png(2)),
+                ],
+                r#"{"ok":true,"cursor":null,"complete":true}"#,
+            ),
+        ],
+    );
+    let o = pull_photos(&t, &[]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("the adapter sent ref asset-9 twice with different bytes"),
+        "{}",
+        out(&o)
+    );
+    nothing_written(&t);
+}
+
+#[test]
+fn same_ref_with_the_same_bytes_on_two_pages_is_one_file() {
+    let png = tiny_png(1);
+    let t = photos_pull(
+        "file-same-ref-same-bytes",
+        &[
+            (
+                "null",
+                vec![photo_row("r1", "asset-9"), file_line("asset-9", &png)],
+                r#"{"ok":true,"cursor":"p2"}"#,
+            ),
+            (
+                "\"p2\"",
+                vec![photo_row("r2", "asset-9"), file_line("asset-9", &png)],
+                r#"{"ok":true,"cursor":null,"complete":true}"#,
+            ),
+        ],
+    );
+    let o = pull_photos(&t, &[]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(!out(&o).contains("ignored file lines"), "{}", out(&o));
+}
+
+#[test]
+fn file_flood_without_flag_is_refused() {
+    let mut lines = Vec::new();
+    for i in 0..201u32 {
+        lines.push(photo_row(&format!("r{i}"), &format!("asset-{i}")));
+        lines.push(file_line(&format!("asset-{i}"), &tiny_png(i + 1)));
+    }
+    let t = photos_pull(
+        "file-flood",
+        &[(
+            "null",
+            lines,
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        )],
+    );
+    let o = pull_photos(&t, &[]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("the adapter sent 201 new files"),
+        "{}",
+        out(&o)
+    );
+    assert!(out(&o).contains("--allow-large-files"), "{}", out(&o));
+    nothing_written(&t);
+    let o = pull_photos(&t, &["--allow-large-files"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+}
+
+#[test]
+fn unnamed_file_line_is_not_written() {
+    let t = photos_pull(
+        "file-unnamed",
+        &[(
+            "null",
+            vec![
+                photo_row("r1", "asset-1"),
+                file_line("asset-1", &tiny_png(1)),
+                file_line("asset-2", &tiny_png(2)),
+            ],
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        )],
+    );
+    let o = pull_photos(&t, &[]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(
+        out(&o).contains("ignored file lines that no row names: 1"),
+        "{}",
+        out(&o)
+    );
+    assert!(!t.site.join("data/files").exists());
+}
+
+#[test]
+fn skipped_line_is_reported() {
+    let t = photos_pull(
+        "file-skipped",
+        &[(
+            "null",
+            vec![r#"{"skipped":{"id":"r7","reason":"the asset is over max_bytes"}}"#.to_string()],
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        )],
+    );
+    let o = pull_photos(&t, &[]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(
+        out(&o).contains("photos: the adapter skipped row r7: the asset is over max_bytes"),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn files_from_pages_before_an_agent_step_are_kept_for_resume() {
+    let t = photos_pull("file-resume", &[]);
+    // Page 2 needs an agent step first; after it, the adapter sends the
+    // same ref with other bytes, which only the saved first page shows.
+    let d = DESCRIBE.replacen(r#""agent":true"#, r#""agent":true,"files":true"#, 1);
+    let mut needs = rule(
+        r#"{"op":"pull","collection":"photos","cursor":"p2"}"#,
+        &[NEEDS_READ],
+    );
+    needs = set(needs, "round", Value::Int(0));
+    let later = rule(
+        r#"{"op":"pull","collection":"photos","cursor":"p2"}"#,
+        &[
+            &file_line("asset-9", &tiny_png(2)),
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        ],
+    );
+    let first = rule(
+        r#"{"op":"pull","collection":"photos","cursor":null}"#,
+        &[
+            &photo_row("r1", "asset-9"),
+            &file_line("asset-9", &tiny_png(1)),
+            r#"{"ok":true,"cursor":"p2"}"#,
+        ],
+    );
+    t.script(vec![
+        rule(r#"{"op":"describe"}"#, &[&d]),
+        first,
+        needs,
+        later,
+    ]);
+    let o = pull_photos(&t, &[]);
+    let order = order_of(&o);
+    assert_eq!(code(&save(&t, &order, 1, "{\"slug\":\"x\"}")), 0);
+    let o = t.with(&["resume", &order, "--default-branch", "main"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("the adapter sent ref asset-9 twice with different bytes"),
+        "{}",
+        out(&o)
+    );
+    nothing_written(&t);
+}

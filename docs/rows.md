@@ -54,6 +54,8 @@ A name reaches the rows file, the repository's history and every copy that shows
 
 A field of type `image` holds the name of a file in the site's `data/files/` folder: the file's SHA-256 as 64 lowercase hexadecimal digits, a dot, and `png`, `jpg`, `gif` or `webp`, such as `9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.png`. `pull` skips a row whose value has any other form, such as a path or an address. `check` reports a row in `data/` whose value has another form, or whose file is missing, is a folder or is a symbolic link.
 
+One `pull` adds at most 200 new files and 64 MiB of files, counted as the adapter sent them. `--allow-large-files` accepts more.
+
 ## Rows written in git
 
 A row with host `git` is one a person wrote in git, such as a demo's starting content. `check` accepts it when its fields keep the rules. `pull --from git` is refused: those rows change only through commits.
