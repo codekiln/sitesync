@@ -6,7 +6,7 @@ Put back the rows git holds from one copy onto that copy's host after the host l
 
 ### Requirement: Restore is planned for one copy
 
-`sitesync plan --restore COPY` SHALL read every collection the copy can write through its adapter, as `pull` does but without file bytes, and SHALL plan a `restore` step per collection listing the rows in git whose host is that copy and that the host lacks, with a digest of the rows the host holds and the `host_id` of the copy's record. It SHALL refuse a copy whose adapter does not describe `restore`.
+`sitesync plan --restore COPY` SHALL read every collection the copy can write through its adapter, as `pull` does but without file bytes, and SHALL plan a `restore` step per collection listing the rows in git whose host is that copy and that the host lacks, with a digest of the rows the host holds and of the authors whose list exists, and the `host_id` of the copy's record. It SHALL refuse a copy whose adapter does not describe `restore`.
 
 #### Scenario: A cleared database
 
@@ -41,6 +41,11 @@ Put back the rows git holds from one copy onto that copy's host after the host l
 - **WHEN** the host holds a `messages` row that git does not hold
 - **THEN** the plan holds no step for `messages` and says to pull first
 
+#### Scenario: An image the host still holds as an upload
+
+- **WHEN** the host holds a `photos` row whose `image` value is the upload's `ref`, and git holds that row with a file name
+- **THEN** the plan holds no step for `photos` and says to pull first
+
 #### Scenario: A state collection the host still partly holds
 
 - **WHEN** git holds 5 `reactions` rows from `claude` and the host holds 1 of them
@@ -48,7 +53,7 @@ Put back the rows git holds from one copy onto that copy's host after the host l
 
 ### Requirement: Restore never fills a gap in a list that exists
 
-`plan --restore` SHALL plan a reader's rows of a collection only when the host holds no document for that reader, or the reader's document holds no field for that collection. It SHALL leave out every row of a reader whose list for the collection exists on the host, even when git holds rows that list lacks, and SHALL say how many readers it left out.
+`plan --restore` SHALL plan a reader's rows of a collection only when the list read carries no `list` line for that reader, meaning the host holds no document for that reader or the reader's document holds no field for that collection. It SHALL leave out every row of a reader whose list for the collection exists on the host, even when git holds rows that list lacks, and SHALL say how many readers it left out.
 
 #### Scenario: A reader deleted one of their messages
 
@@ -74,6 +79,15 @@ A `restore` request SHALL hold only rows whose host is the restored copy and who
 - **WHEN** copies `claude` and `claude-team` both use the Claude adapter, and git holds `messages` rows from each
 - **THEN** a restore of `claude-team` holds only rows whose id starts with `claude-team:`
 
+### Requirement: Restore plans only rows it can place
+
+`plan --restore` SHALL plan a row only when its `host` is the copy, its id is the copy's name, a colon and its `host_id`, and it has an author id. It SHALL say how many rows it left out for a missing author id.
+
+#### Scenario: A row without an author id
+
+- **WHEN** git holds `claude:m7` from `claude` with no author id, and the host holds no `messages`
+- **THEN** the plan leaves `claude:m7` out and says one row has no author id
+
 ### Requirement: Restore runs only the plan it was given
 
 `apply` SHALL run a restore step only from the plan it was given, checked by the plan's digest, and SHALL refuse the step when the copy's record no longer holds the `host_id` the plan recorded.
@@ -85,11 +99,16 @@ A `restore` request SHALL hold only rows whose host is the restored copy and who
 
 ### Requirement: Restore never changes what the host holds
 
-Before it sends a restore, `apply` SHALL read the host again and SHALL go on only when the host's rows are the plan's rows plus some of the planned rows; it SHALL then send only the planned rows the host still lacks. After the adapter answers, the core SHALL read the host again and SHALL exit 2 unless the host holds exactly the plan's rows plus every planned row.
+Before it sends a restore, `apply` SHALL read the host again with a list read and SHALL go on only when the host's rows are the plan's rows plus some of the planned rows, and each planned reader has either no `list` line or a list holding exactly that reader's planned rows; it SHALL then send only the planned rows the host still lacks. After the adapter answers, the core SHALL read the host again and SHALL exit 2 unless the host holds exactly the plan's rows plus every planned row.
 
 #### Scenario: A reader wrote again before the restore
 
 - **WHEN** the plan was made, and then a reader wrote a new row on the host
+- **THEN** `apply` refuses the restore step, says the host changed, and asks for a new plan
+
+#### Scenario: A reader started an empty list after the plan
+
+- **WHEN** the plan listed rows of reader `r2`, and then `r2` created an empty `messages` list on the host
 - **THEN** `apply` refuses the restore step, says the host changed, and asks for a new plan
 
 #### Scenario: A restore that stopped halfway

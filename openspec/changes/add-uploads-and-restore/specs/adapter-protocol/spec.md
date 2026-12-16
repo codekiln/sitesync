@@ -51,6 +51,29 @@ The core SHALL refuse a pull that gives one `ref` twice with different bytes, or
 - **WHEN** a pull carries a file line whose `ref` no accepted row names
 - **THEN** the core writes no file for it and says how many it ignored
 
+### Requirement: The list read for a restore plan
+
+For `plan --restore` and for `apply`'s reads around a restore, the core SHALL send a `pull` request with `"lists": true` and no `have`, only to an adapter whose `describe` sets `restore`. The answer SHALL carry no file or skipped lines, SHALL hold the host's own value in each `image` field, SHALL carry one line `{"list":{"author":…}}` for every reader whose list of the collection exists on the host, empty or not, and its last page SHALL say `"lists": true`.
+
+#### Scenario: A reader who emptied their list
+
+- **WHEN** the host's `readers/r1` holds an empty `messages` list and git holds `claude:r1-m1`
+- **THEN** the answer carries `{"list":{"author":"r1"}}` and no row of `r1`, and the plan holds no row of `r1`
+
+### Requirement: A list read is refused or incomplete when it cannot be trusted
+
+The core SHALL refuse a list read's answer when a `list` line repeats an author, when a `list` line answers a request without `lists`, or when the last page lacks `"lists": true`. It SHALL treat the read as incomplete when a page says `complete: false`, a row's author has no `list` line, a row fails the merge's field checks, or a file or skipped line appears.
+
+#### Scenario: An adapter that ignores the list key
+
+- **WHEN** the core sends `"lists": true` and the last page has no `"lists": true`
+- **THEN** the core refuses the answer, plans no restore, and exits 2
+
+#### Scenario: A row whose reader has no list line
+
+- **WHEN** the answer holds a row of author `r2` and no `{"list":{"author":"r2"}}`
+- **THEN** the plan holds no step for that collection and says the read is incomplete
+
 ### Requirement: The restore request
 
 The core SHALL send `{"op":"restore","v":…,"site":…,"copy":…,"record":…,"collection":…,"key":…,"rows":[…]}`, where `key` is the plan's digest of this step, and SHALL accept only `{"ok":true,"restored":N}` where N equals the number of rows sent, `ok:false`, or `needs`.

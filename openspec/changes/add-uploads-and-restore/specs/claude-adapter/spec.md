@@ -37,6 +37,15 @@ The adapter SHALL answer a `skipped` line, and keep the read complete, for a row
 - **WHEN** a row to restore has author id `r1` and host id `r2-m4`
 - **THEN** the adapter answers `ok:false` and asks for no `db_write`
 
+### Requirement: The list read reports every reader document holding the collection
+
+For a `pull` request with `"lists": true`, the adapter SHALL read the documents with `db_list` only, call no asset tool, answer a `list` line for every `readers/<author id>` document that holds the collection's field, including an empty list, put each `image` value as the document holds it, and say `"lists": true` on the last page.
+
+#### Scenario: An empty list
+
+- **WHEN** `readers/r1` holds `"messages": []`
+- **THEN** the answer carries `{"list":{"author":"r1"}}` and no row of `r1`
+
 ### Requirement: Restore writes only the collection's list in each reader's document
 
 `restore` SHALL read the documents with `db_list`, and for each reader SHALL write only the field named for the collection in `readers/<author id>` with a `merge` operation, holding only the restored rows with their row ids, times and fields. It SHALL give `ifVersion` from the read for a document that exists and none for one that does not. It SHALL answer `ok:false`, and ask for no `db_write`, when the read shows a reader's document already holds the collection's field.
