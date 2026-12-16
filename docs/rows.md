@@ -38,7 +38,7 @@ The merge works the same way for both:
 
 A rows file is a JSON list of rows, or an object `{"rows": [...], "complete": true}`. Each row has `id` and the fields; it may have the author, time and source keys.
 
-`pull` writes only `data/<collection>.jsonl`, through a temporary file and a rename. It refuses to run on the default branch: commit the result on a branch and merge it through a pull request, so a person or CI reviews every row before it reaches the default branch. sitesync finds the default branch from `--default-branch NAME`, or else from `refs/remotes/origin/HEAD`, and refuses when it has neither.
+`pull` writes `data/<collection>.jsonl`, and the image files its rows name in `data/files/`, each through a temporary file and a rename. It refuses to run on the default branch: commit the result on a branch and merge it through a pull request, so a person or CI reviews every row before it reaches the default branch. sitesync finds the default branch from `--default-branch NAME`, or else from `refs/remotes/origin/HEAD`, and refuses when it has neither.
 
 ### Author names
 
@@ -52,7 +52,11 @@ A name reaches the rows file, the repository's history and every copy that shows
 
 ### Image values
 
-A field of type `image` holds the name of a file in the site's `data/files/` folder: the file's SHA-256 as 64 lowercase hexadecimal digits, a dot, and `png`, `jpg`, `gif` or `webp`, such as `9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.png`. `pull` skips a row whose value has any other form, such as a path or an address. `check` reports a row in `data/` whose value has another form, or whose file is missing, is a folder or is a symbolic link.
+A field of type `image` holds the name of a file in the site's `data/files/` folder: the file's SHA-256 as 64 lowercase hexadecimal digits, a dot, and `png`, `jpg`, `gif` or `webp`, such as `9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.png`. Through an adapter, a pulled value is the host's id for the upload, its `ref`, and `pull` replaces it with the name of the file it writes from the file line the adapter sent with that `ref`. `pull` also keeps a value that already names a file in `data/files/`, and an `append` row git already holds. It skips any other row and says why, such as a `ref` with no file, a file over the field's `max_bytes`, a path or an address. In a `state` collection, git's version of a skipped row stays.
+
+`pull` writes the files the merged rows name before it writes the rows files, and writes none when the removal guard or another refusal stops the pull. After the rows files, it removes each file in `data/files/` that no row in the site names; git's history keeps it.
+
+`check` reports a row in `data/` whose value has another form, or whose file is missing, is a folder or is a symbolic link.
 
 One `pull` adds at most 200 new files and 64 MiB of files, counted as the adapter sent them. `--allow-large-files` accepts more.
 

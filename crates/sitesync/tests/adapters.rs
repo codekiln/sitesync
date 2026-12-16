@@ -3014,7 +3014,7 @@ fn unnamed_file_line_is_not_written() {
         "{}",
         out(&o)
     );
-    assert!(!t.site.join("data/files").exists());
+    assert_eq!(file_names(&t), vec![stored(&tiny_png(1)).0]);
 }
 
 #[test]
@@ -3079,4 +3079,298 @@ fn files_from_pages_before_an_agent_step_are_kept_for_resume() {
         out(&o)
     );
     nothing_written(&t);
+}
+
+// ---------- files: image values resolved and files written by pull ----------
+
+/// A PNG's name and bytes in `data/files/` once the core rebuilds it.
+fn stored(png: &[u8]) -> (String, Vec<u8>) {
+    let (kind, rebuilt) = sitesync_sdk::files::rebuild_image(png).unwrap();
+    (
+        format!(
+            "{}.{}",
+            sitesync_sdk::files::sha256_hex(&rebuilt),
+            kind.extension()
+        ),
+        rebuilt,
+    )
+}
+
+/// Make the photos collection a `state` collection, on the pull branch.
+fn photos_as_state(t: &T) {
+    let path = t.site.join("sitesync.json");
+    let m = fs::read_to_string(&path).unwrap().replacen(
+        "\"photos\": {\n      \"kind\": \"append\"",
+        "\"photos\": {\n      \"kind\": \"state\"",
+        1,
+    );
+    assert!(m.contains("\"kind\": \"state\", \"reach\": \"git\",\n      \"fields\": {\"photo\""));
+    fs::write(path, m).unwrap();
+}
+
+/// Commit claude rows of photos, (host id, caption, PNG), and their files.
+fn seed_photos(t: &T, rows: &[(&str, &str, &[u8])]) -> String {
+    let files = t.site.join("data/files");
+    fs::create_dir_all(&files).unwrap();
+    let mut text = String::new();
+    for (id, caption, png) in rows {
+        let (name, bytes) = stored(png);
+        fs::write(files.join(&name), bytes).unwrap();
+        text.push_str(&format!(
+            r#"{{"caption":"{caption}","host":"claude","host_id":"{id}","id":"claude:{id}","photo":"{name}"}}"#
+        ));
+        text.push('\n');
+    }
+    fs::write(t.site.join("data/photos.jsonl"), &text).unwrap();
+    t.commit("seed photos");
+    text
+}
+
+fn file_names(t: &T) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(t.site.join("data/files"))
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn photos_text(t: &T) -> String {
+    fs::read_to_string(t.site.join("data/photos.jsonl")).unwrap_or_default()
+}
+
+fn captioned(id: &str, caption: &str, reference: &str) -> String {
+    format!(r#"{{"row":{{"id":"{id}","fields":{{"photo":"{reference}","caption":"{caption}"}}}}}}"#)
+}
+
+const LAST: &str = r#"{"ok":true,"cursor":null,"complete":true}"#;
+
+#[test]
+fn row_pointing_to_missing_file_is_skipped() {
+    let png = tiny_png(1);
+    let t = photos_pull(
+        "file-missing",
+        &[(
+            "null",
+            vec![
+                photo_row("r1", "asset-9"),
+                photo_row("r2", "asset-1"),
+                file_line("asset-1", &png),
+            ],
+            LAST,
+        )],
+    );
+    let o = pull_photos(&t, &[]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(
+        out(&o).contains(
+            r#"! skipped "claude:r1": "photo: the pull carried no file for asset-9, and it names no file in data/files""#
+        ),
+        "{}",
+        out(&o)
+    );
+    let (name, bytes) = stored(&png);
+    let text = photos_text(&t);
+    assert!(!text.contains("claude:r1"), "{text}");
+    assert!(
+        text.contains(&format!(r#""id":"claude:r2","photo":"{name}""#)),
+        "{text}"
+    );
+    assert_eq!(file_names(&t), vec![name.clone()]);
+    assert_eq!(
+        fs::read(t.site.join("data/files").join(&name)).unwrap(),
+        bytes
+    );
+    assert!(out(&o).contains("data/files: wrote 1 files"), "{}", out(&o));
+    let o = t.with(&["check"]);
+    assert!(!out(&o).contains("data/files"), "{}", out(&o));
+}
+
+#[test]
+fn two_rows_share_one_file() {
+    let png = tiny_png(3);
+    let t = photos_pull(
+        "file-shared",
+        &[(
+            "null",
+            vec![
+                photo_row("r1", "asset-9"),
+                photo_row("r2", "asset-9"),
+                file_line("asset-9", &png),
+            ],
+            LAST,
+        )],
+    );
+    let o = pull_photos(&t, &[]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let (name, _) = stored(&png);
+    let text = photos_text(&t);
+    assert_eq!(
+        text.matches(&format!(r#""photo":"{name}""#)).count(),
+        2,
+        "{text}"
+    );
+    assert_eq!(file_names(&t), vec![name]);
+}
+
+#[test]
+fn restored_row_naming_a_git_file_is_kept() {
+    let png = tiny_png(4);
+    let (name, bytes) = stored(&png);
+    let t = photos_pull(
+        "file-restored",
+        &[("null", vec![photo_row("r1", &name)], LAST)],
+    );
+    let files = t.site.join("data/files");
+    fs::create_dir_all(&files).unwrap();
+    fs::write(files.join(&name), &bytes).unwrap();
+    t.commit("a file in git");
+    let o = pull_photos(&t, &[]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(
+        photos_text(&t).contains(&format!(r#""id":"claude:r1","photo":"{name}""#)),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(file_names(&t), vec![name]);
+}
+
+#[test]
+fn skipped_state_row_keeps_its_git_version() {
+    let (a, b, c, d) = (tiny_png(11), tiny_png(12), tiny_png(13), tiny_png(14));
+    let (new_name, _) = stored(&d);
+    let t = photos_pull(
+        "file-state-skip",
+        &[(
+            "null",
+            vec![
+                captioned("a1", "changed", "asset-new"),
+                captioned("a2", "changed", &stored(&b).0),
+                captioned("a3", "changed", "asset-gone"),
+                file_line("asset-new", &d),
+                r#"{"skipped":{"id":"a4","reason":"the asset is over max_bytes"}}"#.to_string(),
+            ],
+            LAST,
+        )],
+    );
+    photos_as_state(&t);
+    let e = tiny_png(15);
+    let git = seed_photos(
+        &t,
+        &[
+            ("a1", "old", &a),
+            ("a2", "old", &b),
+            ("a3", "old", &c),
+            ("a4", "old", &e),
+        ],
+    );
+    let o = pull_photos(&t, &[]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let text = photos_text(&t);
+    let line = |id: &str| {
+        text.lines()
+            .find(|l| l.contains(&format!(r#""id":"claude:{id}""#)))
+            .unwrap_or_else(|| panic!("{id} missing: {text}"))
+            .to_string()
+    };
+    let old = |id: &str| {
+        git.lines()
+            .find(|l| l.contains(&format!(r#""id":"claude:{id}""#)))
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(line("a3"), old("a3"));
+    assert_eq!(line("a4"), old("a4"));
+    assert!(
+        line("a1").contains(&format!(r#""caption":"changed""#)),
+        "{text}"
+    );
+    assert!(line("a1").contains(&new_name), "{text}");
+    assert!(line("a2").contains(r#""caption":"changed""#), "{text}");
+    assert!(!out(&o).contains("\n- "), "{}", out(&o));
+    // a1's old file is no longer named, so the pull removed it.
+    let mut want = vec![stored(&b).0, stored(&c).0, new_name, stored(&e).0];
+    want.sort();
+    assert_eq!(file_names(&t), want);
+    assert!(
+        out(&o).contains(&format!("data/files: removed {}", stored(&a).0)),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn removal_guard_leaves_files_unchanged() {
+    let (a, b, c, d) = (tiny_png(21), tiny_png(22), tiny_png(23), tiny_png(24));
+    let t = photos_pull(
+        "file-guard",
+        &[(
+            "null",
+            vec![captioned("n1", "new", "asset-1"), file_line("asset-1", &d)],
+            LAST,
+        )],
+    );
+    photos_as_state(&t);
+    let git = seed_photos(&t, &[("a1", "x", &a), ("a2", "x", &b), ("a3", "x", &c)]);
+    let before = file_names(&t);
+    let o = pull_photos(&t, &[]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("--allow-removal"), "{}", out(&o));
+    assert_eq!(file_names(&t), before);
+    assert_eq!(photos_text(&t), git);
+    assert_eq!(t.git(&["status", "--porcelain", "--", "."]), "");
+}
+
+#[test]
+fn duplicate_append_row_with_other_image_writes_no_file() {
+    let (a, b) = (tiny_png(31), tiny_png(32));
+    let t = photos_pull(
+        "file-duplicate",
+        &[(
+            "null",
+            vec![captioned("r1", "x", "asset-2"), file_line("asset-2", &b)],
+            LAST,
+        )],
+    );
+    let git = seed_photos(&t, &[("r1", "x", &a)]);
+    let o = pull_photos(&t, &[]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(photos_text(&t), git);
+    assert_eq!(file_names(&t), vec![stored(&a).0]);
+    assert!(!out(&o).contains("data/files: wrote"), "{}", out(&o));
+}
+
+#[test]
+fn removed_photo_row_removes_its_file() {
+    let (a, b, c) = (tiny_png(41), tiny_png(42), tiny_png(43));
+    let t = photos_pull(
+        "file-removed",
+        &[(
+            "null",
+            vec![
+                captioned("a1", "x", &stored(&a).0),
+                captioned("a2", "x", &stored(&b).0),
+            ],
+            LAST,
+        )],
+    );
+    photos_as_state(&t);
+    seed_photos(&t, &[("a1", "x", &a), ("a2", "x", &b), ("a3", "x", &c)]);
+    let o = pull_photos(&t, &[]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains(r#"- "claude:a3""#), "{}", out(&o));
+    assert!(!photos_text(&t).contains("claude:a3"));
+    let mut want = vec![stored(&a).0, stored(&b).0];
+    want.sort();
+    assert_eq!(file_names(&t), want);
+    assert!(
+        out(&o).contains(&format!(
+            "data/files: removed {}, which no row names",
+            stored(&c).0
+        )),
+        "{}",
+        out(&o)
+    );
 }

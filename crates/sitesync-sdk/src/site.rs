@@ -646,9 +646,19 @@ pub fn check_host(m: &Manifest, host: &str) -> Result<(), String> {
 pub struct Prepared {
     pub report: PullReport,
     text: Option<String>,
+    /// Every row of the collection after the merge.
+    pub rows: Vec<Row>,
 }
 
-/// Merge one host's rows of one collection in memory. Nothing is written.
+impl Prepared {
+    /// Whether writing this collection changes its rows file.
+    pub fn writes(&self) -> bool {
+        self.text.is_some()
+    }
+}
+
+/// Merge one host's rows of one collection in memory, keeping git's row
+/// for every host id in `keep`. Nothing is written.
 pub fn prepare(
     site: &Site,
     collection: &str,
@@ -656,6 +666,7 @@ pub fn prepare(
     input: &[Value],
     complete: bool,
     allow_removal: bool,
+    keep: &BTreeSet<String>,
 ) -> Result<Prepared, String> {
     let m = &site.manifest;
     let col = m
@@ -664,7 +675,7 @@ pub fn prepare(
         .ok_or_else(|| format!("{}: not a collection in the manifest", quoted(collection)))?;
     let path = site.rows_path(collection)?;
     let (existing, old_text) = site.load_rows(collection)?;
-    let out = merge::merge(
+    let out = merge::merge_keeping(
         existing,
         input,
         &Pull {
@@ -673,6 +684,7 @@ pub fn prepare(
             complete,
             allow_removal,
         },
+        keep,
     )
     .map_err(|e| format!("{collection}: {e}"))?;
     let by_id: BTreeMap<String, &Row> = out.rows.iter().map(|r| (row_str(r, "id"), r)).collect();
@@ -697,6 +709,7 @@ pub fn prepare(
             },
         },
         text: if unchanged { None } else { Some(new_text) },
+        rows: out.rows,
     })
 }
 
@@ -796,6 +809,7 @@ pub fn pull(site: &Site, p: &PullFrom) -> Result<PullReport, String> {
         &input,
         p.complete || said_complete,
         p.allow_removal,
+        &BTreeSet::new(),
     )
     .map_err(|e| {
         e.strip_prefix(&format!("{collection}: "))

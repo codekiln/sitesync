@@ -16,7 +16,7 @@ use crate::protocol::{
 use crate::publish::{self, ApplyReport, Plan, pull_collections, request};
 use crate::record;
 use crate::site::{self, PullReport, Site, quoted};
-use crate::text::printable;
+use crate::text::{printable, strip};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -45,6 +45,10 @@ pub struct AdapterPullReport {
     pub notes: Vec<String>,
     /// File lines no row named, which were not written.
     pub ignored_files: usize,
+    /// Files written to `data/files/`.
+    pub files_written: usize,
+    /// Files removed from `data/files/` because no row names them any more.
+    pub files_removed: Vec<String>,
 }
 
 /// The rows of one collection gathered so far.
@@ -331,15 +335,7 @@ fn image_inputs(
     }
     let mut out = vec![("images", Value::Obj(images))];
     if col.kind == Kind::Append {
-        let (rows, _) = site.load_rows(name)?;
-        let have: BTreeSet<String> = rows
-            .iter()
-            .filter(|r| r.get("host") == Some(&Value::Str(copy.to_string())))
-            .filter_map(|r| match r.get("host_id") {
-                Some(Value::Str(h)) => Some(h.clone()),
-                _ => None,
-            })
-            .collect();
+        let have = copy_host_ids(site, name, copy)?;
         out.push((
             "have",
             Value::Arr(have.into_iter().map(Value::Str).collect()),
@@ -498,6 +494,9 @@ pub fn pull(
         ignored_files: check_files(site, &st, p.allow_large_files)?,
         ..AdapterPullReport::default()
     };
+    let resolved = resolve_files(&st);
+    let files_dir = site.dir.join("data").join("files");
+    let mut candidates: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut prepared = Vec::new();
     for name in &st.names {
         let col = &site.manifest.collections[name];
@@ -515,18 +514,228 @@ pub fn pull(
                 printable(&k.reason)
             ));
         }
-        let input: Vec<Value> = g.rows.iter().map(|r| row_to_input(r, col)).collect();
-        prepared.push(site::prepare(
+        let have = if col.kind == Kind::Append && has_image(col) {
+            copy_host_ids(site, name, p.copy)?
+        } else {
+            BTreeSet::new()
+        };
+        let mut keep: BTreeSet<String> = g.skipped.iter().map(|k| k.id.clone()).collect();
+        let mut skipped = Vec::new();
+        let mut input = Vec::new();
+        for r in &g.rows {
+            let mut v = row_to_input(r, col);
+            let Some(hid) = host_id(&v) else {
+                input.push(v); // the merge skips a row without an id
+                continue;
+            };
+            if have.contains(&hid) {
+                input.push(v); // the merge keeps git's append row
+                continue;
+            }
+            match resolve_images(&mut v, col, &resolved, &files_dir, &mut candidates) {
+                Ok(()) => input.push(v),
+                Err(why) => {
+                    skipped.push((format!("{}:{hid}", p.copy), why));
+                    keep.insert(hid);
+                }
+            }
+        }
+        let mut one = site::prepare(
             site,
             name,
             p.copy,
             &input,
             g.complete,
             p.allow_removal,
-        )?);
+            &keep,
+        )?;
+        one.report.rows_in = g.rows.len();
+        skipped.append(&mut one.report.skipped);
+        one.report.skipped = skipped;
+        prepared.push(one);
+    }
+    let named = site_image_names(site, &prepared)?;
+    if prepared.iter().any(site::Prepared::writes) {
+        let write: Vec<(String, Vec<u8>)> = candidates
+            .into_iter()
+            .filter(|(n, _)| named.as_ref().is_some_and(|s| s.contains(n)))
+            .collect();
+        report.files_written = files::write_files(&site.dir, &write)?;
     }
     report.reports = site::write_prepared(site, prepared)?;
+    if let Some(named) = &named {
+        report.files_removed = remove_unnamed_files(&files_dir, named)?;
+    }
     Ok(report)
+}
+
+/// Whether a collection has an `image` field.
+fn has_image(col: &Collection) -> bool {
+    col.fields
+        .iter()
+        .any(|(_, f)| matches!(f.ty, Type::Image { .. }))
+}
+
+/// The host ids of `copy`'s rows of `collection` that git holds, which a
+/// pull request sends as `have`.
+fn copy_host_ids(site: &Site, collection: &str, copy: &str) -> Result<BTreeSet<String>, String> {
+    let (rows, _) = site.load_rows(collection)?;
+    Ok(rows
+        .iter()
+        .filter(|r| r.get("host") == Some(&Value::Str(copy.to_string())))
+        .filter_map(|r| match r.get("host_id") {
+            Some(Value::Str(h)) => Some(h.clone()),
+            _ => None,
+        })
+        .collect())
+}
+
+/// A row's host id as the merge reads it, or `None` when it has none.
+fn host_id(row: &Value) -> Option<String> {
+    let id = match key(row, "id") {
+        Some(Value::Str(t)) => strip(t).to_string(),
+        Some(Value::Int(n)) if *n != 0 => n.to_string(),
+        _ => return None,
+    };
+    (!id.is_empty()).then_some(id)
+}
+
+/// A file the adapter sent, rebuilt: its name in `data/files/`, the
+/// rebuilt bytes, and the length of the bytes as sent.
+struct Resolved {
+    name: String,
+    bytes: Vec<u8>,
+    sent: usize,
+}
+
+/// Rebuild every file the adapter sent, by `ref`, or say why it was refused.
+fn resolve_files(st: &PullState) -> BTreeMap<String, Result<Resolved, String>> {
+    st.files
+        .iter()
+        .map(|(r, h)| {
+            let out = files::rebuild_image(&h.bytes).map(|(kind, rebuilt)| Resolved {
+                name: format!("{}.{}", files::sha256_hex(&rebuilt), kind.extension()),
+                bytes: rebuilt,
+                sent: h.bytes.len(),
+            });
+            (r.clone(), out)
+        })
+        .collect()
+}
+
+/// Turn each `image` value of an input row into the name of a file: a
+/// `ref` the pull carried a file for, within the field's `max_bytes`, or
+/// the name of a file git already holds. A file a value resolves to is
+/// added to `candidates`; any other value refuses the row with the reason.
+fn resolve_images(
+    row: &mut Value,
+    col: &Collection,
+    resolved: &BTreeMap<String, Result<Resolved, String>>,
+    files_dir: &Path,
+    candidates: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let Value::Obj(o) = row else {
+        return Ok(());
+    };
+    for (f, field) in &col.fields {
+        let Type::Image { max_bytes } = field.ty else {
+            continue;
+        };
+        let t = match o.get(f) {
+            None | Some(Value::Null) => continue,
+            Some(Value::Str(t)) if t.is_empty() => continue,
+            Some(Value::Str(t)) => t.clone(),
+            Some(_) => return Err(format!("{f} is not a file reference")),
+        };
+        match resolved.get(&t) {
+            Some(Ok(r)) if r.sent > max_bytes => {
+                return Err(format!(
+                    "{f}: the file for {} is {} bytes, more than its max_bytes {max_bytes}",
+                    printable(&t),
+                    r.sent
+                ));
+            }
+            Some(Ok(r)) => {
+                candidates
+                    .entry(r.name.clone())
+                    .or_insert_with(|| r.bytes.clone());
+                o.insert(f.clone(), Value::Str(r.name.clone()));
+            }
+            Some(Err(e)) => {
+                return Err(format!(
+                    "{f}: the file for {} was refused: {e}",
+                    printable(&t)
+                ));
+            }
+            None if files::is_file_name(&t)
+                && std::fs::symlink_metadata(files_dir.join(&t)).is_ok_and(|m| m.is_file()) => {}
+            None => {
+                return Err(format!(
+                    "{f}: the pull carried no file for {}, and it names no file in data/files",
+                    printable(&t)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every file name the site's rows will hold in an `image` field once the
+/// prepared collections are written, or `None` when the manifest has no
+/// `image` field.
+fn site_image_names(
+    site: &Site,
+    prepared: &[site::Prepared],
+) -> Result<Option<BTreeSet<String>>, String> {
+    let mut named = BTreeSet::new();
+    let mut any = false;
+    for (name, col) in &site.manifest.collections {
+        if !has_image(col) {
+            continue;
+        }
+        any = true;
+        let loaded;
+        let rows = match prepared.iter().find(|p| p.report.collection == *name) {
+            Some(p) => &p.rows,
+            None => {
+                loaded = site.load_rows(name)?.0;
+                &loaded
+            }
+        };
+        for row in rows {
+            for (f, field) in &col.fields {
+                if let (Type::Image { .. }, Some(Value::Str(t))) = (&field.ty, row.get(f)) {
+                    named.insert(t.clone());
+                }
+            }
+        }
+    }
+    Ok(any.then_some(named))
+}
+
+/// Remove each regular file in `data/files/` named `<sha256>.<ext>` that
+/// no row names, and return their names. A symbolic link at `data/files`
+/// is left alone; `check` reports it.
+fn remove_unnamed_files(dir: &Path, named: &BTreeSet<String>) -> Result<Vec<String>, String> {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Ok(Vec::new());
+    }
+    let mut removed = Vec::new();
+    for e in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let e = e.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let Some(n) = e.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !files::is_file_name(&n) || named.contains(&n) {
+            continue;
+        }
+        if e.file_type().is_ok_and(|t| t.is_file()) {
+            std::fs::remove_file(e.path()).map_err(|x| format!("{}: {x}", e.path().display()))?;
+            removed.push(n);
+        }
+    }
+    removed.sort();
+    Ok(removed)
 }
 
 /// The refs the gathered rows name in an `image` field.

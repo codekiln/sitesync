@@ -139,3 +139,45 @@ fn author_id_that_follows_the_rule_is_kept() {
         assert_eq!(merge::clean(&c, col).unwrap(), c);
     }
 }
+
+/// The row-merge requirement "A skipped row does not remove a state row":
+/// git's row stays for every skipped host id, even when the host sends a
+/// row with that id, and the removal guard counts only rows the read
+/// really removes, so a read whose every row was skipped removes nothing.
+#[test]
+fn skipped_state_row_keeps_git_row_and_is_not_counted_as_removed() {
+    let text = r#"{"site":"t","copies":["claude"],"collections":{"marks":{"kind":"state","reach":"git","fields":{"mark":{"type":"text","max":40}},"on":{"claude":"write"}}}}"#;
+    let m = manifest::parse(&json::parse(text, json::LIMITS).unwrap()).unwrap();
+    let col = &m.collections["marks"];
+    let rows = [
+        r#"{"host":"claude","host_id":"a1","id":"claude:a1","mark":"old"}"#,
+        r#"{"host":"claude","host_id":"a2","id":"claude:a2","mark":"old"}"#,
+        r#"{"host":"claude","host_id":"a3","id":"claude:a3","mark":"old"}"#,
+    ];
+    let existing = || merge::read_rows(&(rows.join("\n") + "\n")).unwrap();
+    let pull = merge::Pull {
+        col,
+        host: "claude",
+        complete: true,
+        allow_removal: false,
+    };
+    let keep = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
+    let input = [
+        json::parse(r#"{"id":"a1","mark":"new"}"#, json::LIMITS).unwrap(),
+        json::parse(r#"{"id":"a2","mark":"new"}"#, json::LIMITS).unwrap(),
+    ];
+    let out = merge::merge_keeping(existing(), &input, &pull, &keep(&["a2", "a3"])).unwrap();
+    assert_eq!(out.changed, vec!["claude:a1".to_string()]);
+    assert!(out.removed.is_empty(), "{:?}", out.removed);
+    let written = merge::write_rows(&out.rows);
+    assert!(
+        written.contains(rows[1]) && written.contains(rows[2]),
+        "{written}"
+    );
+    // Every row skipped: an empty read that removes nothing passes.
+    let out = merge::merge_keeping(existing(), &[], &pull, &keep(&["a1", "a2", "a3"])).unwrap();
+    assert!(out.removed.is_empty());
+    assert_eq!(merge::write_rows(&out.rows), rows.join("\n") + "\n");
+    // Without the skipped ids, the same empty read is refused.
+    assert!(merge::merge_keeping(existing(), &[], &pull, &keep(&[])).is_err());
+}
