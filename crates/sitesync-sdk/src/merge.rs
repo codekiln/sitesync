@@ -72,6 +72,15 @@ pub fn image_name(t: &str) -> bool {
         && matches!(ext, "png" | "jpg" | "gif" | "webp")
 }
 
+/// Whether `t` follows the author-id rule: 1 to 128 ASCII letters, digits,
+/// `_` or `-`. An adapter builds paths and host ids from an author id, so
+/// one such as `../admin` must never reach git.
+pub fn author_id(t: &str) -> bool {
+    (1..=128).contains(&t.len())
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// A row with only its declared fields, checked, and no email.
 pub fn clean(row: &Row, col: &Collection) -> Result<Row, String> {
     let mut out = Row::new();
@@ -150,6 +159,14 @@ pub fn clean(row: &Row, col: &Collection) -> Result<Row, String> {
             }
             let t = strip(t);
             if t.is_empty() {
+                continue;
+            }
+            // An author id that breaks the rule is dropped and the row kept,
+            // as the requirement "An author id is one plain name" asks.
+            if k == "author_id" {
+                if author_id(t) {
+                    out.insert(k.to_string(), Value::Str(t.to_string()));
+                }
                 continue;
             }
             if t.chars().any(bad_control) {

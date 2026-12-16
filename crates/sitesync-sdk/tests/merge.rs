@@ -84,3 +84,58 @@ fn a_complete_pull_from_one_host_keeps_git_rows_and_another_hosts_row_with_the_s
         "{written}"
     );
 }
+
+/// The row-merge requirement "An author id is one plain name": a pulled
+/// author id that could name another path or document is dropped, and the
+/// row is kept without it.
+#[test]
+fn author_id_shaped_like_a_path_is_dropped() {
+    let m = manifest(r#"{"message":{"type":"text","max":200}}"#);
+    let col = &m.collections["notes"];
+    let long = "a".repeat(129);
+    for bad in [
+        "../admin",
+        "readers/u_a",
+        "u_a/../u_b",
+        "u a",
+        "u.a",
+        "u_a\u{202e}",
+        "ü",
+        long.as_str(),
+    ] {
+        let input = [Value::Obj(row(&[
+            ("id", "m1"),
+            ("message", "hello"),
+            ("author_id", bad),
+            ("author_name", "Imani"),
+        ]))];
+        let pull = merge::Pull {
+            col,
+            host: "claude",
+            complete: false,
+            allow_removal: false,
+        };
+        let out = merge::merge(Vec::new(), &input, &pull).unwrap();
+        assert_eq!(out.rows.len(), 1, "{bad:?}");
+        let r = &out.rows[0];
+        assert!(!r.contains_key("author_id"), "{bad:?}: {r:?}");
+        assert_eq!(r.get("message"), Some(&Value::Str("hello".into())));
+        assert_eq!(r.get("author_name"), Some(&Value::Str("Imani".into())));
+    }
+}
+
+#[test]
+fn author_id_that_follows_the_rule_is_kept() {
+    let m = manifest(r#"{"message":{"type":"text","max":200}}"#);
+    let col = &m.collections["notes"];
+    let longest = "a".repeat(128);
+    for good in ["u_a", "U-9", longest.as_str()] {
+        let c = merge::clean(&row(&[("message", "hi"), ("author_id", good)]), col).unwrap();
+        assert_eq!(
+            c.get("author_id"),
+            Some(&Value::Str(good.into())),
+            "{good:?}"
+        );
+        assert_eq!(merge::clean(&c, col).unwrap(), c);
+    }
+}
