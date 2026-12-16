@@ -69,11 +69,20 @@ The adapters file SHALL accept, beside `tools.read` and `tools.write`, a list `t
 - **WHEN** the Claude adapter's `tools.restore` lists `db_write` and its answer to `publish` asks for `db_write`
 - **THEN** the core refuses the call and exits 2
 
+### Requirement: Resume after a saved write
+
+For a publish or a restore, `sitesync resume` SHALL repeat every check `apply` makes before an order that asks for a write tool. After a write's result is saved, it SHALL check only the order's hash and the checkout before sending the request again with the saved results.
+
+#### Scenario: Resuming a restore after its write
+
+- **WHEN** the agent saved the result of a restore's `db_write` and runs `sitesync resume`
+- **THEN** the core checks the order's hash and the checkout, sends the result to the adapter, and then reads the host to verify the restore, without repeating the check that the host is unchanged since the plan
+
 ## MODIFIED Requirements
 
 ### Requirement: Agent step
 
-When an adapter answers with `needs`, the core SHALL refuse any call whose tool is not in that adapter's allowlist, and any write tool outside a `publish` or `restore` during `apply`. Otherwise it SHALL write a work order, keep the order's hash outside the order's folder, print the calls, and exit 4. `sitesync resume` SHALL refuse a work order that no longer matches its hash. For a publish or a restore, it SHALL repeat every check `apply` makes before an order that asks for a write tool, and after a write's result is saved SHALL check only the order's hash and the checkout before sending the request again with the saved results.
+When an adapter answers with `needs`, the core SHALL refuse any call whose tool is not in that adapter's allowlist, and any write tool outside a `publish` or `restore` during `apply`. Otherwise it SHALL write a work order, keep the order's hash outside the order's folder, print the calls, and exit 4. `sitesync resume` SHALL refuse a work order that no longer matches its hash.
 
 #### Scenario: An agent finishes a publish
 
@@ -99,8 +108,3 @@ When an adapter answers with `needs`, the core SHALL refuse any call whose tool 
 
 - **WHEN** an adapter answers `pull` with a call to `db_write`
 - **THEN** the core refuses the call, writes no work order, and exits 2
-
-#### Scenario: Resuming a restore after its write
-
-- **WHEN** the agent saved the result of a restore's `db_write` and runs `sitesync resume`
-- **THEN** the core checks the order's hash and the checkout, sends the result to the adapter, and then reads the host to verify the restore, without repeating the check that the host is unchanged since the plan
