@@ -309,3 +309,281 @@ impl World {
         fs::read_to_string(self.home.join("gh.log")).unwrap_or_default()
     }
 }
+
+/// A stand-in for `gh` in workflow mode. `gh api <path>` prints the file
+/// `$HOME/api/<path with / ? & = as _>`, which holds the status line,
+/// headers and body as `gh api --include` prints them, or a 404. When
+/// `<file>.then` exists and the path was asked for at least `<file>.after`
+/// times, it prints `<file>.then` instead. `gh run download <id>` copies
+/// `$HOME/runs/<id>.json` into the folder as the digests file.
+pub const FAKE_GH_API: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/gh.log"
+if [ "$1" = run ] && [ "$2" = download ]; then
+  id=$3; dir=""
+  while [ $# -gt 0 ]; do
+    if [ "$1" = --dir ]; then dir=$2; fi
+    shift
+  done
+  f="$HOME/runs/$id.json"
+  if [ ! -f "$f" ]; then echo "no valid artifacts found to download" >&2; exit 1; fi
+  cp "$f" "$dir/sitesync-digests.json"
+  exit 0
+fi
+if [ "$1" != api ]; then echo "unexpected gh call" >&2; exit 2; fi
+for a in "$@"; do path=$a; done
+key=$(printf '%s' "$path" | tr '/?&=' '____')
+f="$HOME/api/$key"
+n=0
+if [ -f "$HOME/count-$key" ]; then n=$(cat "$HOME/count-$key"); fi
+echo $((n + 1)) > "$HOME/count-$key"
+if [ -f "$f.then" ] && [ "$n" -ge "$(cat "$f.after")" ]; then f="$f.then"; fi
+if [ ! -f "$f" ]; then
+  printf 'HTTP/2.0 404 Not Found\r\n\r\n{"message":"Not Found"}'
+  echo "gh: Not Found (HTTP 404)" >&2
+  exit 1
+fi
+cat "$f"
+"#;
+
+/// A made-up commit id.
+pub fn sha(c: char) -> String {
+    c.to_string().repeat(40)
+}
+
+/// A made-up build digest.
+pub fn digest(c: char) -> String {
+    format!("sha256:{}", c.to_string().repeat(64))
+}
+
+/// A workflow-mode world: the stand-in `gh` above, and the settings for
+/// the `pages.yml` workflow of sam/reading-list.
+pub fn workflow_world(name: &str) -> World {
+    let mut w = World::new(name);
+    let gh = w.home.join("bin/gh");
+    fs::write(&gh, FAKE_GH_API).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(w.home.join("api")).unwrap();
+    fs::create_dir_all(w.home.join("runs")).unwrap();
+    w.extra
+        .push(("SITESYNC_PAGES_MODE".into(), "workflow".into()));
+    w.extra
+        .push(("SITESYNC_PAGES_WORKFLOW".into(), "pages.yml".into()));
+    w
+}
+
+fn api_key(path: &str) -> String {
+    path.chars()
+        .map(|c| {
+            if matches!(c, '/' | '?' | '&' | '=') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// When every stand-in run started and last changed, and a time between.
+pub const RUN_START: &str = "2026-12-14T10:00:00Z";
+pub const RUN_MIDDLE: &str = "2026-12-14T10:00:30Z";
+pub const RUN_END: &str = "2026-12-14T10:01:00Z";
+
+/// The path of the workflow's newest runs on `main`, newest created first.
+pub const NEWEST_SUCCESS: &str =
+    "repos/sam/reading-list/actions/workflows/pages.yml/runs?branch=main&per_page=100";
+
+/// One run as the runs list gives it.
+pub fn run_item(id: u64, conclusion: &str, attempt: u64, started: &str) -> String {
+    format!(
+        r#"{{"id":{id},"event":"push","status":"completed","conclusion":"{conclusion}","run_attempt":{attempt},"run_started_at":"{started}"}}"#
+    )
+}
+
+/// The runs list holding `items`, newest created first.
+pub fn runs_json(items: &[String]) -> String {
+    format!(
+        r#"{{"total_count":{},"workflow_runs":[{}]}}"#,
+        items.len(),
+        items.join(",")
+    )
+}
+
+/// The answer listing `run` as the newest successful run.
+pub fn newest_success_json(run: u64) -> String {
+    runs_json(&[run_item(run, "success", 1, RUN_START)])
+}
+
+/// One deployment as GitHub lists it.
+pub struct Dep {
+    pub id: u64,
+    pub sha: String,
+    pub creator: String,
+    pub state: String,
+    pub status_creator: String,
+    pub created_at: String,
+    pub status_created_at: String,
+    pub log_url: String,
+}
+
+impl Dep {
+    /// A deployment that run `run` made and marked as succeeded. GitHub
+    /// names the person whose push started the run as its creator.
+    pub fn good(id: u64, sha: &str, run: u64) -> Dep {
+        Dep {
+            id,
+            sha: sha.to_string(),
+            creator: "sam".into(),
+            state: "success".into(),
+            status_creator: "sam".into(),
+            created_at: RUN_MIDDLE.into(),
+            status_created_at: "2026-12-14T10:00:40Z".into(),
+            log_url: format!("https://github.com/sam/reading-list/actions/runs/{run}/job/{run}7"),
+        }
+    }
+}
+
+impl World {
+    /// Answer `GET <path>` with `body` and HTTP `status`.
+    pub fn answer(&self, path: &str, status: u16, body: &str) {
+        fs::write(
+            self.home.join("api").join(api_key(path)),
+            format!("HTTP/2.0 {status} X\r\nContent-Type: application/json\r\n\r\n{body}"),
+        )
+        .unwrap();
+    }
+
+    /// From the `after`th ask on, answer `GET <path>` with `body` instead.
+    pub fn answer_later(&self, path: &str, after: usize, body: &str) {
+        let f = self.home.join("api").join(api_key(path));
+        let f = f.display();
+        fs::write(
+            format!("{f}.then"),
+            format!("HTTP/2.0 200 OK\r\n\r\n{body}"),
+        )
+        .unwrap();
+        fs::write(format!("{f}.after"), after.to_string()).unwrap();
+        let _ = fs::remove_file(self.home.join(format!("count-{}", api_key(path))));
+    }
+
+    /// A repository on `main` whose Pages a workflow deploys, and whose
+    /// environment lets only `main` deploy.
+    pub fn pages_by_workflow(&self) {
+        let r = "repos/sam/reading-list";
+        self.answer(r, 200, r#"{"default_branch":"main"}"#);
+        self.answer(&format!("{r}/pages"), 200, r#"{"build_type":"workflow"}"#);
+        self.answer(
+            &format!("{r}/environments/github-pages"),
+            200,
+            r#"{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}"#,
+        );
+        self.answer(
+            &format!("{r}/environments/github-pages/deployment-branch-policies?per_page=100"),
+            200,
+            r#"{"total_count":1,"branch_policies":[{"name":"main","type":"branch"}]}"#,
+        );
+    }
+
+    /// The deployments list, newest first, and each one's newest status.
+    pub fn deployments_json(&self, deps: &[Dep]) -> String {
+        for d in deps {
+            self.answer(
+                &format!(
+                    "repos/sam/reading-list/deployments/{}/statuses?per_page=1",
+                    d.id
+                ),
+                200,
+                &format!(
+                    r#"[{{"id":{},"state":"{}","created_at":"{}","creator":{{"login":"{}"}},"log_url":"{}"}}]"#,
+                    d.id + 5000,
+                    d.state,
+                    d.status_created_at,
+                    d.status_creator,
+                    d.log_url
+                ),
+            );
+        }
+        let items: Vec<String> = deps
+            .iter()
+            .map(|d| {
+                format!(
+                    r#"{{"id":{},"sha":"{}","ref":"main","environment":"github-pages","created_at":"{}","creator":{{"login":"{}"}}}}"#,
+                    d.id, d.sha, d.created_at, d.creator
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(","))
+    }
+
+    pub fn deployments(&self, deps: &[Dep]) {
+        let body = self.deployments_json(deps);
+        self.answer(
+            "repos/sam/reading-list/deployments?environment=github-pages&per_page=30",
+            200,
+            &body,
+        );
+    }
+
+    /// A completed run of `path` on `branch` for `sha`.
+    pub fn run(&self, id: u64, path: &str, branch: &str, sha: &str, conclusion: &str) {
+        self.answer(
+            &format!("repos/sam/reading-list/actions/runs/{id}"),
+            200,
+            &format!(
+                r#"{{"id":{id},"path":"{path}","head_branch":"{branch}","head_sha":"{sha}","event":"push","status":"completed","conclusion":"{conclusion}","run_attempt":1,"run_started_at":"{RUN_START}","updated_at":"{RUN_END}"}}"#
+            ),
+        );
+    }
+
+    /// Pages' own status of the deployment of `sha`.
+    pub fn pages_status(&self, sha: &str, status: &str) {
+        self.answer(
+            &format!("repos/sam/reading-list/pages/deployments/{sha}"),
+            200,
+            &format!(r#"{{"status":"{status}"}}"#),
+        );
+    }
+
+    /// The digests file run `id` saved.
+    pub fn run_digests(&self, id: u64, body: &str) {
+        fs::write(self.home.join("runs").join(format!("{id}.json")), body).unwrap();
+    }
+
+    /// Name `run` as the newest successful run of the workflow on `main`.
+    pub fn newest_success(&self, run: u64) {
+        self.answer(NEWEST_SUCCESS, 200, &newest_success_json(run));
+    }
+
+    /// A trusted deployment of `sha` by run `run`, recording `digests`.
+    /// The caller names the newest successful run.
+    pub fn trusted(&self, dep: u64, sha: &str, run: u64, digests: &str) -> Dep {
+        self.run(run, ".github/workflows/pages.yml", "main", sha, "success");
+        self.pages_status(sha, "succeed");
+        self.run_digests(run, digests);
+        Dep::good(dep, sha, run)
+    }
+
+    /// The default branch's tip and the workflow's newest run for it.
+    pub fn tip_run(&self, sha: &str, run: Option<(u64, &str, &str)>) {
+        self.answer(
+            "repos/sam/reading-list/branches/main",
+            200,
+            &format!(r#"{{"name":"main","commit":{{"sha":"{sha}"}}}}"#),
+        );
+        let runs = match run {
+            None => String::new(),
+            Some((id, status, conclusion)) => format!(
+                r#"{{"id":{id},"head_sha":"{sha}","status":"{status}","conclusion":{}}}"#,
+                if conclusion.is_empty() {
+                    "null".to_string()
+                } else {
+                    format!("\"{conclusion}\"")
+                }
+            ),
+        };
+        self.answer(
+            &format!("repos/sam/reading-list/actions/workflows/pages.yml/runs?branch=main&head_sha={sha}&per_page=1"),
+            200,
+            &format!(r#"{{"total_count":1,"workflow_runs":[{runs}]}}"#),
+        );
+    }
+}

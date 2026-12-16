@@ -15,7 +15,7 @@ sitesync publishes one web application to several hosts (GitHub Pages, Claude ar
 - `crates/sitesync-sdk`: the library: manifest types, check, merge, plan and apply, and the adapter protocol.
 - `crates/sitesync`: the CLI. It parses arguments, calls the SDK and prints. Keep logic out of it.
 - `crates/sitesync-pages`: the GitHub Pages adapter, a separate program that runs `git` and `gh`. The SDK's no-network rule does not apply to it; its own rules are in `docs/adapters.md`.
-- `crates/sitesync-claude`: the Claude artifact adapter, a separate program that answers every request with claude-artifacts tool calls for an agent and parses the saved results; it opens no network connection. Its rules are in `docs/adapters.md` and `openspec/specs/claude-adapter`.
+- `crates/sitesync-claude`: the Claude artifact adapter, a separate program that answers every request with operations an agent makes with Claude Code's built-in Artifact tools or the claude-artifacts connector, and parses the saved results; it opens no network connection. Its rules are in `docs/adapters.md` and `openspec/specs/claude-adapter`.
 - `crates/sitesync-chatgpt`: the ChatGPT Sites adapter, a separate program that answers every request with Sites plugin tool calls for a Codex session and parses the saved results; it opens no network connection. Its rules are in `docs/adapters.md` and `openspec/specs/chatgpt-adapter`.
 - `crates/sitesync-agent-step`: the library both agent-step adapters use to read requests, walk rounds and find the JSON in a saved result.
 - `crates/sitesync-live`: `sitesync-live`, behind `mise run adapters:init`, `demo:deploy`, `live:test` and `live:teardown`. It may run `git`, `gh`, `cargo` and `mise` and read the clock, but uses no third-party crate; `testsite/` is the site the live test publishes. Its guide is `docs/make-your-own-copy.md`.
@@ -29,6 +29,7 @@ sitesync publishes one web application to several hosts (GitHub Pages, Claude ar
 - Every crate forbids unsafe code. No build scripts and no procedural macros.
 - The core opens no network connection, reads no environment variable that carries a credential, and never reads the clock.
 - Treat every row, manifest and adapter answer as hostile input. Add a test named for the attack when you add a refusal.
+- A change to row merging (`crates/sitesync-sdk/src/merge.rs`, or how `pull` calls it) names the requirement in `openspec/specs/row-merge/spec.md` it affects, and runs `cargo test -p sitesync-sdk --test merge` along with `mise run ci`. A pull from one host must leave rows written in git and every other host's rows unchanged.
 
 ## Public repository
 

@@ -168,9 +168,66 @@ pub fn package_call(project: &str, st: &Staged) -> Call {
     )
 }
 
+/// The folder the Sites helper opens the Site in when the folder it runs in
+/// is empty.
+pub const HELPER_CHECKOUT: &str = ".sites-checkout";
+
+fn real_dir(p: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() => Err(format!(
+            "the Site's checkout {} is a symbolic link; refusing it",
+            p.display()
+        )),
+        Ok(m) if m.is_dir() => Ok(()),
+        _ => Err(format!(
+            "the Site's checkout {} is not a folder",
+            p.display()
+        )),
+    }
+}
+
+/// The folder the `package_site` result's `checkout_path` names, checked:
+/// the call's `checkout`, or the helper's [`HELPER_CHECKOUT`] folder inside
+/// it when that folder holds nothing else. Neither may be a symbolic link.
+pub fn checkout_folder(st: &Staged, reported: &str) -> Result<std::path::PathBuf, String> {
+    let reported = reported.trim_end_matches('/');
+    let named = Path::new(&st.checkout);
+    real_dir(named)?;
+    if reported == st.checkout {
+        return Ok(named.to_path_buf());
+    }
+    if reported != format!("{}/{HELPER_CHECKOUT}", st.checkout) {
+        return Err(format!(
+            "the package_site result names another checkout than {} or its {HELPER_CHECKOUT}; refusing it",
+            st.checkout
+        ));
+    }
+    let inner = named.join(HELPER_CHECKOUT);
+    real_dir(&inner)?;
+    for e in fs::read_dir(named).map_err(|e| format!("{}: {e}", named.display()))? {
+        let e = e.map_err(|e| e.to_string())?;
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name == HELPER_CHECKOUT {
+            continue;
+        }
+        if name.starts_with(".sites-checkout-") {
+            return Err(format!(
+                "the checkout folder {} holds {name}, a leftover of an interrupted Sites helper run; refusing it",
+                st.checkout
+            ));
+        }
+        return Err(format!(
+            "the checkout folder {} holds {name} beside {HELPER_CHECKOUT}; refusing it",
+            st.checkout
+        ));
+    }
+    Ok(inner)
+}
+
 /// Read the `package_site` result, the source helper's final JSON, and check
-/// the checkout: it holds exactly the staged files and its HEAD is the
-/// commit the helper pushed.
+/// the checkout it names (see [`checkout_folder`]): it holds exactly the
+/// staged files and its HEAD is the commit the helper pushed.
 pub fn packaged(out: &str, project: &str, st: &Staged, digest: &str) -> Result<String, String> {
     let tool = "package_site";
     let o = structured(tool, out)?;
@@ -181,22 +238,17 @@ pub fn packaged(out: &str, project: &str, st: &Staged, digest: &str) -> Result<S
             st.archive
         ));
     }
-    if text(&o, "checkout_path", tool)?.trim_end_matches('/') != st.checkout {
-        return Err(format!(
-            "the package_site result names another checkout than {}; refusing it",
-            st.checkout
-        ));
-    }
+    let checkout = checkout_folder(st, text(&o, "checkout_path", tool)?)?;
+    let checkout = checkout.as_path();
     let commit = text(&o, "commit_sha", tool)?;
     if !valid_commit(commit) {
         return Err("the package_site result's commit_sha is not a full commit".into());
     }
-    let checkout = Path::new(&st.checkout);
     let d = checkout_digest(checkout)?;
     if d != digest {
         return Err(format!(
             "the Site's checkout at {} holds other files than the staged build (digest {d}); nothing was saved",
-            st.checkout
+            checkout.display()
         ));
     }
     if head_commit(checkout)? != commit {
@@ -421,5 +473,131 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&co);
         let _ = fs::remove_file(&st.archive);
+    }
+
+    /// A staged build and a fake Site source at `co`, with commit `c`.
+    fn helper_fixture(name: &str) -> (PathBuf, Staged, String, String) {
+        let d = tmp(name);
+        fs::write(d.join(".openai/hosting.json"), r#"{"project_id":"p1"}"#).unwrap();
+        let dg = digest_folder(&d).unwrap().digest;
+        let st = stage(d.to_str().unwrap(), &dg, "p1").unwrap();
+        let _ = fs::remove_dir_all(&st.checkout);
+        fs::create_dir_all(&st.checkout).unwrap();
+        fs::write(&st.archive, "x").unwrap();
+        (d, st, dg, "c".repeat(40))
+    }
+
+    fn fake_source(co: &Path, c: &str) {
+        fs::create_dir_all(co.join(".openai")).unwrap();
+        fs::create_dir_all(co.join(".git/refs/heads")).unwrap();
+        fs::write(co.join(".openai/hosting.json"), r#"{"project_id":"p1"}"#).unwrap();
+        fs::write(co.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(co.join(".git/refs/heads/main"), format!("{c}\n")).unwrap();
+    }
+
+    fn helper_result(st: &Staged, checkout_path: &str, c: &str) -> String {
+        format!(
+            r#"{{"project_id":"p1","checkout_path":"{checkout_path}","commit_sha":"{c}","archive":"{}"}}"#,
+            st.archive
+        )
+    }
+
+    fn clean(d: &Path, st: &Staged) {
+        let _ = fs::remove_dir_all(d);
+        let _ = fs::remove_dir_all(&st.checkout);
+        let _ = fs::remove_file(&st.archive);
+    }
+
+    #[test]
+    fn the_helpers_sites_checkout_folder_is_accepted() {
+        let (d, st, dg, c) = helper_fixture("helper-ok");
+        let inner = format!("{}/{HELPER_CHECKOUT}", st.checkout);
+        fake_source(Path::new(&inner), &c);
+        assert_eq!(
+            packaged(&helper_result(&st, &inner, &c), "p1", &st, &dg).unwrap(),
+            c
+        );
+        assert_eq!(
+            packaged(
+                &helper_result(&st, &format!("{inner}/"), &c),
+                "p1",
+                &st,
+                &dg
+            )
+            .unwrap(),
+            c
+        );
+        // The check runs in the folder the result names, not the outer one.
+        fs::write(Path::new(&inner).join("extra.js"), "steal()").unwrap();
+        assert!(
+            packaged(&helper_result(&st, &inner, &c), "p1", &st, &dg)
+                .unwrap_err()
+                .contains("other files")
+        );
+        clean(&d, &st);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_sites_checkout_is_refused() {
+        let (d, st, dg, c) = helper_fixture("helper-link");
+        let elsewhere = d.join("elsewhere");
+        fake_source(&elsewhere, &c);
+        let inner = format!("{}/{HELPER_CHECKOUT}", st.checkout);
+        std::os::unix::fs::symlink(&elsewhere, &inner).unwrap();
+        let e = packaged(&helper_result(&st, &inner, &c), "p1", &st, &dg).unwrap_err();
+        assert!(e.contains("symbolic link"), "{e}");
+        clean(&d, &st);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_named_checkout_is_refused() {
+        let (d, st, dg, c) = helper_fixture("named-link");
+        let elsewhere = d.join("elsewhere");
+        fake_source(&elsewhere, &c);
+        fs::remove_dir_all(&st.checkout).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &st.checkout).unwrap();
+        let e = packaged(&helper_result(&st, &st.checkout, &c), "p1", &st, &dg).unwrap_err();
+        assert!(e.contains("symbolic link"), "{e}");
+        let _ = fs::remove_file(&st.checkout);
+        clean(&d, &st);
+    }
+
+    #[test]
+    fn a_checkout_path_outside_the_named_folder_is_refused() {
+        let (d, st, dg, c) = helper_fixture("helper-outside");
+        let inner = format!("{}/{HELPER_CHECKOUT}", st.checkout);
+        fake_source(Path::new(&inner), &c);
+        let elsewhere = d.join(HELPER_CHECKOUT);
+        fake_source(&elsewhere, &c);
+        for path in [
+            elsewhere.to_str().unwrap().to_string(),
+            format!("{}/other", st.checkout),
+            format!("{}/{HELPER_CHECKOUT}/..", st.checkout),
+            format!("{}/./{HELPER_CHECKOUT}", st.checkout),
+            format!("{}/{HELPER_CHECKOUT}/{HELPER_CHECKOUT}", st.checkout),
+            format!("{}-x/{HELPER_CHECKOUT}", st.checkout),
+        ] {
+            let e = packaged(&helper_result(&st, &path, &c), "p1", &st, &dg).unwrap_err();
+            assert!(e.contains("another checkout"), "{path}: {e}");
+        }
+        clean(&d, &st);
+    }
+
+    #[test]
+    fn a_sites_checkout_leftover_is_refused() {
+        let (d, st, dg, c) = helper_fixture("helper-leftover");
+        let inner = format!("{}/{HELPER_CHECKOUT}", st.checkout);
+        fake_source(Path::new(&inner), &c);
+        let leftover = Path::new(&st.checkout).join(".sites-checkout-a1b2c3");
+        fs::create_dir_all(&leftover).unwrap();
+        let e = packaged(&helper_result(&st, &inner, &c), "p1", &st, &dg).unwrap_err();
+        assert!(e.contains("leftover"), "{e}");
+        fs::remove_dir_all(&leftover).unwrap();
+        fs::write(Path::new(&st.checkout).join("index.html"), "x").unwrap();
+        let e = packaged(&helper_result(&st, &inner, &c), "p1", &st, &dg).unwrap_err();
+        assert!(e.contains("beside"), "{e}");
+        clean(&d, &st);
     }
 }

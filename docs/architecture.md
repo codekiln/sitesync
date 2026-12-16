@@ -26,7 +26,7 @@ flowchart TB
 
 - **`crates/sitesync`** parses arguments, calls the library and prints. It holds no logic of its own. `src/bin/sitesync-fake-adapter.rs` is an adapter driven by a script file, used only by tests.
 - **`crates/sitesync-sdk`** does everything else, with the Rust standard library alone.
-- **`crates/sitesync-pages`** is the GitHub Pages adapter. It runs `git` and `gh` itself.
+- **`crates/sitesync-pages`** is the GitHub Pages adapter. It runs `git` and `gh` itself. `src/branch.rs` publishes to a Pages branch; `src/workflow.rs` serves workflow mode, where the repository's GitHub Actions workflow deploys Pages and the adapter reads what it deployed and waits for it.
 - **`crates/sitesync-claude`** is the Claude artifact adapter. It talks to no host: it answers with tool calls for an agent and reads the results the agent saves.
 - **`crates/sitesync-chatgpt`** is the ChatGPT Sites adapter. Like the Claude adapter, it answers with tool calls, here for a Codex session with the Sites plugin.
 - **`crates/sitesync-agent-step`** holds what the two agent-step adapters share: reading a request strictly, walking its rounds and checking each round holds the calls the adapter asks for, size limits per tool, and finding the JSON object a saved result starts with.
@@ -101,6 +101,16 @@ flowchart TB
 
 Given a rows file after `--from COPY`, `pull` reads the rows from the file instead of asking the adapter, then checks and merges them the same way. A `state` collection read from a file also needs `--complete`.
 
+#### A reader's submission, from the page to the git diff
+
+Take a reader who sends a chat message on the Claude copy of `site/chat`, while git already holds a message written in git and one pulled from the ChatGPT copy.
+
+1. The page saves the message as a row in the reader's own document in the artifact's database, with an id the page chose, such as `r1`.
+2. `sitesync pull --from claude` asks `sitesync-claude` for the `messages` collection. The adapter answers with work orders; an agent reads the readers' documents with the Artifact tools and saves the results, and the adapter turns them into `{"row": …}` lines. It names the row `<reader id>-r1` and takes the author from the reader, whatever the row says. [Adapters](adapters.md#set-up-the-claude-artifact-adapter) describes the reads.
+3. `merge::merge` checks each row against the manifest with `merge::clean`: undeclared fields go, email addresses are masked, and a row that breaks a field's rules is skipped.
+4. `merge::merge` then stamps the row `host: "claude"` and `id: "claude:<reader id>-r1"`. The message written in git (`git:…`) and the ChatGPT message (`chatgpt:…`) are never read or rewritten, even if one of them has the same id on its own host. This is the requirement "The core stamps the origin" in the [row-merge spec](../openspec/specs/row-merge/spec.md).
+5. `pull` writes `data/messages.jsonl`, sorted by host and id. On the branch, `git diff` shows one added line for the new message and no other change. A pull request then puts that line in front of a reviewer before it reaches the default branch.
+
 ### plan and apply
 
 `plan` compares what each host shows with what the build wrote. `apply` publishes exactly what the plan names, and refuses when anything changed in between.
@@ -119,6 +129,8 @@ flowchart TB
 ```
 
 A rerun after a crash is safe: `plan` sees a host that already shows the new build and only writes its missing record.
+
+`apply` reads the copy's status before each step and refuses a copy that no longer shows the plan's `from`. An adapter whose `describe` says `checks_from: true` makes that check itself, at the start of its `publish`, so `apply` skips its own read before a publish through it; the check closest to the first write is the one that matters. A `record` step, a step `resume` restarts after a write call with no saved result, and every other adapter still get the read first. [Adapters](adapters.md#requests-and-answers) gives the promise such an adapter makes.
 
 ### Features in plan and apply
 

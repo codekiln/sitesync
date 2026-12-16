@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The documents a `db_list` page asks for.
 pub const PAGE_DOCS: i64 = 10;
+/// The documents a built-in `list_rows` asks for: the tool's most, since
+/// this adapter reads one page through it.
+pub const BUILTIN_PAGE_DOCS: i64 = 1000;
 
 /// The rows of one page, and whether every document and row was read.
 #[derive(Debug, Default)]
@@ -153,10 +156,9 @@ pub fn cursor_of(c: Option<&str>) -> Result<(bool, Option<String>), String> {
     match c {
         None => Ok((true, None)),
         Some(c) => {
-            let (flag, rest) = c.split_at(c.len().min(1));
-            let whole = match flag {
-                "1" => true,
-                "0" => false,
+            let (whole, rest) = match (c.strip_prefix('1'), c.strip_prefix('0')) {
+                (Some(rest), _) => (true, rest),
+                (_, Some(rest)) => (false, rest),
                 _ => return Err("the request's cursor is not one this adapter wrote".into()),
             };
             if !crate::config::valid_cursor(rest) {
@@ -330,5 +332,12 @@ mod tests {
             cursor_of(Some("0abc")).unwrap(),
             (false, Some("abc".into()))
         );
+    }
+
+    #[test]
+    fn a_cursor_that_starts_with_a_multibyte_character_is_refused() {
+        for c in ["é5", "€abc", "😀"] {
+            assert!(cursor_of(Some(c)).is_err(), "{c}");
+        }
     }
 }

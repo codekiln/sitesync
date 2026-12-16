@@ -83,11 +83,11 @@ The adapter SHALL use `SITESYNC_CHATGPT_PROJECT_ID` as the Site's project id, SH
 
 ### Requirement: Publish is conditional and keeps sharing
 
-`publish` SHALL check that the staged folder has the request's digest and that its `.openai/hosting.json` names the Site's project id, SHALL read the Site again and refuse when its digest is not the request's `from`, and SHALL then ask the agent to package exactly the staged folder, set the marker, and save and deploy the version with the calls that match the Site's audience. It SHALL never ask for a call that changes who can see the Site, and SHALL never create a Site.
+`publish` SHALL check that the staged folder has the request's digest and that its `.openai/hosting.json` names the Site's project id, SHALL read the Site again and refuse when its digest is neither `from` nor `digest`, and, when it is `from`, SHALL then ask the agent to package exactly the staged folder, set the marker, and save and deploy the version with the calls that match the Site's audience. It SHALL never ask for a call that changes who can see the Site, and SHALL never create a Site.
 
 #### Scenario: Someone published after the plan
 
-- **WHEN** the Site's digest when `publish` reads it differs from `from`
+- **WHEN** the Site's digest when `publish` reads it differs from both `from` and the request's `digest`
 - **THEN** the adapter answers `ok:false` and asks for no write call
 
 #### Scenario: A Site private to its owner
@@ -160,3 +160,36 @@ The adapter SHALL refuse a saved result over its size limit for that tool, SHALL
 
 - **WHEN** a row's `member_name` is 101 characters
 - **THEN** the row is kept with its member id and no author name
+
+### Requirement: A publish checks the plan itself
+
+The adapter's `describe` answer SHALL say `checks_from: true`. When the Site's digest that `publish` reads is the request's `digest`, `publish` SHALL ask for no write call and SHALL answer the Site's address and project id.
+
+#### Scenario: The Site already shows the build
+
+- **WHEN** the Site's digest when `publish` reads it is the request's `digest`
+- **THEN** the adapter answers `ok:true` with the Site's address and project id and asks for no write call
+
+### Requirement: The package step accepts the Sites helper's checkout folder
+
+The adapter SHALL accept a `package_site` result whose `checkout_path` is the named `checkout` folder or `<checkout>/.sites-checkout`, and SHALL check the staged files and `HEAD` in that folder. It SHALL refuse a symbolic link at either folder, any other `checkout_path`, and, for `.sites-checkout`, a named folder that holds any other entry.
+
+#### Scenario: The helper opened the Site in .sites-checkout
+
+- **WHEN** the saved `package_site` result names `<checkout>/.sites-checkout`, that folder holds exactly the staged files and its `HEAD` is the reported commit, and the named `checkout` folder holds nothing else
+- **THEN** the adapter accepts the result and asks for `update_environment_variables`
+
+#### Scenario: A symbolic link at .sites-checkout
+
+- **WHEN** the saved `package_site` result names `<checkout>/.sites-checkout` and that path is a symbolic link
+- **THEN** the adapter answers `ok:false` and asks for no further call
+
+#### Scenario: A checkout path outside the named folder
+
+- **WHEN** the saved `package_site` result names a `checkout_path` other than the named `checkout` folder or its `.sites-checkout` folder
+- **THEN** the adapter answers `ok:false` and asks for no further call
+
+#### Scenario: A .sites-checkout leftover
+
+- **WHEN** the saved `package_site` result names `<checkout>/.sites-checkout` and the named `checkout` folder also holds a `.sites-checkout-*` folder
+- **THEN** the adapter answers `ok:false` and asks for no further call

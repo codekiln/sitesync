@@ -159,6 +159,10 @@ pub struct Pull<'a> {
 
 /// Merge one host's rows into the rows git holds. The core stamps the origin:
 /// whatever the input says about its host, the rows it adds are `host`'s.
+/// Rows written in git and every other host's rows come through unchanged,
+/// even one with the same id on its own host. This is the requirement "The
+/// core stamps the origin" in `openspec/specs/row-merge/spec.md`; a change
+/// here names the requirement it affects and runs `tests/merge.rs`.
 pub fn merge(existing: Vec<Row>, input: &[Value], p: &Pull) -> Result<Outcome, String> {
     let (col, host) = (p.col, p.host);
     if host == GIT_ORIGIN {

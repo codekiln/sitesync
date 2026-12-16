@@ -8,16 +8,17 @@ use sitesync_sdk::protocol::obj;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// The tools the Claude artifact adapter asks for, as `docs/adapters.md`
-/// lists them.
+/// The operations the Claude artifact adapter asks for, as
+/// `docs/adapters.md` lists them.
 pub const CLAUDE_READ: &[&str] = &[
-    "list_artifacts",
-    "get_artifact",
-    "list_files",
-    "read_declaration",
-    "db_list",
+    "find_artifact",
+    "read_artifact",
+    "list_artifact_files",
+    "read_artifact_files",
+    "read_artifact_declaration",
+    "list_rows",
 ];
-pub const CLAUDE_WRITE: &[&str] = &["publish_files", "declare_capabilities"];
+pub const CLAUDE_WRITE: &[&str] = &["publish_artifact", "declare_artifact_capabilities"];
 /// The tools the ChatGPT Sites adapter asks for.
 pub const CHATGPT_READ: &[&str] = &[
     "list_sites",
@@ -332,9 +333,9 @@ mod tests {
     #[test]
     fn agent_entries_get_exactly_the_documented_tools() {
         let e = json::to_string(&claude_entry("/bin/c", "t"));
-        assert!(e.contains(r#""read":["list_artifacts","get_artifact","list_files","read_declaration","db_list"]"#), "{e}");
+        assert!(e.contains(r#""read":["find_artifact","read_artifact","list_artifact_files","read_artifact_files","read_artifact_declaration","list_rows"]"#), "{e}");
         assert!(
-            e.contains(r#""write":["publish_files","declare_capabilities"]"#),
+            e.contains(r#""write":["publish_artifact","declare_artifact_capabilities"]"#),
             "{e}"
         );
         let e = json::to_string(&chatgpt_entry("/bin/c", "appgprj_fake0000000001", "t"));

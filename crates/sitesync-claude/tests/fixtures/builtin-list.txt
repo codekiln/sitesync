@@ -1,0 +1,5 @@
+3 published artifacts (most recently opened or updated first):
+- (mine, web page, not a Doc) sitesync live test f1e37d32 — https://claude.ai/artifact/fake000000000044133640 — updated 2026-12-15 — you opened 2026-12-15T13:14:48Z
+- (mine, web page, not a Doc) Sitesync chat demo — https://claude.ai/artifact/fake000000000034222412 — updated 2026-12-15
+- (mine, web page, not a Doc) sitesync live test ba1a26a1 — https://claude.ai/artifact/fake000000000074522731 — updated 2026-12-14
+(More exist: pass `page_token` "fakePageToken-0001_abc" with the same `scope` to list the next ones.)

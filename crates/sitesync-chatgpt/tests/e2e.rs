@@ -753,6 +753,102 @@ fn a_version_saved_after_the_plan_is_not_overwritten() {
     assert!(!w.host.calls.contains(&"package_site".to_string()));
 }
 
+/// How many times each read tool ran before the first write call, and
+/// whether a write call ran at all.
+fn reads_before_first_write(calls: &[String]) -> (BTreeMap<&str, usize>, bool) {
+    let writes = [
+        "package_site",
+        "update_environment_variables",
+        "save_site_version",
+        "deploy_site_version",
+        "save_version_and_deploy_private",
+    ];
+    let mut reads = BTreeMap::new();
+    for c in calls {
+        if writes.contains(&c.as_str()) {
+            return (reads, true);
+        }
+        *reads.entry(c.as_str()).or_insert(0) += 1;
+    }
+    (reads, false)
+}
+
+#[test]
+fn a_publish_reads_the_site_once_before_its_first_write() {
+    let mut w = World::new("one-read");
+    w.publish();
+    fs::write(
+        w.site.join("dist/chatgpt/dist/server/index.js"),
+        "export default {fetch() {return 2}}",
+    )
+    .unwrap();
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 1);
+    w.host.calls.clear();
+    let a = w.apply();
+    assert_eq!(a.status.code(), Some(0), "{}", text(&a));
+    let (reads, wrote) = reads_before_first_write(&w.host.calls);
+    assert!(wrote, "{:?}", w.host.calls);
+    for tool in [
+        "list_sites",
+        "list_site_versions",
+        "get_environment_variables",
+        "get_deployment_status",
+    ] {
+        assert_eq!(reads.get(tool), Some(&1), "{tool}: {:?}", w.host.calls);
+    }
+    // apply still reads the Site after the publish, before the record.
+    assert_eq!(
+        w.host.calls.iter().filter(|c| *c == "list_sites").count(),
+        2,
+        "{:?}",
+        w.host.calls
+    );
+    assert!(w.record().is_some());
+}
+
+#[test]
+fn a_site_changed_after_the_plan_is_refused_by_the_one_read_before_the_publish() {
+    let mut w = World::new("one-read-changed");
+    w.publish();
+    let before = w.record();
+    fs::write(
+        w.site.join("dist/chatgpt/dist/server/index.js"),
+        "export default {fetch() {return 2}}",
+    )
+    .unwrap();
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    // Someone saves and deploys a version through the plugin in between.
+    let v = w.host.save(&"e".repeat(40));
+    w.host.deploy(&v);
+    w.host.calls.clear();
+    let o = w.apply();
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("changed after the plan"), "{}", text(&o));
+    let (reads, wrote) = reads_before_first_write(&w.host.calls);
+    assert!(!wrote, "{:?}", w.host.calls);
+    assert_eq!(reads.get("list_sites"), Some(&1), "{:?}", w.host.calls);
+    assert_eq!(w.record(), before);
+}
+
+#[test]
+fn applying_the_same_plan_twice_writes_nothing_the_second_time() {
+    let mut w = World::new("twice");
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    let a = w.apply();
+    assert_eq!(a.status.code(), Some(0), "{}", text(&a));
+    let record = w.record();
+    w.host.calls.clear();
+    let a = w.apply();
+    assert_eq!(a.status.code(), Some(0), "{}", text(&a));
+    let (_, wrote) = reads_before_first_write(&w.host.calls);
+    assert!(!wrote, "{:?}", w.host.calls);
+    assert_eq!(w.record(), record);
+}
+
 #[test]
 fn a_version_saved_outside_sitesync_makes_plan_publish_again() {
     let mut w = World::new("outside");

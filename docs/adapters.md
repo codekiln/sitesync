@@ -19,7 +19,7 @@ The adapters file maps each copy to the program that serves it. sitesync reads i
     "claude": {
       "program": "/opt/sitesync/bin/sitesync-claude",
       "env": {},
-      "tools": {"read": ["get_artifact", "list_files"], "write": ["publish_files"]}
+      "tools": {"read": ["read_artifact", "list_artifact_files"], "write": ["publish_artifact"]}
     },
     "/home/sam/src/reading-list/site#claude": {
       "program": "/opt/sitesync/bin/sitesync-claude-test",
@@ -32,7 +32,7 @@ The adapters file maps each copy to the program that serves it. sitesync reads i
 
 - `program` is an absolute path to a regular file. sitesync starts it with no shell and no arguments, in the folder `/`.
 - `env` is the program's whole environment. Nothing from your shell reaches the adapter, so give `PATH` and any credential the adapter needs here.
-- `tools` lists the tool calls the adapter may ask an agent to make; see [The agent step](#the-agent-step). A tool may be listed under `read` or `write`, not both. An adapter that needs no agent leaves it out.
+- `tools` lists the tool calls the adapter may ask an agent to make; see [The agent step](#the-agent-step). For the Claude artifact adapter it lists operations, which [Claude operations](#claude-operations) maps to tools. A tool may be listed under `read` or `write`, not both. An adapter that needs no agent leaves it out.
 - A key `<absolute site folder>#<copy>` overrides `<copy>` for that site only.
 - `git` gives the environment `git` runs with. Without it, `git` gets only your `PATH` and `HOME`, and never a `GIT_*` variable.
 
@@ -45,6 +45,8 @@ Run `sitesync check SITE --adapters FILE` to check that each adapter supports th
 ## Set up the GitHub Pages adapter
 
 `sitesync-pages` publishes a site's build to a branch that GitHub Pages serves, and reads the rows readers send through the site's issue forms. It needs `git` and the GitHub CLI, `gh`, signed in to an account that can push to the repository.
+
+When a GitHub Actions workflow deploys the repository's Pages site instead of a branch, use workflow mode; see [Pages deployed by a workflow](#pages-deployed-by-a-workflow).
 
 1. Build it and copy it outside the repository, since sitesync refuses an adapter inside the checkout:
 
@@ -111,9 +113,88 @@ Each issue, open or closed, becomes one row: the id is the issue number, the tim
 
 A static page has no host to ask, so the adapter's `describe` lists `"abilities": []`. Give each feature on the Pages copy a `link` to a copy that uses it, or `none`. The adapter refuses a `status` or `publish` request that names an ability, before it reads its settings.
 
+### Pages deployed by a workflow
+
+In workflow mode the repository's own deploy workflow builds and deploys Pages. `sitesync-pages` uploads nothing: `status` reads which build Pages serves, and `publish` waits until Pages serves the planned build, then `apply` writes the record. Use it when the repository's Pages source is **GitHub Actions**.
+
+1. Add two steps to the deploy workflow, after the build and before the upload. The first records the digest of each site's folder in the upload; the second saves that record as an artifact named after the run attempt, `sitesync-digests-<attempt>`, holding `sitesync-digests.json`. Give the workflow a `concurrency` group so that one deployment runs at a time:
+
+   ```yaml
+   concurrency:
+     group: pages
+     cancel-in-progress: false
+   ```
+
+   ```yaml
+   - run: cargo install --locked --git https://github.com/codekiln/sitesync sitesync-pages
+   - run: sitesync-pages digests reading-list=_site chat=_site/chat > sitesync-digests.json
+   - uses: actions/upload-artifact@v4
+     with:
+       name: sitesync-digests-${{ github.run_attempt }}
+       path: sitesync-digests.json
+   - uses: actions/upload-pages-artifact@v3
+     with:
+       path: _site
+   ```
+
+   Each `site=folder` pair names a sitesync site and the folder its files are uploaded from. A folder inside another pair's folder, such as `_site/chat` above, is left out of the outer site's digest. In this example `reading-list` is the site at the top of the Pages site, so the adapters file sets `SITESYNC_PAGES_ROOT_SITE` to `reading-list`. The digest is computed as `plan` computes a build's, so it matches `plan` only when the workflow uploads the same files as `SITE/dist/pages/`.
+
+2. Let only the default branch deploy: **Settings**, **Environments**, `github-pages`, **Deployment branches and tags**, **Selected branches and tags**, with one rule naming the default branch. The adapter refuses a repository whose `github-pages` environment lets any other branch or tag deploy, including the **Protected branches only** setting, and a repository with a tag named like the default branch. Let no other workflow deploy Pages.
+
+3. Set the mode in the adapters file. `SITESYNC_PAGES_REPO`, `SITESYNC_PAGES_WORK`, `SITESYNC_PAGES_ROOT_SITE` and `SITESYNC_PAGES_URL` keep their meaning; `SITESYNC_PAGES_BRANCH` is refused.
+
+   | Name | Meaning |
+   | --- | --- |
+   | `SITESYNC_PAGES_MODE` | `workflow`. Default `branch`. |
+   | `SITESYNC_PAGES_WORKFLOW` | The deploy workflow's file name in `.github/workflows/`, such as `pages.yml`. Required in workflow mode. |
+   | `SITESYNC_PAGES_WAIT` | How many seconds `publish` waits for the deployment, from 15 to 1800. Default 240. |
+
+4. Merge the change to the default branch, then plan and apply as in branch mode. `apply` waits while the workflow runs. A wait over 300 seconds needs a larger `--adapter-timeout`, such as `--adapter-timeout 960` for `SITESYNC_PAGES_WAIT=900`; otherwise sitesync stops the adapter at 300 seconds and writes no record.
+
+The host id is `<owner>:<name>:workflow:<site>`, so a record from branch mode never matches a workflow-mode copy.
+
+#### Who approves a publish
+
+In branch mode nothing reaches Pages until you run `apply` on a printed plan. In workflow mode a merge to the default branch deploys, so the pull request review of that merge is the approval, and `apply` confirms and records what the workflow deployed.
+
+#### What `status` trusts
+
+`status` looks through the 30 newest deployments of the `github-pages` environment and takes the newest whose newest status is `success`. It answers the digest that deployment's run recorded for the site only when all of these hold:
+
+- the deployment's commit is 40 hexadecimal characters, and its status links a run as `https://github.com/<owner>/<name>/actions/runs/<digits>`, optionally followed by `/job/<digits>`;
+- that run is a run of `.github/workflows/<SITESYNC_PAGES_WORKFLOW>` on the default branch, for the same commit, started by a push or by hand, and it succeeded;
+- the deployment and its `success` status were created while the run's latest attempt ran;
+- among the workflow's 100 newest runs on the default branch, the run is the newest successful one, and no older run was run again after it started;
+- Pages reports the deployment of that commit as `succeed`.
+
+Who created the deployment does not count: GitHub names the person whose push started the workflow, and anyone with write access can create a deployment through the API. They cannot create a run, change when a deployment or status was created, or write Pages' own status, which is what these checks rest on. The digests come from the artifact of the run's latest attempt.
+
+Two cases still let a person with write access make `status` answer a build Pages does not serve, by hiding a real deployment: another workflow that also deploys Pages, and a re-run of a run older than the workflow's 100 newest. Let only the named workflow deploy Pages.
+
+These honest cases leave `status` unknown until the next successful deployment: re-running an older run after a newer one, a run that succeeds while its deploy job is skipped, a run that deploys and then fails, and a run started by `schedule` or any event other than a push or a manual start.
+
+A deployment that fails a check, or whose `sitesync-digests-<attempt>` artifact cannot be read, gives a digest no build has, so `plan` lists a publish; the adapter's note says why. When the artifact has expired, run the workflow again, or raise its `retention-days`. `status` answers no copy when the repository has no Pages site, when the environment holds no deployment, or when the served run recorded no digest for the site.
+
+The record's digest therefore says: the newest successful run of the named workflow on the default branch made the deployment Pages serves, Pages reports it as succeeded, and that run recorded these files' digest for this site. Anyone who can push to the default branch can change the workflow and what it records; sitesync trusts them as it trusts them with the records.
+
+#### When `publish` stops early
+
+`publish` checks the folder against the planned digest, then looks every 15 seconds. It answers an error before the wait ends when:
+
+- Pages serves a build that is neither the plan's `from` nor its digest, because something was deployed after the plan;
+- the workflow's newest run for the default branch's tip ended without success and no new attempt is running;
+- that run is served and recorded another digest for the site, because the workflow built different files from the local build.
+
+On a `403` or `429` answer with `Retry-After`, the adapter waits that long within the same wait.
+
 ## Set up the Claude artifact adapter
 
-`sitesync-claude` publishes a site's build to a Claude artifact and reads the rows readers save in the artifact's database. A Claude artifact can be reached only through the claude-artifacts connector in an AI agent's session, such as Claude Code, so the adapter never talks to the host itself: every `plan`, `apply` and `pull` stops with tool calls for the agent to make (see [The agent step](#the-agent-step)).
+`sitesync-claude` publishes a site's build to a Claude artifact and reads the rows readers save in the artifact's database. A Claude artifact can be reached only through an AI agent's session, so the adapter never talks to the host itself: every `plan`, `apply` and `pull` stops with calls for the agent to make (see [The agent step](#the-agent-step)). The agent is a Claude Code session with either of two tool sets:
+
+- the built-in `Artifact` and `ArtifactData` tools, from Claude Code 2.1.346; or
+- the claude-artifacts connector, an MCP server that Claude Code 2.1.345 and earlier provided, whose tools Claude Code shows as `mcp__claude-artifacts__<tool>`.
+
+Each call names an operation, and the agent makes it with the tool set its session has.
 
 1. Build it and copy it outside the repository:
 
@@ -122,30 +203,36 @@ A static page has no host to ask, so the adapter's `describe` lists `"abilities"
    install -m 755 target/release/sitesync-claude ~/.local/bin/sitesync-claude
    ```
 
-2. Add an entry to the adapters file. The `tools` lists are exactly the calls the adapter asks for:
+2. Add an entry to the adapters file. The `tools` lists are exactly the operations the adapter asks for:
 
    ```json
    "claude": {
      "program": "/home/sam/.local/bin/sitesync-claude",
      "env": {"SITESYNC_CLAUDE_TITLE": "Reading list"},
      "tools": {
-       "read": ["list_artifacts", "get_artifact", "list_files", "read_declaration", "db_list"],
-       "write": ["publish_files", "declare_capabilities"]
+       "read": ["find_artifact", "read_artifact", "list_artifact_files", "read_artifact_files",
+                "read_artifact_declaration", "list_rows"],
+       "write": ["publish_artifact", "declare_artifact_capabilities"]
      }
    }
    ```
 
+   An adapters file written before these operations lists tool names such as `get_artifact`; replace its two lists with the ones above, or run `mise run adapters:init` again.
+
    | Name | Meaning |
    | --- | --- |
    | `SITESYNC_CLAUDE_TITLE` | The artifact's title, which must equal the `<title>` of the build's `index.html`. A first publish creates the artifact with it, and sitesync finds the artifact by it before the copy has a record. Default: the site's name. |
-   | `SITESYNC_CLAUDE_SLUG` | The artifact's slug, the UUID `get_artifact` gives as `slug`. Set it to publish to an artifact that existed before sitesync, or when two of your artifacts share the title. |
+   | `SITESYNC_CLAUDE_URL` | The artifact's address, `https://claude.ai/artifact/<id>`. Set it to publish to an artifact that existed before sitesync, or when two of your artifacts share the title. The built-in tools name an artifact by its address. |
+   | `SITESYNC_CLAUDE_SLUG` | The artifact's slug, the UUID that the connector's `get_artifact` gives as `slug` and that the built-in `Artifact` `read` shows in its first line. The connector names an artifact by its slug. |
    | `SITESYNC_CLAUDE_ICON` | The tab icon a first publish sets, one lowercase word. Default `page`. |
 
    Give each site its own title, or its own entry keyed `<site folder>#claude`.
 
    Claude keeps a page's `<title>` equal to the artifact's title and rewrites `index.html` when they differ, so the published files would no longer match the build. A publish therefore stops, before any write, when the build's `<title>` differs from the artifact's title, and names both. The adapter reads the title from the first 64 KiB of `index.html` and refuses one that holds markup, a control character, a character reference other than `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;` or a numeric one, white space at either end, or more than 200 characters.
 
-3. Run the agent from the repository's folder, so the connector can read the staged files, and allow its session only the seven tools above while it runs sitesync. The work order names each tool as the connector does, such as `get_artifact`; a client may show it with a prefix, such as `mcp__claude-artifacts__get_artifact` in Claude Code.
+3. Run the agent from the repository's folder, so its tools can read the staged files. Carry out each command's orders in one agent session: the built-in `Artifact` tool publishes only over a version that the same session has read.
+
+   The built-in `Artifact` tool also publishes only files inside the session's working folders or its scratchpad, and refuses any other file before it sends anything. The working folders are the folder the session started in and each folder added with `--add-dir`. With a state folder outside the repository, such as `~/.local/state/sitesync/…`, start Claude Code with `--add-dir` naming the state folder, because `apply` stages the build there.
 
 4. Plan and apply the copy, and let the agent make each round of calls:
 
@@ -156,7 +243,26 @@ A static page has no host to ask, so the adapter's `describe` lists `"abilities"
 
    The agent's client may read each staged file before it sends it, so a large build takes a while.
 
-The adapter's record holds the artifact's address and its slug as `host_id`. It never changes who can see the artifact; share it from claude.ai.
+The adapter's record holds the artifact's address and its slug as `host_id`, whichever tool set wrote it, so a copy can move between the two. The adapter never changes who can see the artifact; share it from claude.ai.
+
+### Claude operations
+
+Each call names one of these operations. Its `args` holds `connector`, the arguments for the connector's tool, and `builtin`, the arguments for the built-in tool, or only one of the two when the other set has no such tool or sitesync lacks the artifact's slug or address. `sitesync order show` prints each call's two tools as `tools`.
+
+| Operation | Write | Connector tool | Built-in tool and action |
+| --- | --- | --- | --- |
+| `find_artifact` | no | `list_artifacts` | `Artifact` `list` |
+| `read_artifact` | no | `get_artifact` | `Artifact` `read` with `url` |
+| `list_artifact_files` | no | `list_files` | `Artifact` `list` with `scope: "files"` |
+| `read_artifact_files` | no | none | `Artifact` `read` with `url` and `paths` |
+| `read_artifact_declaration` | no | `read_declaration` | none |
+| `list_rows` | no | `db_list` | `ArtifactData` `list` |
+| `declare_artifact_capabilities` | yes | `declare_capabilities` | none |
+| `publish_artifact` | yes | `publish_files` | `Artifact` `publish` |
+
+sitesync refuses a Claude operation call, before it writes a work order, when its `args` holds a key other than `connector` and `builtin`, when its `builtin` arguments name another action than the table's or a key the operation never takes, such as `out_dir` or `force`, or when an address is not on `https://claude.ai/artifact/`. A write operation is a write even when the adapters file lists it under `read`, so it is allowed only in a publish during `apply`.
+
+The first round of a request asks for operations both sets have. The adapter tells the sets apart by their results, JSON from the connector and text from the built-in tools, and asks every later round of the request in the set that answered. With the connector, `status` and `publish` take one more round than with earlier versions of the adapter.
 
 ### Features on a Claude artifact
 
@@ -177,11 +283,22 @@ The manifest owns these six capabilities. A publish declares exactly the ones th
 
 ### How the adapter knows what the artifact holds
 
-`list_files` gives each file's path and SHA-256, so `status` computes the build digest from them, and no file's content passes through the agent. Before it reports, publishes or reads rows, the adapter checks that the artifact is your own and has the configured title, so a record changed in a pull request cannot point a publish at another artifact.
+`status` computes the build digest from each file's path and full SHA-256. The connector's `list_files` gives them. The built-in files listing shows only the first 32 digits of each SHA-256, which cannot reproduce the build digest, so the adapter asks for `read_artifact_files`, an `Artifact` `read` with `paths` naming every listed file, takes each full SHA-256 from its result, and checks that each starts with the listed digits and that the sizes and versions agree. That read returns the content of small text files too, so with the built-in tools some file content passes through the agent; the adapter reads only the lines that report each file's SHA-256.
 
-A publish reads the artifact again and stops when it no longer shows the digest `plan` saw, before it writes anything. For an existing artifact, it then declares the capabilities with `declare_capabilities`, and calls `publish_files` with the version the declaration returned as `base_version` and `mode: "replace"`, so a change made in between is refused by the host, and files the build no longer holds are removed. A new artifact is published first and declared after, because a declaration needs an artifact. Without a record or `SITESYNC_CLAUDE_SLUG`, a publish only creates a new artifact: when one of your artifacts already has the title, it stops and asks for the slug.
+The built-in `Artifact` publish stores `index.html` inside a fixed document skeleton: one line before the page and `\n</body></html>` after it. It stores every other file unchanged. So with the built-in tools the adapter also computes the digest of the build's host form, the build with `index.html` inside that skeleton, and counts an artifact that shows exactly that digest as showing the build. To compute it, the adapter needs the build in `status`; its `describe` says `status_build: true`, and it reads each file of the build folder once and checks the folder's digest against the request's. Only the build's own page inside the skeleton has that SHA-256, so a page that only looks wrapped counts as its own digest. The skeleton is one constant, `WRAP_HEAD` and `WRAP_TAIL` in `crates/sitesync-claude/src/host.rs`. If the tool changes it, `plan` lists a publish and the read after that publish refuses it, with the SHA-256 of the stored page and of the wrapped build page. The connector stores pages as sent, so its comparison is the build digest alone; an artifact published with the built-in tools and then read through the connector is published once more.
 
-A page published as one HTML document lists `index.html` without a SHA-256. sitesync counts such a file with a hash of zeros, so the next `plan` publishes the build over it.
+Before it reports, publishes or reads rows, the adapter checks that the artifact is your own and has the configured title, so a record changed in a pull request cannot point a publish at another artifact. With the connector, `read_declaration` answers only for the owner. With the built-in tools, the `Artifact` `read` must say `owned by you`, its slug must be the record's `host_id`, and the title comes from the page's one `<title>` element, which Claude keeps equal to the artifact's title. An editor of the artifact can change that page, so with the built-in tools this check trusts the artifact's editors as well as its owner.
+
+Every result is read as hostile input. A built-in result is read from its first line, at the places the tool puts each value: a header that must name the artifact, version and owner the adapter expects, exactly the lines the header counts, and at most one `<artifact-stored-declaration>` block. A file listed twice, a path with `..`, a file the call did not name, or any line out of its form refuses the result.
+
+A publish reads the artifact again and stops when it no longer shows the digest `plan` saw, before it writes anything.
+
+- With the connector, for an existing artifact, it declares the capabilities with `declare_capabilities`, then calls `publish_files` with the version the declaration returned as `base_version` and `mode: "replace"`, so a change made in between is refused by the host, and files the build no longer holds are removed. A new artifact is published first and declared after, because a declaration needs an artifact.
+- With the built-in tools, it makes one `Artifact` `publish` with the artifact's `url`, the staged `index.html` as `file_path`, the other staged files under `files`, `null` for each file the artifact holds and the build does not, and the whole declaration as `capabilities`. A new artifact gets the title and icon instead of a `url`. The adapter does not rely on the publish result's wording: it reads the artifact again and records the copy only when the version changed, the files show the build's digest or its host form's and the declaration is the one it asked for. For a new artifact it takes the address from the publish result, which must name exactly one artifact address that no earlier list showed.
+
+Without a record, `SITESYNC_CLAUDE_URL` or `SITESYNC_CLAUDE_SLUG`, a publish only creates a new artifact: when one of your artifacts already has the title, it stops and asks for its address or slug.
+
+A page published as one HTML document is listed by the connector without a SHA-256. sitesync counts such a file with a hash of zeros, so the next `plan` publishes the build over it.
 
 ### Where readers' rows live
 
@@ -207,7 +324,7 @@ readers/<reader id>
 
   A publish declares these when the page declares no database, keeping the page's other capabilities. `pull` refuses an artifact whose rules let a reader write another reader's document. Everyone who can view the artifact can read every reader's document.
 
-`pull --from claude` reads `readers` ten documents at a time. Each row's id becomes `<reader id>-<row id>`, and its author is the reader, whatever the row's `author_id` or `author` says. The row's `author_name` becomes the author's name when it meets the rule in [Author names](rows.md#author-names); any other name is dropped and the row kept. A reader can type any name, so the name is never an identity. `created_at` is the time the reader's page wrote. A document that is too large to list, or a row sitesync cannot read, is skipped and makes the read incomplete, so a `state` collection keeps its rows in git until the artifact's owner fixes or removes that reader's document.
+`pull --from claude` reads `readers` ten documents at a time through the connector, and up to 1,000 in one read through `ArtifactData`; a pull through `ArtifactData` stops with an error when the artifact holds 1,000 reader documents or more. Each row's id becomes `<reader id>-<row id>`, and its author is the reader, whatever the row's `author_id` or `author` says. The row's `author_name` becomes the author's name when it meets the rule in [Author names](rows.md#author-names); any other name is dropped and the row kept. A reader can type any name, so the name is never an identity. `created_at` is the time the reader's page wrote. A document that is too large to list, or a row sitesync cannot read, is skipped and makes the read incomplete, so a `state` collection keeps its rows in git until the artifact's owner fixes or removes that reader's document.
 
 ## Set up the ChatGPT Sites adapter
 
@@ -271,12 +388,14 @@ The marker is sitesync's own record of what it published, not a hash of what the
 
 A publish reads the Site again and stops when it no longer shows the digest `plan` saw. Then Codex:
 
-1. Runs the step `package_site`. It is not a plugin tool: Codex gets the Site's source credential with `create_source_repository_write_credential`, passes it to the Sites plugin's `site-workflow.mjs` on standard input only, opens the Site's source in the `checkout` folder the call names, replaces every file there except `.git` with the files of `dir`, runs the helper again with `commands: []` and the call's `archive` as `archivePath`, and saves the helper's final JSON as the result. The credential never enters the work order. Prefer an account whose credential has `auth_mode` `work_proxy`, which holds no token.
+1. Runs the step `package_site`. It is not a plugin tool: Codex gets the Site's source credential with `create_source_repository_write_credential`, passes it to the Sites plugin's `site-workflow.mjs` on standard input only, opens the Site's source in the `checkout` folder the call names, replaces every file in the folder the helper reports as `checkout_path` except `.git` with the files of `dir`, runs the helper again with `commands: []` and the call's `archive` as `archivePath`, and saves the helper's final JSON as the result. The credential never enters the work order. Prefer an account whose credential has `auth_mode` `work_proxy`, which holds no token.
 2. Sets the marker with `update_environment_variables`.
 3. Saves and deploys the version: `save_version_and_deploy_private` for a Site only its owner can see, or `save_site_version` and `deploy_site_version` for any other audience, as the Sites plugin's own skill does.
 4. Follows the deployment with `get_deployment_status` until it ends.
 
-Before step 2 the adapter checks that the checkout holds exactly the staged files and that its `HEAD` is the commit the helper reports. A deployment still running when the request's rounds run out stops the publish; the next `plan` sees how it ended.
+When the `checkout` folder is empty, version 1.1.7 of the helper opens the Site in `.sites-checkout` inside it and reports that folder as `checkout_path`. The adapter accepts either the `checkout` folder itself or `<checkout>/.sites-checkout`, and refuses any other `checkout_path`. Codex works in the reported folder only when it is one of those two, and otherwise stops and saves the call as failed.
+
+Before step 2 the adapter checks that the folder the result names holds exactly the staged files and that its `HEAD` is the commit the helper reports. It refuses a checkout folder that is a symbolic link, and, when the result names `.sites-checkout`, a `checkout` folder that holds anything else, such as a `.sites-checkout-*` folder left by an interrupted helper run. A deployment still running when the request's rounds run out stops the publish; the next `plan` sees how it ended.
 
 Two publishes to one Site at the same time can both pass the check against the plan: the Sites tools have no conditional save. Publish each Site from one place.
 
@@ -316,16 +435,18 @@ Each request is one JSON object on one line. The adapter answers with one JSON o
 | Request | Answer |
 | --- | --- |
 | `{"v":1,"op":"describe"}` | `{"ok":true,"versions":[1],"publish":"files","access":["write","form"],"abilities":["ai"],"agent":false,"limits":{"bytes":20971520}}` |
-| `{"v":1,"op":"status","site":S,"copy":C,"record":R,"abilities":A}` | `{"ok":true,"live":"sha256:…","address":"https://…","host_id":"…"}`, or `{"ok":true,"live":null}` when the host holds no copy |
+| `{"v":1,"op":"status","site":S,"copy":C,"record":R,"abilities":A,"dir":"/…/dist/C","digest":"sha256:…"}` | `{"ok":true,"live":"sha256:…","address":"https://…","host_id":"…"}`, or `{"ok":true,"live":null}` when the host holds no copy |
 | `{"v":1,"op":"publish","site":S,"copy":C,"record":R,"dir":"/…/.sitesync/stage/C","digest":"sha256:…","from":"sha256:…","abilities":A}` | `{"ok":true,"address":"https://…","host_id":"…"}` |
 | `{"v":1,"op":"pull","site":S,"copy":C,"record":R,"collection":"comments","kind":"append","cursor":null}` | `{"row":{…}}` lines, then `{"ok":true,"cursor":"…"}` for another page, or `{"ok":true,"cursor":null,"complete":true}` on the last |
 
 - `S` and `C` are the site and copy names from the manifest, so one adapter can serve several sites. `R` is the copy's record (below), or `null` before its first publish.
 - `describe` lists the protocol versions the adapter speaks, how the host takes a build (`publish`), the reader access it supports (`write` for a store the page writes to, `form` for an issue form), the abilities its host can serve (optional, from `ai`, `presence`, `speech`, `dictation`, `upload` and `connectors`), whether it needs an agent, and optional limits. An unknown or repeated ability is refused. An adapter without `abilities` serves none, so a copy whose features `use` one is refused in `check --adapters`, `plan` and `apply`, and is never published.
+- `dir` and `digest` in `status` are sent only to an adapter whose `describe` says `status_build: true` (optional, `false` when missing). `dir` is the absolute path of a folder that holds the build the answer is compared with, and `digest` is that build's digest: the copy's build folder in `plan`, and the staged folder and the step's digest in `apply`. An adapter asks for them when its host stores a build in a form whose digest differs from the build's, as the Claude artifact adapter does; it answers the build's digest when the host shows that form. A core older than `status_build` refuses a `describe` answer that holds it, so install the core and the adapters from the same release.
 - `A`, `abilities`, is sent only to an adapter whose `describe` holds `abilities`. It holds the abilities the copy's features `use`, merged, as `{"ai":{},"connectors":{"servers":[{"server":"Calendar","tools":["list_events"]}]}}`, with servers and tools sorted, and `{}` when the copy uses none. The adapter gives the copy exactly these abilities on its host and refuses one it does not serve.
 - `status` with `record: null` must still find a copy the adapter made earlier for this site and copy, so a publish that stopped before its record was written is found, not made twice. Name your copies so you can find them.
 - `live` is the build digest the host shows: SHA-256 over one line per file, `<path>\0<hex sha256 of the file>\n`, sorted by path. Compute it the same way from what the host serves, or keep it beside the copy when you publish.
 - `publish` gives a folder holding exactly the planned files. `from` is the digest `plan` saw (or `null`); a host that can update conditionally should use it, so a copy someone changed after `plan` is refused instead of overwritten.
+- `checks_from: true` in `describe` (optional, `false` when missing) tells `apply` that `publish` checks the copy against the plan itself, so `apply` sends `publish` without asking for `status` first. An adapter that says it promises three things. Its `publish` reads the copy before its first write and answers `ok:false`, with no write, when the copy shows neither `from` nor `digest`. When the copy already shows `digest`, it writes nothing and answers the copy's address and host id. With `record: null`, it finds an earlier copy the way `status` does and never makes a second one. `apply` still asks for `status` before a `record` step and after every publish, and writes a record only for the digest `status` shows. The Claude artifact and ChatGPT Sites adapters say `checks_from: true`; for them it saves the agent one read of the host per publish.
 - A pull row is `{"id":"…","at":"2026-12-14T15:04:05Z","author":{"id":"…","name":"…"},"fields":{…}}`. Only `id` is required. sitesync stamps the row with the copy's name, whatever the row says; see [Rows in git](rows.md#how-pull-merges).
 - A pull's last page says `complete: true` only when it returned everything the host holds. A `state` collection whose last page says `complete: false` is left unchanged.
 - An error is `{"ok":false,"error":"…"}`, with at most 4 KiB of text. A host that cannot be reached answers this way.
@@ -367,21 +488,21 @@ With `--state DIR`, the records are `DIR/records/<copy>.json`, and `SITE/records
 Some hosts publish only through tools in an AI agent's session. An adapter for such a host answers `describe` with `"agent":true`, and may answer any request but `describe` with the tool calls it needs:
 
 ```json
-{"ok":true,"needs":[{"tool":"get_artifact","args":{"slug":"0b6f2c1e-4a1d-4c2b-9f3e-2d5a7c8e9f01"}}]}
+{"ok":true,"needs":[{"tool":"list_sites","args":{"limit":50}}]}
 ```
 
-sitesync checks each call against the adapter's `tools` in the adapters file. A `read` tool is allowed in every request; a `write` tool only in a `publish` during `apply`. Any other call stops the command. A round holds at most 20 calls, and one request at most 10 rounds.
+sitesync checks each call against the adapter's `tools` in the adapters file. A `read` tool is allowed in every request; a `write` tool only in a `publish` during `apply`. Any other call stops the command. A Claude operation that writes is a write wherever the adapters file lists it, and sitesync also checks its arguments; see [Claude operations](#claude-operations). A round holds at most 20 calls, and one request at most 10 rounds.
 
 When the calls pass, sitesync writes a work order to `SITE/.sitesync/work/<id>/` (or `DIR/work/<id>/` with `--state DIR`), prints the calls, and exits with status 4. Its last line of output is a JSON object naming the order's folder:
 
 ```text
-call 1: get_artifact {"slug":"0b6f2c1e-4a1d-4c2b-9f3e-2d5a7c8e9f01"}
+call 1: list_sites {"limit":50}
 {"order":"/home/sam/src/reading-list/site/.sitesync/work/3f2a…"}
 ```
 
 The agent then:
 
-1. Reads the calls with `sitesync order show ORDER`, which prints one JSON object after the same hash check `resume` makes: `by`, the program that resumes the order; `agent`, `claude-code` or `codex`, whose tools the calls name; and for each call its number `n`, `tool`, `args`, whether it is a `write`, and whether its result is still `missing`.
+1. Reads the calls with `sitesync order show ORDER`, which prints one JSON object after the same hash check `resume` makes: `by`, the program that resumes the order; `agent`, `claude-code` or `codex`, whose tools the calls name; and for each call its number `n`, `tool`, `args`, whether it is a `write`, and whether its result is still `missing`. A Claude operation's call also has `tools`, the tool each of Claude Code's tool sets makes it with.
 2. Makes each missing call exactly as written.
 3. Saves each call's raw output on standard input: `sitesync result ORDER N`. A call that failed is saved with `--failed`. Each result is saved once, up to 16 MiB, as UTF-8 text. `sitesync result ORDER N FILE` reads a file instead, but an agent should not write a result to a file.
 4. Runs `sitesync resume ORDER`, or `sitesync-live resume ORDER` when `by` is `sitesync-live`.
@@ -391,13 +512,13 @@ A work order names the program that resumes it, inside the part its hash covers.
 `resume` refuses an order that changed after sitesync wrote it. It checks the calls against the allowlist again, repeats every check `apply` makes for a publish, and sends the same request again with a `rounds` key:
 
 ```json
-"rounds": [{"calls": [{"tool": "get_artifact", "args": {"slug": "0b6f2c1e-4a1d-4c2b-9f3e-2d5a7c8e9f01"}}],
+"rounds": [{"calls": [{"tool": "list_sites", "args": {"limit": 50}}],
             "results": [{"ok": true, "output": "…raw tool output…"}]}]
 ```
 
 The adapter turns the results into its answer, or asks for another round. `resume` then continues the command where it stopped: a pull that needed the agent on its first page goes on to the next page and the next collection, and merges once at the end.
 
-When a call has no saved result, `resume` lists the missing calls so the agent makes only those. When a write call has none, `resume` does not repeat it: it asks the adapter for `status` first, and the adapter decides from that whether the write took place.
+When a call has no saved result, `resume` lists the missing calls so the agent makes only those. When a write call has none, `resume` does not repeat it: it asks the adapter for `status` first, even one that says `checks_from`, and the adapter decides from that whether the write took place.
 
 Keep each tool's output small enough to pass through an agent's context; ask for smaller pages if it is not. A call names files by path, such as the files in the publish folder, never by content.
 
