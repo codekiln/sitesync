@@ -167,14 +167,31 @@ pub const MAX_PARTS: usize = 10_000;
 /// WebP's RIFF size, are allowed here; rebuilding a file drops them. No pixel
 /// data is decoded.
 pub fn check_image(bytes: &[u8]) -> Result<ImageKind, String> {
+    walk(bytes).map(|(kind, _)| kind)
+}
+
+/// One chunk, segment or block found by a walk: a key naming its type and
+/// the range of the file it covers.
+struct Part {
+    /// A PNG or WebP chunk's tag; for a JPEG, 0xFF and the marker code; for a
+    /// GIF, the block's introducer and an extension's label, or `head` for
+    /// the header, screen descriptor and global colour table.
+    key: [u8; 4],
+    /// For a WebP chunk, its header and data without the padding byte; for a
+    /// JPEG scan, the segment and its scan data; otherwise the whole part.
+    range: std::ops::Range<usize>,
+}
+
+fn walk(bytes: &[u8]) -> Result<(ImageKind, Vec<Part>), String> {
     let kind = image_kind(bytes)?;
+    let mut parts = Vec::new();
     match kind {
-        ImageKind::Png => walk_png(bytes),
-        ImageKind::Jpeg => walk_jpeg(bytes),
-        ImageKind::Gif => walk_gif(bytes),
-        ImageKind::Webp => walk_webp(bytes),
+        ImageKind::Png => walk_png(bytes, &mut parts),
+        ImageKind::Jpeg => walk_jpeg(bytes, &mut parts),
+        ImageKind::Gif => walk_gif(bytes, &mut parts),
+        ImageKind::Webp => walk_webp(bytes, &mut parts),
     }?;
-    Ok(kind)
+    Ok((kind, parts))
 }
 
 fn check_size(what: &str, width: u32, height: u32) -> Result<(), String> {
@@ -220,7 +237,7 @@ fn le32(b: &[u8], at: usize) -> u32 {
 }
 
 /// Walks a PNG's chunks to `IEND`. The first chunk must be a 13-byte `IHDR`.
-fn walk_png(b: &[u8]) -> Result<(), String> {
+fn walk_png(b: &[u8], out: &mut Vec<Part>) -> Result<(), String> {
     let mut at = 8;
     let mut parts = 0;
     loop {
@@ -248,6 +265,10 @@ fn walk_png(b: &[u8]) -> Result<(), String> {
         if tag == b"acTL" {
             return Err("PNG is animated (it holds an acTL chunk)".to_string());
         }
+        out.push(Part {
+            key: [tag[0], tag[1], tag[2], tag[3]],
+            range: at..at + 12 + len,
+        });
         at += 12 + len;
         if tag == b"IEND" {
             return Ok(());
@@ -257,7 +278,7 @@ fn walk_png(b: &[u8]) -> Result<(), String> {
 
 /// Walks a JPEG's segments to its end-of-image marker, stepping over the
 /// entropy-coded data after each start-of-scan marker.
-fn walk_jpeg(b: &[u8]) -> Result<(), String> {
+fn walk_jpeg(b: &[u8], out: &mut Vec<Part>) -> Result<(), String> {
     let mut at = 2;
     let mut parts = 0;
     let mut frames = 0;
@@ -275,10 +296,18 @@ fn walk_jpeg(b: &[u8]) -> Result<(), String> {
             return Err("JPEG ends before its end-of-image marker".to_string());
         }
         let code = b[at];
+        // The part begins at the last 0xFF, so fill bytes are dropped.
+        let start = at - 1;
         at += 1;
         count_part(&mut parts, "JPEG")?;
         match code {
-            0xd9 => return Ok(()),
+            0xd9 => {
+                out.push(Part {
+                    key: [0xff, 0xd9, 0, 0],
+                    range: start..at,
+                });
+                return Ok(());
+            }
             0xd8 => return Err("JPEG holds a second start-of-image marker".to_string()),
             0x00 | 0x01 | 0xd0..=0xd7 => {
                 return Err(format!("JPEG holds marker {code:#04x} outside scan data"));
@@ -341,6 +370,10 @@ fn walk_jpeg(b: &[u8]) -> Result<(), String> {
             }
             _ => {}
         }
+        out.push(Part {
+            key: [0xff, code, 0, 0],
+            range: start..at,
+        });
     }
 }
 
@@ -363,7 +396,7 @@ fn skip_gif_sub_blocks(b: &[u8], mut at: usize) -> Result<usize, String> {
 
 /// Walks a GIF's blocks to its trailer. A still GIF holds one image, and that
 /// image lies inside the logical screen.
-fn walk_gif(b: &[u8]) -> Result<(), String> {
+fn walk_gif(b: &[u8], out: &mut Vec<Part>) -> Result<(), String> {
     if b.len() < 13 {
         return Err("GIF ends inside its screen descriptor".to_string());
     }
@@ -373,6 +406,13 @@ fn walk_gif(b: &[u8]) -> Result<(), String> {
     if b[10] & 0x80 != 0 {
         at += 3 << ((b[10] & 7) + 1);
     }
+    if at > b.len() {
+        return Err("GIF ends inside its global colour table".to_string());
+    }
+    out.push(Part {
+        key: *b"head",
+        range: 0..at,
+    });
     let mut parts = 0;
     let mut images = 0;
     loop {
@@ -380,12 +420,21 @@ fn walk_gif(b: &[u8]) -> Result<(), String> {
             return Err("GIF ends before its trailer".to_string());
         };
         count_part(&mut parts, "GIF")?;
+        let start = at;
+        let mut label = 0;
         match intro {
-            0x3b => return Ok(()),
+            0x3b => {
+                out.push(Part {
+                    key: [0x3b, 0, 0, 0],
+                    range: at..at + 1,
+                });
+                return Ok(());
+            }
             0x21 => {
                 if b.len() - at < 2 {
                     return Err("GIF ends inside an extension".to_string());
                 }
+                label = b[at + 1];
                 at = skip_gif_sub_blocks(b, at + 2)?;
             }
             0x2c => {
@@ -418,13 +467,17 @@ fn walk_gif(b: &[u8]) -> Result<(), String> {
                 ));
             }
         }
+        out.push(Part {
+            key: [intro, label, 0, 0],
+            range: start..at,
+        });
     }
 }
 
 /// Walks a WebP's chunks inside its RIFF size. A still WebP holds one `VP8 `
 /// or `VP8L` bitstream, and when a `VP8X` chunk comes first the bitstream's
 /// size equals its canvas.
-fn walk_webp(b: &[u8]) -> Result<(), String> {
+fn walk_webp(b: &[u8], out: &mut Vec<Part>) -> Result<(), String> {
     let riff = le32(b, 4) as usize;
     if riff < 4 || riff > b.len() - 8 {
         return Err("WebP RIFF size runs past the end of the file".to_string());
@@ -501,6 +554,10 @@ fn walk_webp(b: &[u8]) -> Result<(), String> {
             }
             _ => {}
         }
+        out.push(Part {
+            key: [tag[0], tag[1], tag[2], tag[3]],
+            range: at..at + 8 + len,
+        });
         // Each chunk's data is padded to an even length.
         at += 8 + len + (len & 1);
     }
@@ -508,4 +565,181 @@ fn walk_webp(b: &[u8]) -> Result<(), String> {
         return Err("WebP holds no VP8 or VP8L image bitstream".to_string());
     }
     Ok(())
+}
+
+/// Checks a file with [`check_image`] and rebuilds it from the display parts
+/// of its type, dropping every other part and every byte after the end marker
+/// or the WebP RIFF size. The file's name is the SHA-256 of the rebuilt
+/// bytes, and rebuilding a rebuilt file returns the same bytes.
+///
+/// - PNG keeps `IHDR`, `PLTE`, `IDAT`, `tRNS`, `gAMA`, `cHRM`, `sRGB`,
+///   `iCCP`, `sBIT`, `bKGD`, `pHYs` and an empty `IEND`.
+/// - JPEG keeps its start and end markers, APP0, APP2 holding an ICC profile,
+///   APP14, quantization and Huffman tables, restart interval, its start of
+///   frame and its scans. An Exif orientation from 2 to 8 is kept in a new
+///   APP1 that holds only it.
+/// - GIF keeps its header, screen descriptor and colour tables, a graphic
+///   control extension of the standard four bytes, its image descriptor and
+///   image data, and the trailer.
+/// - WebP keeps `VP8X` with only its ICC profile and alpha flags, `ICCP`,
+///   `ALPH`, `VP8 ` and `VP8L`, and its RIFF size is rewritten.
+pub fn rebuild_image(bytes: &[u8]) -> Result<(ImageKind, Vec<u8>), String> {
+    let (kind, parts) = walk(bytes)?;
+    let rebuilt = match kind {
+        ImageKind::Png => rebuild_png(bytes, &parts),
+        ImageKind::Jpeg => rebuild_jpeg(bytes, &parts),
+        ImageKind::Gif => rebuild_gif(bytes, &parts),
+        ImageKind::Webp => rebuild_webp(bytes, &parts),
+    };
+    Ok((kind, rebuilt))
+}
+
+const PNG_DISPLAY_CHUNKS: [&[u8; 4]; 11] = [
+    b"IHDR", b"PLTE", b"IDAT", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"sBIT", b"bKGD",
+    b"pHYs",
+];
+
+fn rebuild_png(b: &[u8], parts: &[Part]) -> Vec<u8> {
+    let mut out = b[..8].to_vec();
+    for part in parts {
+        if PNG_DISPLAY_CHUNKS.contains(&&part.key) {
+            out.extend_from_slice(&b[part.range.clone()]);
+        }
+    }
+    // An IEND chunk holds no data; its CRC is fixed.
+    out.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82]);
+    out
+}
+
+fn rebuild_jpeg(b: &[u8], parts: &[Part]) -> Vec<u8> {
+    let mut out = vec![0xff, 0xd8];
+    let mut orientation = None;
+    for part in parts {
+        let segment = &b[part.range.clone()];
+        let keep = match part.key[1] {
+            // APP0, APP14, quantization and Huffman tables, restart
+            // interval, start of frame, start of scan, end of image.
+            0xe0 | 0xee | 0xdb | 0xc4 | 0xdd | 0xc0..=0xc2 | 0xda | 0xd9 => true,
+            0xe2 => segment.get(4..16) == Some(b"ICC_PROFILE\0"),
+            0xe1 => {
+                if orientation.is_none() {
+                    orientation = exif_orientation(&segment[4..]);
+                }
+                false
+            }
+            _ => false,
+        };
+        if keep {
+            out.extend_from_slice(segment);
+        }
+    }
+    if let Some(value) = orientation {
+        // After a leading APP0, since JFIF requires APP0 to come first.
+        let at = if out.get(2..4) == Some(&[0xff, 0xe0]) {
+            4 + be16(&out, 4) as usize
+        } else {
+            2
+        };
+        out.splice(at..at, orientation_app1(value));
+    }
+    out
+}
+
+/// Reads the orientation tag from an APP1 segment's data, when the data is
+/// Exif and IFD0 holds an orientation from 2 to 8.
+fn exif_orientation(data: &[u8]) -> Option<u16> {
+    let tiff = data.strip_prefix(b"Exif\0\0")?;
+    let big = match tiff.get(..4)? {
+        b"MM\0*" => true,
+        b"II*\0" => false,
+        _ => return None,
+    };
+    let u16_at = |at: usize| -> Option<u16> {
+        let v = [*tiff.get(at)?, *tiff.get(at + 1)?];
+        Some(if big {
+            u16::from_be_bytes(v)
+        } else {
+            u16::from_le_bytes(v)
+        })
+    };
+    let u32_at = |at: usize| -> Option<u32> {
+        let v: [u8; 4] = tiff.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(if big {
+            u32::from_be_bytes(v)
+        } else {
+            u32::from_le_bytes(v)
+        })
+    };
+    let ifd = usize::try_from(u32_at(4)?).ok()?;
+    let count = usize::from(u16_at(ifd)?);
+    for i in 0..count {
+        let entry = ifd.checked_add(2 + 12 * i)?;
+        // Tag 0x0112, type SHORT, count 1.
+        if u16_at(entry)? == 0x0112 {
+            if u16_at(entry + 2)? != 3 || u32_at(entry + 4)? != 1 {
+                return None;
+            }
+            let value = u16_at(entry + 8)?;
+            return (2..=8).contains(&value).then_some(value);
+        }
+    }
+    None
+}
+
+/// An APP1 segment whose Exif holds one IFD with one entry: the orientation.
+fn orientation_app1(value: u16) -> Vec<u8> {
+    let mut out = vec![0xff, 0xe1, 0, 34];
+    out.extend_from_slice(b"Exif\0\0MM\0*\0\0\0\x08");
+    out.extend_from_slice(&[0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1]);
+    out.extend_from_slice(&value.to_be_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    out
+}
+
+fn rebuild_gif(b: &[u8], parts: &[Part]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for part in parts {
+        let block = &b[part.range.clone()];
+        match part.key {
+            [0x21, 0xf9, ..] => {
+                // Only a graphic control extension's standard four bytes;
+                // more sub-blocks could carry anything.
+                if block.len() >= 7 && block[2] == 4 {
+                    out.extend_from_slice(&block[..7]);
+                    out.push(0);
+                }
+            }
+            [0x21, ..] => {}
+            _ => out.extend_from_slice(block),
+        }
+    }
+    out
+}
+
+fn rebuild_webp(b: &[u8], parts: &[Part]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for part in parts {
+        let chunk = &b[part.range.clone()];
+        match &part.key {
+            b"VP8X" => {
+                // Keep the ICC profile and alpha flags; clear the Exif, XMP
+                // and reserved bits, and drop bytes past the ten defined.
+                body.extend_from_slice(b"VP8X\x0a\0\0\0");
+                body.extend_from_slice(&[chunk[8] & 0x30, 0, 0, 0]);
+                body.extend_from_slice(&chunk[12..18]);
+            }
+            b"ICCP" | b"ALPH" | b"VP8 " | b"VP8L" => {
+                body.extend_from_slice(chunk);
+                if chunk.len() % 2 == 1 {
+                    body.push(0);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend(body);
+    out
 }
