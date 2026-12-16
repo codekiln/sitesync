@@ -204,6 +204,21 @@ pub struct Pull<'a> {
 /// core stamps the origin" in `openspec/specs/row-merge/spec.md`; a change
 /// here names the requirement it affects and runs `tests/merge.rs`.
 pub fn merge(existing: Vec<Row>, input: &[Value], p: &Pull) -> Result<Outcome, String> {
+    merge_keeping(existing, input, p, &BTreeSet::new())
+}
+
+/// [`merge`], keeping git's row for every host id in `keep`: the rows the
+/// adapter or the core skipped. An input row with such an id is left out,
+/// and in a `state` collection git's row stays instead of being replaced;
+/// the removal guard counts only the rows the read really removes. This is
+/// the requirement "A skipped row does not remove a state row" in the
+/// `add-uploads-and-restore` change's `row-merge` spec.
+pub fn merge_keeping(
+    existing: Vec<Row>,
+    input: &[Value],
+    p: &Pull,
+    keep: &BTreeSet<String>,
+) -> Result<Outcome, String> {
     let (col, host) = (p.col, p.host);
     if host == GIT_ORIGIN {
         return Err("rows written in git are edited in git, not pulled".into());
@@ -222,7 +237,7 @@ pub fn merge(existing: Vec<Row>, input: &[Value], p: &Pull) -> Result<Outcome, S
     let mut rows: Vec<Row> = if state {
         existing
             .into_iter()
-            .filter(|r| s(r, "host") != host)
+            .filter(|r| s(r, "host") != host || keep.contains(s(r, "host_id")))
             .collect()
     } else {
         existing
@@ -263,7 +278,7 @@ pub fn merge(existing: Vec<Row>, input: &[Value], p: &Pull) -> Result<Outcome, S
             continue;
         }
         let rid = format!("{host}:{hid}");
-        if have.contains(&rid) {
+        if keep.contains(&hid) || have.contains(&rid) {
             continue;
         }
         if state && values.iter().all(|f| raw_empty(row.get(*f))) {
@@ -302,7 +317,7 @@ pub fn merge(existing: Vec<Row>, input: &[Value], p: &Pull) -> Result<Outcome, S
         // stops, and so does a read that removes more than half of them.
         // Removing a single row is always allowed, since on a small
         // collection one row can be more than half.
-        let empty_read = input.is_empty() && !had.is_empty();
+        let empty_read = input.is_empty() && !out.removed.is_empty();
         let too_many = out.removed.len() > 1 && out.removed.len() * 2 > had.len();
         if (empty_read || too_many) && !p.allow_removal {
             return Err(format!(

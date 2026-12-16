@@ -376,6 +376,12 @@ fn print_adapter_pull(r: &AdapterPullReport) {
     for n in &r.notes {
         println!("{}", printable(n));
     }
+    if r.files_written > 0 {
+        println!("data/files: wrote {} files", r.files_written);
+    }
+    for n in &r.files_removed {
+        println!("data/files: removed {n}, which no row names");
+    }
     if r.ignored_files > 0 {
         println!("ignored file lines that no row names: {}", r.ignored_files);
     }
