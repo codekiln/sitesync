@@ -70,15 +70,43 @@ Choose `reach` with care. A row that reaches git stays in the repository's histo
 
 | Key | Applies to | Value |
 | --- | --- | --- |
-| `type` | all | `text`, `int` or `bool`. |
+| `type` | all | `text`, `int`, `bool` or `image`. |
 | `required` | all | `true` if a row without it is skipped. |
 | `max` | `text`, `int` | The most characters, or the largest value. |
 | `min` | `int` | The smallest value. |
 | `pattern` | `text` | The whole value must match. |
+| `max_bytes` | `image` | The largest file a reader may upload, in bytes: 1 to 4 MiB (4,194,304). Without it, 2 MiB (2,097,152). |
 
 A field may not be named `id`, `host`, `host_id`, `author_id`, `author_name`, `created_at` or `source_url`, because `pull` sets those keys on every row.
 
 A `pattern` uses a small part of regular expression syntax: literal characters, `\` before punctuation, `.`, classes such as `[a-z0-9_-]` and `[^<>]`, groups `( )`, alternatives `|`, and `?`, `*`, `+`, `{n}`, `{m,}` and `{m,n}`. The pattern must match the whole value. Anything else, such as `\d`, anchors or flags, is refused. Matching takes time in proportion to the value's length, whatever the pattern.
+
+### An image field
+
+An `image` field holds a picture a reader uploaded. The row keeps only the file's name, and the file itself lives in the site's `data/files/` folder.
+
+```json
+"photos": {
+  "kind": "append",
+  "reach": "git",
+  "fields": {
+    "photo": {"type": "image", "required": true, "max_bytes": 1048576},
+    "caption": {"type": "text", "max": 200}
+  },
+  "on": {
+    "claude": "write",
+    "chatgpt": {"link": "claude", "reason": "Photos are uploaded on the Claude copy."},
+    "pages": {"none": true, "reason": "A static page cannot take an upload."}
+  }
+}
+```
+
+An image field takes only `type`, `required` and `max_bytes`. `sitesync check` refuses an image field:
+
+- in a collection with `reach` `host`, because the field brings files into git; and
+- in a collection that a copy reaches through `{"form": ...}`, because an issue form cannot carry the file.
+
+[Rows in git](rows.md#image-values) describes the value a row holds and what `check` reports about it.
 
 ## Access on a copy
 
