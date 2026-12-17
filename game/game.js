@@ -1,7 +1,7 @@
 // Ember Ferry: steer a ferry down a night river, catch embers to keep the
 // lamp burning, dodge logs. The game runs entirely in the browser; the score
 // table and tips come from the site's rows through ./shared/sitesync.js.
-import { openSite, fallback, modelTable } from "./shared/sitesync.js";
+import { openSite, el, fallback, liveFallback, modelTable } from "./shared/sitesync.js";
 
 // ---------- The game ----------
 
@@ -400,16 +400,6 @@ fitCanvas();
 
 // ---------- Rows through sitesync ----------
 
-function el(tag, props = {}, ...children) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (k === "class") e.className = v;
-    else e.setAttribute(k, v);
-  }
-  for (const c of children) e.append(c); // strings become text nodes
-  return e;
-}
-
 function originLabel(site, row) {
   return el("span", { class: "origin" }, site.origin(row));
 }
@@ -458,19 +448,13 @@ function setUpTipBox(site) {
   const text = document.getElementById("tip-text");
   const count = document.getElementById("tip-count");
   const box = document.getElementById("tip-box");
-  const access = site.access("tips");
-  const shown = fallback(site, "tips", {});
+  const { element: shown, update } = liveFallback(site, "tips", { label: "Open the issue form with this tip" });
   if (shown) box.replaceChildren(shown);
   else box.replaceChildren(el("p", { class: "sitesync-muted" }, "This copy stores tips itself; this build of the demo has no store connected."));
-  const link = box.querySelector("a.sitesync-button");
-  if (link) link.textContent = "Open the issue form with this tip";
   const sync = () => {
     count.textContent = `${text.value.length} / 280`;
-    if (access.mode === "form" && link) {
-      const t = text.value.trim();
-      const url = site.formUrl("tips", t ? { text: t } : {});
-      if (url) link.href = url;
-    }
+    const t = text.value.trim();
+    update(t ? { text: t } : {});
   };
   text.addEventListener("input", sync);
   sync();

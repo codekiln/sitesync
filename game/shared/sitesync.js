@@ -575,14 +575,42 @@ export const CODE_WORDS = {
   failed: "The host could not do this. Try again later.",
 };
 
-function el(doc, tag, props = {}, ...children) {
+function elIn(doc, tag, props = {}, ...children) {
   const e = doc.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
     if (k === "class") e.className = v;
-    else e.setAttribute(k, v);
+    else if (k === "text") e.append(String(v));
+    else if (k.startsWith("on")) { if (typeof v === "function") e.addEventListener(k.slice(2), v); }
+    else if (v === true) e.setAttribute(k, "");
+    else if (v !== false && v != null) e.setAttribute(k, v);
   }
-  for (const c of children) e.append(c);
+  for (const c of children) if (c != null) e.append(c);
   return e;
+}
+
+/**
+ * Make an element in the page's document. `props` sets attributes, with
+ * `class`, `text` for a text child, `on<event>` for a listener function
+ * (never an attribute), `true` for an empty attribute, and `false` or null
+ * to leave one out. A string child becomes text, never markup, and a null
+ * child is skipped.
+ */
+export function el(tag, props = {}, ...children) {
+  return elIn(globalThis.document, tag, props, ...children);
+}
+
+const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+/**
+ * A `time` element showing an ISO time in the reader's own time zone, so
+ * every demo shows row times the same way. Returns null for a missing or
+ * unreadable time.
+ */
+export function timeElement(iso, doc = globalThis.document) {
+  if (typeof iso !== "string" || iso === "") return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return elIn(doc, "time", { datetime: iso }, timeFormat.format(d));
 }
 
 /**
@@ -592,24 +620,43 @@ function el(doc, tag, props = {}, ...children) {
  * `values` fills in the issue form's fields for `form`.
  */
 export function fallback(site, collection, values = {}) {
+  return liveFallback(site, collection, { values }).element;
+}
+
+/**
+ * The fallback for `collection` with an `update(values)` that refills the
+ * issue form link, for a page whose text box changes the row as the reader
+ * types. `label` names the issue form button. Returns {element, update};
+ * `element` is null for `write`, and `update` changes nothing outside `form`.
+ */
+export function liveFallback(site, collection, { values = {}, label = "Open the issue form" } = {}) {
   const d = site.env.document;
   const a = site.access(collection);
-  const box = el(d, "div", { class: `sitesync-fallback sitesync-${a.mode}` });
-  if (a.mode === "write") return null;
+  let link = null;
+  const update = (next = {}) => {
+    if (!link) return;
+    const url = site.formUrl(collection, next);
+    if (url) link.setAttribute("href", url);
+  };
+  if (a.mode === "write") return { element: null, update };
+  const el = (...args) => elIn(d, ...args);
+  const box = el("div", { class: `sitesync-fallback sitesync-${a.mode}` });
   if (a.mode === "form") {
     const url = site.formUrl(collection, values);
-    box.append(el(d, "p", {}, "This copy cannot store a row, so it opens a GitHub issue form. "
+    box.append(el("p", {}, "This copy cannot store a row, so it opens a GitHub issue form. "
       + "A pull later brings the row into git, and the next publish shows it on every copy."));
-    if (url) box.append(el(d, "a", { class: "sitesync-button", href: url, target: "_blank", rel: "noopener" }, "Open the issue form"));
-    else box.append(el(d, "p", {}, "No issue form address is set for this copy."));
+    if (url) {
+      link = el("a", { class: "sitesync-button", href: url, target: "_blank", rel: "noopener" }, label);
+      box.append(link);
+    } else box.append(el("p", {}, "No issue form address is set for this copy."));
   } else if (a.mode === "link") {
-    box.append(el(d, "p", {}, a.reason));
-    if (a.address) box.append(el(d, "a", { class: "sitesync-button", href: a.address, rel: "noopener" }, `Open the ${a.to} copy`));
-    else box.append(el(d, "p", { class: "sitesync-muted" }, `No ${a.to} copy of this demo is published here. See "Make your own copy" in the docs.`));
+    box.append(el("p", {}, a.reason));
+    if (a.address) box.append(el("a", { class: "sitesync-button", href: a.address, rel: "noopener" }, `Open the ${a.to} copy`));
+    else box.append(el("p", { class: "sitesync-muted" }, `No ${a.to} copy of this demo is published here. See "Make your own copy" in the docs.`));
   } else {
-    box.append(el(d, "p", {}, a.reason));
+    box.append(el("p", {}, a.reason));
   }
-  return box;
+  return { element: box, update };
 }
 
 /**
@@ -621,15 +668,15 @@ export function featureFallback(site, name, { code } = {}) {
   const d = site.env.document;
   const a = site.feature(name);
   const runtime = a.mode === "use" || (code && code !== "declared");
-  const box = el(d, "div", { class: `sitesync-fallback sitesync-${runtime ? "runtime" : a.mode}` });
-  box.append(el(d, "p", {}, runtime ? CODE_WORDS[code] || CODE_WORDS.failed : a.reason));
+  const box = elIn(d, "div", { class: `sitesync-fallback sitesync-${runtime ? "runtime" : a.mode}` });
+  box.append(elIn(d, "p", {}, runtime ? CODE_WORDS[code] || CODE_WORDS.failed : a.reason));
   let to = a.mode === "link" ? a.to : null;
   if (!to) {
     to = site.manifest.copies.find((c) => c !== site.copy && site.feature(name, c).mode === "use" && site.addresses[c]) || null;
   }
   const address = to ? site.addresses[to] : null;
-  if (address) box.append(el(d, "a", { class: "sitesync-button", href: address, rel: "noopener" }, `Open the ${to} copy`));
-  else if (a.mode === "link") box.append(el(d, "p", { class: "sitesync-muted" }, `No ${a.to} copy of this demo is published here. See "Make your own copy" in the docs.`));
+  if (address) box.append(elIn(d, "a", { class: "sitesync-button", href: address, rel: "noopener" }, `Open the ${to} copy`));
+  else if (a.mode === "link") box.append(elIn(d, "p", { class: "sitesync-muted" }, `No ${a.to} copy of this demo is published here. See "Make your own copy" in the docs.`));
   return box;
 }
 
@@ -642,12 +689,12 @@ export function modelTable(site) {
   const copies = site.manifest.copies;
   const here = (c) => (c === site.copy ? "sitesync-here" : "");
   const cell = (c, word, reason) => {
-    const td = el(d, "td", { class: here(c) }, el(d, "strong", {}, word));
-    if (reason) td.append(el(d, "br"), el(d, "span", { class: "sitesync-muted" }, reason));
+    const td = elIn(d, "td", { class: here(c) }, elIn(d, "strong", {}, word));
+    if (reason) td.append(elIn(d, "br"), elIn(d, "span", { class: "sitesync-muted" }, reason));
     return td;
   };
-  const head = el(d, "tr", {}, el(d, "th", { scope: "col" }, "Collection or feature"),
-    ...copies.map((c) => el(d, "th", { scope: "col", class: here(c) }, c === site.copy ? `${c} (this copy)` : c)));
+  const head = elIn(d, "tr", {}, elIn(d, "th", { scope: "col" }, "Collection or feature"),
+    ...copies.map((c) => elIn(d, "th", { scope: "col", class: here(c) }, c === site.copy ? `${c} (this copy)` : c)));
   const body = Object.entries(site.manifest.collections).map(([name, col]) => {
     const cells = copies.map((c) => {
       const a = site.access(name, c);
@@ -655,18 +702,18 @@ export function modelTable(site) {
       return cell(c, word, a.reason);
     });
     const kept = col.reach === "git" ? "kept in git" : "kept on its host";
-    return el(d, "tr", {}, el(d, "th", { scope: "row" }, name, el(d, "br"),
-      el(d, "span", { class: "sitesync-muted" }, `${col.kind}, ${kept}`)), ...cells);
+    return elIn(d, "tr", {}, elIn(d, "th", { scope: "row" }, name, elIn(d, "br"),
+      elIn(d, "span", { class: "sitesync-muted" }, `${col.kind}, ${kept}`)), ...cells);
   });
   for (const [name, f] of Object.entries(site.manifest.features || {})) {
     const cells = copies.map((c) => {
       const a = site.feature(name, c);
       return cell(c, a.mode === "link" ? `link to ${a.to}` : a.mode, a.reason);
     });
-    body.push(el(d, "tr", {}, el(d, "th", { scope: "row" }, name, el(d, "br"),
-      el(d, "span", { class: "sitesync-muted" }, `feature, needs ${f.needs}`)), ...cells));
+    body.push(elIn(d, "tr", {}, elIn(d, "th", { scope: "row" }, name, elIn(d, "br"),
+      elIn(d, "span", { class: "sitesync-muted" }, `feature, needs ${f.needs}`)), ...cells));
   }
-  return el(d, "table", { class: "sitesync-model" }, el(d, "thead", {}, head), el(d, "tbody", {}, ...body));
+  return elIn(d, "table", { class: "sitesync-model" }, elIn(d, "thead", {}, head), elIn(d, "tbody", {}, ...body));
 }
 
 export const modeWords = MODE_WORDS;
