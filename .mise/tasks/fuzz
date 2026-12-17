@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Fuzz the JSON reader and the pattern matcher for a set time (default 600 seconds)"
+set -euo pipefail
+# SITESYNC_FUZZ_SECONDS sets the time for each fuzz test; SITESYNC_FUZZ_SEED
+# sets the seed, so a failure the output reports can be run again.
+export SITESYNC_FUZZ_SECONDS="${SITESYNC_FUZZ_SECONDS:-600}"
+export SITESYNC_FUZZ_SEED="${SITESYNC_FUZZ_SEED:-$(od -An -N8 -tu8 /dev/urandom | tr -d ' ')}"
+echo "fuzzing for ${SITESYNC_FUZZ_SECONDS}s from seed ${SITESYNC_FUZZ_SEED}"
+cargo test --locked --release -p sitesync-sdk --test fuzz -- --nocapture
