@@ -4,8 +4,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CODES, SitesyncError, featureFallback, modelTable, safeUrl, untrustedBlock } from "../../site/shared/sitesync.js";
-import { COACH, fakeClaude, find, open, tags } from "./stand-ins.mjs";
+import { CODES, SitesyncError, el, featureFallback, liveFallback, modelTable, safeUrl, timeElement, untrustedBlock } from "../../site/shared/sitesync.js";
+import { COACH, documentWith, fakeClaude, find, open, tags } from "./stand-ins.mjs";
 
 const hello = [{ role: "user", content: "Would you take $350?" }];
 
@@ -452,4 +452,65 @@ test("speech state reaches the page as the state's name", async () => {
   report({ state: "speaking" });
   report({ state: "idle", reason: "completed" });
   assert.deepEqual(states, ["speaking", "idle"]);
+});
+
+const FORMS = "https://github.com/example/demo/issues/new";
+
+test("a live form link follows the text the reader types", async () => {
+  const { site } = await open({ copy: "pages", forms: FORMS });
+  const { element, update } = liveFallback(site, "tips", { label: "Open the issue form with this tip" });
+  const [link] = find(element, "a");
+  assert.equal(link.textContent, "Open the issue form with this tip");
+  assert.equal(new URL(link.getAttribute("href")).searchParams.get("text"), null);
+  update({ text: "Ask for the warranty first" });
+  assert.equal(new URL(link.getAttribute("href")).searchParams.get("text"), "Ask for the warranty first");
+  assert.equal(new URL(link.getAttribute("href")).searchParams.get("template"), "coach-tip.yml");
+});
+
+test("a live form link never carries a key the collection does not have", async () => {
+  const { site } = await open({ copy: "pages", forms: FORMS });
+  const { element, update } = liveFallback(site, "tips");
+  update({ text: "hi", labels: "admin", assignees: "someone" });
+  const u = new URL(find(element, "a")[0].getAttribute("href"));
+  assert.deepEqual([...u.searchParams.keys()].sort(), ["template", "text"]);
+});
+
+test("a live fallback on a write copy is null and its update does nothing", async () => {
+  const { site } = await open({ copy: "claude" });
+  const { element, update } = liveFallback(site, "tips");
+  assert.equal(element, null);
+  update({ text: "x" });
+});
+
+test("a live fallback without a forms address shows no link and updates nothing", async () => {
+  const { site } = await open({ copy: "pages" });
+  const { element, update } = liveFallback(site, "tips");
+  update({ text: "x" });
+  assert.equal(find(element, "a").length, 0);
+  assert.ok(element.textContent.includes("No issue form address is set"));
+});
+
+test("el puts markup in a string as text and never sets a handler attribute from a string", () => {
+  const saved = globalThis.document;
+  globalThis.document = documentWith([]);
+  try {
+    const e = el("p", { class: "x", text: "<img src=x onerror=alert(1)>", hidden: false, open: true, onclick: "alert(1)" }, null, "<b>");
+    assert.deepEqual(tags(e), ["P"]);
+    assert.equal(e.textContent, "<img src=x onerror=alert(1)><b>");
+    assert.equal(e.className, "x");
+    assert.deepEqual(e.attrs, { open: "" });
+  } finally {
+    globalThis.document = saved;
+  }
+});
+
+test("a row time becomes a time element, and an unreadable one shows nothing", () => {
+  const doc = documentWith([]);
+  const t = timeElement("2026-12-14T09:30:00Z", doc);
+  assert.equal(t.tagName, "TIME");
+  assert.equal(t.getAttribute("datetime"), "2026-12-14T09:30:00Z");
+  assert.ok(t.textContent.includes("2026"));
+  assert.equal(timeElement("not a time", doc), null);
+  assert.equal(timeElement("", doc), null);
+  assert.equal(timeElement(undefined, doc), null);
 });

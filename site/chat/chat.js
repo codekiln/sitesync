@@ -2,7 +2,7 @@
 // shows, for each control, what the manifest allows on this copy.
 // Row text is inserted with textContent only.
 
-import { openSite, fallback, modelTable } from "../shared/sitesync.js";
+import { openSite, el, fallback, modelTable, timeElement } from "../shared/sitesync.js";
 
 const EMOJI = {
   "thumbs-up": "\u{1F44D}",
@@ -14,25 +14,6 @@ const EMOJI = {
 };
 
 const $ = (id) => document.getElementById(id);
-
-function el(tag, props = {}, ...children) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (k === "class") e.className = v;
-    else if (k === "text") e.textContent = v;
-    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-    else e.setAttribute(k, v);
-  }
-  for (const c of children) if (c != null) e.append(c);
-  return e;
-}
-
-const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
-function when(iso) {
-  const d = new Date(iso);
-  return el("time", { datetime: iso, text: Number.isNaN(d.getTime()) ? iso : timeFormat.format(d) });
-}
 
 const state = {
   site: null,
@@ -170,7 +151,7 @@ function drawMessages() {
     avatar(m.author_name || "someone"),
     el("div", { class: "chat-meta" },
       el("strong", { class: "chat-author", text: m.author_name || "someone" }),
-      when(m.created_at || ""),
+      timeElement(m.created_at),
       el("span", { class: "origin", text: state.site.origin(m) })),
     el("p", { class: "chat-text", text: m.text }),
     renderReactions(m))));
