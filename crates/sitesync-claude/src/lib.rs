@@ -140,7 +140,7 @@ fn answer(
                     ));
                 }
             };
-            status(&mut sess, &cfg, known, &uses, build.as_ref())?
+            status(&mut sess, &cfg, known, rec.is_some(), &uses, build.as_ref())?
         }
         "publish" => {
             let dir =
@@ -183,6 +183,7 @@ fn status(
     sess: &mut Session,
     cfg: &Config,
     known: Option<Target>,
+    recorded: bool,
     uses: &Uses,
     build: Option<&host::Build>,
 ) -> Result<Vec<String>, Flow> {
@@ -197,7 +198,16 @@ fn status(
             }
         }
     };
-    let shown = artifact::inspect(sess, &t, cfg, true)?;
+    // With a record, a listing that shows the build answers alone, so a
+    // plan with nothing to publish never reads the page.
+    let light = match build {
+        Some(b) if recorded => artifact::listing_shows_build(sess, &t, cfg, b)?,
+        _ => None,
+    };
+    let shown = match light {
+        Some(s) => s,
+        None => artifact::inspect(sess, &t, cfg, true)?,
+    };
     Ok(vec![json::to_string(&obj([
         ("ok", Value::Bool(true)),
         (

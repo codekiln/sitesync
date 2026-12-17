@@ -2144,3 +2144,96 @@ fn plan_restore_and_apply_put_lost_rows_back() {
     let o = w.drive(o);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
 }
+
+#[test]
+fn a_plan_of_a_builtin_copy_that_shows_its_build_reads_only_the_listing() {
+    let mut w = builtin_world("builtin-light-status");
+    w.publish();
+    w.host.calls.clear();
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 0);
+    assert_eq!(w.host.calls, ["builtin:list_artifact_files"]);
+}
+
+#[test]
+fn a_changed_builtin_build_is_planned_from_the_full_read() {
+    let mut w = builtin_world("builtin-light-changed");
+    w.publish();
+    fs::write(w.site.join("dist/claude/shared/app.js"), "console.log(3)").unwrap();
+    w.host.calls.clear();
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 1);
+    for c in ["builtin:read_artifact", "builtin:read_artifact_files"] {
+        assert!(w.host.calls.contains(&c.to_string()), "{:?}", w.host.calls);
+    }
+}
+
+#[test]
+fn a_listing_that_hides_a_sha256_does_not_pass_for_the_build() {
+    let mut w = builtin_world("builtin-light-no-hash");
+    w.publish();
+    w.host.tamper = Some(|tool, out| {
+        if tool != "builtin:list_artifact_files" {
+            return out;
+        }
+        // Drop the SHA-256 from every file line.
+        out.lines()
+            .map(|l| match l.find("  sha256 ") {
+                Some(i) if l.starts_with("- \"") => l[..i].to_string(),
+                _ => l.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    w.host.calls.clear();
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(2), "{}", text(&p));
+    assert!(text(&p).contains("shows no SHA-256"), "{}", text(&p));
+    assert!(w.host.calls.contains(&"builtin:read_artifact".to_string()));
+}
+
+#[test]
+fn a_forged_record_slug_on_a_builtin_copy_is_refused_by_pull() {
+    let mut w = builtin_world("builtin-light-forged-slug");
+    w.publish();
+    // Another artifact the user owns, whose slug a pull request puts in
+    // the record beside the copy's own address.
+    w.host.arts.insert(
+        Host::slug(9),
+        Art {
+            title: "Tax notes".into(),
+            version: 1,
+            ..Default::default()
+        },
+    );
+    let rec = w.record().unwrap().replace(
+        &format!(r#""host_id":"{}""#, Host::slug(1)),
+        &format!(r#""host_id":"{}""#, Host::slug(9)),
+    );
+    assert!(rec.contains(&Host::slug(9)), "{rec}");
+    fs::write(w.site.join("records/claude.json"), rec).unwrap();
+    git(
+        &w.repo,
+        &["commit", "--quiet", "-am", "point the slug elsewhere"],
+    );
+    // The listing names the artifact by its address, so status reports the
+    // copy as current, and plan writes nothing.
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 0);
+    // A pull reads the page, whose header names the real slug.
+    git(&w.repo, &["switch", "--quiet", "-c", "rows"]);
+    let o = w.run(&[
+        "pull",
+        "site",
+        "--from",
+        "claude",
+        "--default-branch",
+        "main",
+    ]);
+    let o = w.drive(o);
+    assert_ne!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("refusing it"), "{}", text(&o));
+}
