@@ -820,6 +820,13 @@ pub fn check_adapters(ctx: &mut Ctx) -> Vec<String> {
         if let Ok(d) = ctx.describe(copy) {
             problems.extend(publish::feature_problems(ctx.site, copy, &d));
             problems.extend(publish::image_problems(ctx.site, copy, &d));
+            // A copy not built yet has nothing to check.
+            if publish::dist_dir(ctx.site).join(copy).exists() {
+                match publish::fit_problems(ctx.site, copy, &d) {
+                    Ok(list) => problems.extend(list.into_iter().map(|p| format!("{copy}: {p}"))),
+                    Err(e) => problems.push(e),
+                }
+            }
         }
     }
     problems

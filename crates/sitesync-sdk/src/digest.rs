@@ -170,23 +170,10 @@ pub struct Build {
 /// not a regular file or a folder, a path that is not UTF-8 or holds a
 /// control character, and a folder over [`MAX_FILES`] or [`MAX_BYTES`].
 pub fn digest_folder(root: &Path) -> Result<Build, String> {
-    let meta = fs::symlink_metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    if meta.file_type().is_symlink() {
-        return Err(format!(
-            "{}: the build folder is a symbolic link",
-            root.display()
-        ));
-    }
-    if !meta.is_dir() {
-        return Err(format!("{}: not a folder", root.display()));
-    }
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
-    let mut total: u64 = 0;
-    walk(root, "", &mut found, &mut total)?;
-    found.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let found = walk_folder(root)?;
     let mut listing = Sha256::new();
     let mut files = Vec::with_capacity(found.len());
-    for (rel, path) in found {
+    for (rel, path, _) in found {
         let bytes = fs::read(&path).map_err(|e| format!("{rel}: {e}"))?;
         listing.update(rel.as_bytes());
         listing.update(b"\0");
@@ -200,10 +187,37 @@ pub fn digest_folder(root: &Path) -> Result<Build, String> {
     })
 }
 
+/// The files of a build folder and the size of each, sorted by path, with
+/// the refusals of [`digest_folder`]. Reads no file.
+pub fn list_folder(root: &Path) -> Result<Vec<(String, u64)>, String> {
+    Ok(walk_folder(root)?
+        .into_iter()
+        .map(|(rel, _, len)| (rel, len))
+        .collect())
+}
+
+fn walk_folder(root: &Path) -> Result<Vec<(String, PathBuf, u64)>, String> {
+    let meta = fs::symlink_metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "{}: the build folder is a symbolic link",
+            root.display()
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(format!("{}: not a folder", root.display()));
+    }
+    let mut found: Vec<(String, PathBuf, u64)> = Vec::new();
+    let mut total: u64 = 0;
+    walk(root, "", &mut found, &mut total)?;
+    found.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    Ok(found)
+}
+
 fn walk(
     dir: &Path,
     prefix: &str,
-    found: &mut Vec<(String, PathBuf)>,
+    found: &mut Vec<(String, PathBuf, u64)>,
     total: &mut u64,
 ) -> Result<(), String> {
     let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -233,7 +247,7 @@ fn walk(
             if *total > MAX_BYTES {
                 return Err(format!("the build holds more than {MAX_BYTES} bytes"));
             }
-            found.push((rel, entry.path()));
+            found.push((rel, entry.path(), len));
             if found.len() > MAX_FILES {
                 return Err(format!("the build holds more than {MAX_FILES} files"));
             }

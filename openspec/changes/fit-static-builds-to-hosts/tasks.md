@@ -7,10 +7,10 @@
 
 ## 2. Build-fit checks in plan and check
 
-- [ ] 2.1 Add an SDK module that checks a copy's build folder against an adapter's limits: file count, largest file, total bytes and file types, naming up to 20 offending files and counting the rest
-- [ ] 2.2 Add the exact-path link check: read each `.html` file, take `href` and `src` values with a bounded scanner, skip addresses with a scheme, `//` or only a fragment, resolve the rest against the file's folder, and report root-relative, climbing and unmatched addresses
-- [ ] 2.3 Run both checks in `plan` before the first `status` request, and in `check --adapters` after `describe`, with exit status 1 and no work order on a problem
-- [ ] 2.4 Add tests named for the attacks and failures: a link that climbs out of the build, an attribute over 8,192 bytes, a root-relative link, a link without its extension, a folder link without its slash, an unserved type, and a build within every limit that passes
+- [x] 2.1 Add an SDK module that checks a copy's build folder against an adapter's limits: file count, largest file, total bytes and file types, naming up to 20 offending files and counting the rest
+- [x] 2.2 Add the exact-path link check: read each `.html` file, take `href` and `src` values with a bounded scanner, skip addresses with a scheme, `//` or only a fragment, resolve the rest against the file's folder, and report root-relative, climbing and unmatched addresses
+- [x] 2.3 Run both checks in `plan` before the first `status` request, and in `check --adapters` after `describe`, with no work order on a problem: `plan` exits 2, as for an unserved feature, and `check` exits 1
+- [x] 2.4 Add tests named for the attacks and failures: a link that climbs out of the build, an attribute over 8,192 bytes, a root-relative link, a link without its extension, a folder link without its slash, an unserved type, and a build within every limit that passes
 
 ## 3. Claude adapter
 
