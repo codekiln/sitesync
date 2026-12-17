@@ -369,12 +369,22 @@ With a record and the build, and a build page that shows the configured title as
 
 ### Requirement: Every other read is the full read
 
-`status` SHALL make the full read whenever the listing does not show the build, including a connector result and a file listed without a SHA-256, and SHALL fail when the listing cannot be parsed. `publish`, the read that confirms a publish, `pull` and `restore` SHALL make the full read.
+`status` SHALL make the full read whenever the listing does not show the build, including a connector result and a file listed without a SHA-256, and SHALL fail when the listing cannot be parsed. After a listing-only request, the full read SHALL reuse that listing, ask for the rest in one round, and fail unless each version it reads equals the listing's. `publish`, the read that confirms a publish, `pull` and `restore` SHALL make the full read.
 
 #### Scenario: A changed build
 
 - **WHEN** the build differs from the files the listing shows
-- **THEN** `status` reads the page and the files, as before, and `plan` lists a publish
+- **THEN** `status` reads the page and the files in one round after the listing, without asking for the listing again, and `plan` lists a publish
+
+#### Scenario: A changed connector build
+
+- **WHEN** a connector copy with a record and the build answers the listing-only request with a listing that differs from the build
+- **THEN** `status` asks for the artifact and its declaration in one round, without asking for the listing again, and `plan` lists a publish
+
+#### Scenario: A publish between the listing and the page read
+
+- **WHEN** the page read after a reused listing shows another version than the listing
+- **THEN** `status` answers `ok:false` saying the artifact changed while it was read
 
 #### Scenario: A listing that hides a SHA-256
 
