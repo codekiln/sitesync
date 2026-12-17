@@ -41,6 +41,7 @@ The modules form layers. Each uses modules in its own layer or the layers below.
 flowchart TB
   subgraph Commands["Commands"]
     publish["publish: plan and apply"]
+    restore_plan["restore_plan: plan --restore"]
     sync["sync: pull through an adapter, check with adapters, resume"]
   end
   subgraph Hosts["Talking to adapters"]
@@ -81,6 +82,7 @@ flowchart TB
 | `adapter` | Finding the adapters file, refusing unsafe ones, and running one request with a time limit. |
 | `agent` | Sending a request and, when the adapter needs an agent, writing the work order and continuing it with `resume`. |
 | `publish` | `plan` and `apply`. |
+| `restore_plan` | `plan --restore COPY`: a list read of each collection readers write on the copy, and a restore step for each collection the `restore` module plans. |
 | `sync` | `pull --from COPY` through an adapter, `check --adapters`, and continuing a command after an agent step. |
 
 ## How the commands flow

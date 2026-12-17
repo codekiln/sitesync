@@ -124,11 +124,11 @@ fn decode_skipped(bytes: &[u8]) -> Result<Vec<Skipped>, String> {
         .collect()
 }
 
-fn rows_file(name: &str) -> String {
+pub(crate) fn rows_file(name: &str) -> String {
     format!("rows-{name}.jsonl")
 }
 
-fn encode(rows: &[Value]) -> Vec<u8> {
+pub(crate) fn encode(rows: &[Value]) -> Vec<u8> {
     let mut s = String::new();
     for r in rows {
         json::write(r, &mut s);
@@ -137,7 +137,7 @@ fn encode(rows: &[Value]) -> Vec<u8> {
     s.into_bytes()
 }
 
-fn decode(bytes: &[u8]) -> Result<Vec<Value>, String> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Value>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "a saved page is not UTF-8".to_string())?;
     text.split('\n')
         .filter(|l| !l.is_empty())
@@ -829,6 +829,8 @@ pub fn check_adapters(ctx: &mut Ctx) -> Vec<String> {
 pub enum ResumeDone {
     /// The plan, and the file it was written to.
     Plan(Plan, PathBuf),
+    /// A restore plan from `plan --restore`, and the file it was written to.
+    RestorePlan(Plan, PathBuf),
     Apply(ApplyReport),
     Pull(AdapterPullReport),
 }
@@ -868,6 +870,11 @@ pub fn resume(
     let out = match (command.as_str(), state) {
         ("plan", Resumed::Ready(p)) => publish::plan(ctx, git, Path::new(""), &[], Some(p))
             .map(|(p, out)| ResumeDone::Plan(p, out)),
+        (crate::restore_plan::COMMAND, Resumed::Ready(p)) => {
+            let copy = p.copy.clone();
+            crate::restore_plan::plan(ctx, git, Path::new(""), &copy, Some((&loaded, p)))
+                .map(|r| ResumeDone::RestorePlan(r.plan, r.out))
+        }
         ("apply", state) => {
             let (progress, pending) = match state {
                 Resumed::Ready(p) => (p.progress.clone(), Some(p)),
