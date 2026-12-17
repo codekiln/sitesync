@@ -311,3 +311,22 @@ fn a_work_folder_that_is_a_link_is_refused() {
     let e = error(&w.status("chat"));
     assert!(e.contains("symbolic link"), "{e}");
 }
+
+#[test]
+fn a_build_over_64_mib_publishes_and_reads_back_in_two_batches() {
+    let w = World::new("large");
+    let big = "a".repeat(40 << 20);
+    let other = "b".repeat(30 << 20);
+    let b = build(
+        &w.root.join("large-build"),
+        &[
+            ("index.html", "<p>large</p>"),
+            ("big.bin", &big),
+            ("other.bin", &other),
+        ],
+    );
+    let d = sitesync_sdk::digest::digest_folder(&b).unwrap().digest;
+    let p = w.publish("large", &b, None);
+    assert!(ok(&p), "{p:?}");
+    assert_eq!(live(&w.status("large")).as_deref(), Some(d.as_str()));
+}

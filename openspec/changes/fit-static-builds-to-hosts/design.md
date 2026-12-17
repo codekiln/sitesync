@@ -20,9 +20,9 @@ The Claude result comes from a probe artifact and the section's artifact, the Ch
 
 | Limit | Claude artifact | ChatGPT Site | GitHub Pages |
 | --- | --- | --- | --- |
-| Files | 255 per publish, 511 per version | none published; sitesync's own limit is 10,000 | none published |
+| Files | 255 per publish, 511 per version | none published; sitesync's own limit is 100,000 | none published |
 | One file | 23 MB | none published | 100 MiB, git's block on github.com |
-| One copy | 64 MB per publish, 256 MB per version | none published; sitesync's own limit is 64 MiB | 1 GB published site; 1 GB recommended for the source repository |
+| One copy | 64 MB per publish, 256 MB per version | none published; sitesync's own limit is 1 GiB | 1 GB published site; 1 GB recommended for the source repository |
 | Deploy | none published | none published | 10-minute timeout; soft limit of 10 builds an hour, which a custom Actions workflow is exempt from |
 | Traffic | none published | none published | soft limit of 100 GB a month; HTTP 429 when rate limited |
 | Who can read | the owner, or people it is shared with | the owner, or people it is shared with | anyone, or, on GitHub Enterprise Cloud, people with read access to the repository |
@@ -102,11 +102,11 @@ The adapter's `MAX_FILES = 256` and `MAX_FILE_BYTES = 32 MiB` are the connector'
 | Approach | Today | Room to grow |
 | --- | --- | --- |
 | Whole garden on Pages | 48 MB, 1,584 files | about 20 times, to the 1 GB published-site limit; no file-count limit; deploys must finish in 10 minutes |
-| Whole garden on a ChatGPT Site | 48 MB, 1,584 files | sitesync's own 64 MiB limit binds first, at about 1.3 times today; OpenAI states no limit |
+| Whole garden on a ChatGPT Site | 48 MB, 1,584 files | about 20 times, to sitesync's own 1 GiB limit; OpenAI states no limit |
 | Whole garden on one Claude artifact | does not fit | none: 921 files against 511 even with decisions 1 and 3 |
 | One section per Claude artifact | 89 files, 3.1 MB | about 460 files for the section's own pages: 511 less the 50 shared files. At the section's current 8 files a meeting, about 50 more meetings. The 64 MB-per-publish and 256 MB-per-version limits are far off |
 
-The ChatGPT row shows sitesync's own 64 MiB build limit, not a host limit, will be the first to bind for the whole garden there. Raising it is outside this change.
+Until #132 "Raise the build limit to 1 GiB so sitesync accepts what GitHub Pages and ChatGPT Sites accept", sitesync refused any build over 64 MiB, which would have stopped the whole garden at about 1.3 times its size on both Pages and a ChatGPT Site. No host set that limit. sitesync now accepts up to 1 GiB, at or above Pages' own limit.
 
 ## Risks / Trade-offs
 
