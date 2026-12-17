@@ -14,8 +14,8 @@
 
 ## 3. Claude adapter
 
-- [ ] 3.1 In `crates/sitesync-claude`, replace the connector's `MAX_FILES` and `MAX_FILE_BYTES` with the built-in tool's limits (511 files and 256 MB a version, 23 MB a file, 255 files and 64 MB a publish) and the served types, with a comment naming where each value comes from and the date it was read
-- [ ] 3.2 Report them, and `"paths":"exact"`, in `describe`
+- [x] 3.1 In `crates/sitesync-claude`, replace the connector's `MAX_FILES` and `MAX_FILE_BYTES` with the built-in tool's limits (511 files and 256 MB a version, 23 MB a file, 255 files and 64 MB a publish) and the served types, with a comment naming where each value comes from and the date it was read
+- [x] 3.2 Report them, and `"paths":"exact"`, in `describe`
 - [ ] 3.3 Split a built-in publish of more than 255 files or 64 MB into several `publish_artifact` calls to the address the first names, asking for each only after the one before it succeeded, and keep the confirming read as the only judge of the result
 - [ ] 3.4 Add tests: the 400-file publish asks for two calls, a failed second call writes no record, a 512-file build is refused with no call
 
