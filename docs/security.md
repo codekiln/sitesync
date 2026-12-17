@@ -31,7 +31,7 @@ A row holds only the file's name, never a path or an address. [Rows in git](rows
 
 The SDK and the CLI use the Rust standard library and nothing else. A crate that a build pulls in runs with the developer's rights at build time, through build scripts and procedural macros, and with the user's rights at run time. With no crates, the code that reads and writes the git record of reader data has no such path.
 
-The cost is that sitesync keeps its own JSON reader, pattern matcher and argument parsing. Each is small and has tests for hostile input.
+The cost is that sitesync keeps its own JSON reader, pattern matcher and argument parsing. Each is small and has tests for hostile input. A fuzzer in `crates/sitesync-sdk/tests/fuzz.rs` feeds the JSON reader and the pattern matcher mutated and generated input: every CI run checks a fixed set of cases, and `mise run fuzz` runs for ten minutes from a random seed it prints, so a failure can be run again with `SITESYNC_FUZZ_SEED`.
 
 CI enforces the rule: `mise run deps:check` fails when `cargo metadata` lists any package outside the workspace. Every crate forbids unsafe code, the compiler is pinned in `rust-toolchain.toml`, `Cargo.lock` is committed, and builds use `--locked`. CI workflows read the repository only and pin each action to a commit.
 
