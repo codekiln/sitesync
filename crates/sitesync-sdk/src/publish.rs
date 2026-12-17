@@ -251,6 +251,63 @@ fn strs(v: &[String]) -> Value {
 }
 
 impl RestoreStep {
+    /// The step's key: `sha256:` and the SHA-256 of the step as the plan
+    /// file holds it. It covers the copy, the collection, the record's
+    /// address and host id, the host digest and every row to write, so two
+    /// steps of one plan never share a key, even when both hosts are empty.
+    /// The adapter builds its idempotency keys from it.
+    pub fn key(&self) -> String {
+        format!(
+            "sha256:{}",
+            hex(&sha256(json::to_string(&self.to_value()).as_bytes()))
+        )
+    }
+
+    /// The `restore` request for this step: the keys every request carries,
+    /// then `collection`, `key` and the rows exactly as git holds them.
+    /// Refuses a record of another site or copy.
+    pub fn request(&self, site: &str, record: &Record) -> Result<Value, String> {
+        if record.site != site || record.copy != self.copy {
+            return Err(format!(
+                "{}: the record is for {} {}, so sitesync sends this restore nowhere",
+                self.copy,
+                quoted(&record.site),
+                quoted(&record.copy)
+            ));
+        }
+        Ok(obj([
+            ("v", Value::Int(1)),
+            ("op", Value::Str("restore".into())),
+            ("site", Value::Str(site.into())),
+            ("copy", Value::Str(self.copy.clone())),
+            ("record", record.to_value()),
+            ("collection", Value::Str(self.collection.clone())),
+            ("key", Value::Str(self.key())),
+            (
+                "rows",
+                Value::Arr(self.rows.iter().map(|r| Value::Obj(r.clone())).collect()),
+            ),
+        ]))
+    }
+
+    /// Check the adapter's answer to this step's `restore` request. Only
+    /// `{"ok":true,"restored":N}` with N the number of rows sent passes; a
+    /// `needs` answer is the caller's to carry out before it asks again.
+    pub fn check_answer(&self, answer: &Answer) -> Result<(), String> {
+        let sent = self.rows.len();
+        let what = format!("{} {}", self.copy, self.collection);
+        match answer {
+            Answer::Restored(n) if usize::try_from(*n).ok() == Some(sent) => Ok(()),
+            Answer::Restored(n) => Err(format!(
+                "{what}: the adapter says it restored {n} of the {sent} rows sent, so the restore is incomplete"
+            )),
+            Answer::Failed(e) => Err(format!("{what}: the adapter could not restore: {e}")),
+            _ => Err(format!(
+                "{what}: the adapter answered a restore with something other than a count"
+            )),
+        }
+    }
+
     fn to_value(&self) -> Value {
         obj([
             ("copy", Value::Str(self.copy.clone())),

@@ -76,7 +76,7 @@ The core SHALL refuse a list read's answer when a `list` line repeats an author,
 
 ### Requirement: The restore request
 
-The core SHALL send `{"op":"restore","v":…,"site":…,"copy":…,"record":…,"collection":…,"key":…,"rows":[…]}`, where `key` is the plan's digest of this step, and SHALL accept only `{"ok":true,"restored":N}` where N equals the number of rows sent, `ok:false`, or `needs`.
+The core SHALL send `{"op":"restore","v":…,"site":…,"copy":…,"record":…,"collection":…,"key":…,"rows":[…]}`, where `key` is the SHA-256 of the step as the plan file holds it, and SHALL accept only `{"ok":true,"restored":N}` where N equals the number of rows sent, `ok:false`, or `needs`.
 
 #### Scenario: An adapter restores fewer rows than sent
 
