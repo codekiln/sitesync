@@ -95,7 +95,13 @@ fn answer(
     env: &BTreeMap<String, String>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<String>, Flow> {
-    let req = request::parse_with(line, true)?;
+    let req = request::parse_with(
+        line,
+        request::Accepts {
+            status_build: true,
+            lists: true,
+        },
+    )?;
     let o = &req.obj;
     if req.op == "describe" {
         return Ok(vec![describe()]);
@@ -132,7 +138,12 @@ fn answer(
             let collection = name_of(o, "collection")?;
             kind_of(o)?;
             let cursor = opt_text(o, "cursor")?;
-            pull(&mut sess, &cfg, known, &collection, cursor, notes)?
+            let lists = match o.get(request::LISTS) {
+                None => false,
+                Some(Value::Bool(true)) => true,
+                Some(_) => return Err(Flow::Fail("the request's lists is not true".into())),
+            };
+            pull(&mut sess, &cfg, known, &collection, cursor, lists, notes)?
         }
     };
     sess.done()?;
@@ -386,12 +397,17 @@ fn rows_call(
     })
 }
 
+/// One page of a pull. With `lists`, a list read: the page also carries a
+/// `list` line for every reader whose document holds the collection's list,
+/// and the last page says `"lists": true`. Both read the documents with
+/// `list_rows` alone.
 fn pull(
     sess: &mut Session,
     cfg: &Config,
     known: Option<Target>,
     collection: &str,
     cursor: Option<&str>,
+    lists: bool,
     notes: &mut Vec<String>,
 ) -> Result<Vec<String>, Flow> {
     let Some(t) = known else {
@@ -450,7 +466,20 @@ fn pull(
         .into_iter()
         .map(|r| json::to_string(&obj([("row", r)])))
         .collect();
+    if lists {
+        lines.extend(
+            m.lists
+                .into_iter()
+                .map(|a| json::to_string(&obj([("list", obj([("author", Value::Str(a))]))]))),
+        );
+    }
     lines.push(match page.next {
+        None if lists => json::to_string(&obj([
+            ("ok", Value::Bool(true)),
+            ("cursor", Value::Null),
+            ("complete", Value::Bool(whole)),
+            ("lists", Value::Bool(true)),
+        ])),
         None => json::to_string(&obj([
             ("ok", Value::Bool(true)),
             ("cursor", Value::Null),
@@ -564,6 +593,16 @@ mod tests {
             r#"{"v":1,"op":"pull","site":"chat","copy":"claude","record":null,"collection":"messages","kind":"append","cursor":null}"#,
         );
         assert!(a.contains("publish the copy first"), "{a}");
+    }
+
+    #[test]
+    fn a_list_read_whose_lists_is_not_true_is_refused() {
+        for v in ["false", "1", r#""true""#] {
+            let a = one(&format!(
+                r#"{{"v":1,"op":"pull","site":"chat","copy":"claude","record":null,"collection":"messages","kind":"append","cursor":null,"lists":{v}}}"#
+            ));
+            assert!(a.contains("lists is not true"), "{a}");
+        }
     }
 
     #[test]

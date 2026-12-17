@@ -13,11 +13,13 @@ pub const PAGE_DOCS: i64 = 10;
 /// this adapter reads one page through it.
 pub const BUILTIN_PAGE_DOCS: i64 = 1000;
 
-/// The rows of one page, and whether every document and row was read.
+/// The rows of one page, what could not be read, and the readers whose
+/// document holds a list of the collection, empty lists included.
 #[derive(Debug, Default)]
 pub struct Mapped {
     pub rows: Vec<Value>,
     pub skipped: Vec<String>,
+    pub lists: Vec<String>,
 }
 
 fn scalar(v: &Value) -> bool {
@@ -59,7 +61,10 @@ pub fn map(page: &DbPage, collection: &str) -> Mapped {
         }
         let list = match data.as_ref().and_then(|d| d.get(collection)) {
             None | Some(Value::Null) => continue,
-            Some(Value::Arr(l)) => l,
+            Some(Value::Arr(l)) => {
+                m.lists.push(reader.clone());
+                l
+            }
             Some(_) => {
                 m.skipped
                     .push(format!("reader {who}: {collection} is not a list"));
@@ -186,6 +191,37 @@ mod tests {
     fn get<'a>(v: &'a Value, k: &str) -> &'a Value {
         let Value::Obj(o) = v else { panic!() };
         &o[k]
+    }
+
+    #[test]
+    fn list_read_reports_an_empty_list() {
+        let p = page(&[
+            r#"{"id":"r1","data":{"messages":[]}}"#,
+            r#"{"id":"r2","data":{"messages":[{"id":"m1","text":"hi"}]}}"#,
+            r#"{"id":"r3","data":{"presence":[]}}"#,
+            r#"{"id":"r4","data":{"messages":null}}"#,
+        ]);
+        let m = map(&p, "messages");
+        assert_eq!(m.lists, ["r1", "r2"]);
+        assert_eq!(m.rows.len(), 1);
+        assert!(m.skipped.is_empty(), "{:?}", m.skipped);
+    }
+
+    #[test]
+    fn a_list_with_an_unreadable_row_is_still_reported() {
+        let p = page(&[r#"{"id":"r1","data":{"messages":[{"text":"no id"}]}}"#]);
+        let m = map(&p, "messages");
+        assert_eq!(m.lists, ["r1"]);
+        assert!(m.rows.is_empty());
+        assert_eq!(m.skipped.len(), 1);
+    }
+
+    #[test]
+    fn a_document_whose_collection_is_not_a_list_reports_no_list() {
+        let p = page(&[r#"{"id":"r1","data":{"messages":{"m1":{}}}}"#]);
+        let m = map(&p, "messages");
+        assert!(m.lists.is_empty());
+        assert_eq!(m.skipped.len(), 1);
     }
 
     #[test]

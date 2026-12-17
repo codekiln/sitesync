@@ -28,6 +28,20 @@ pub const ABILITIES: &str = "abilities";
 pub const STATUS_BUILD: [&str; 2] = ["dir", "digest"];
 /// The extra keys of a `pull` request.
 pub const PULL: [&str; 3] = ["collection", "kind", "cursor"];
+/// The key a list read adds to a `pull` request, sent only to an adapter
+/// whose `describe` says `restore`.
+pub const LISTS: &str = "lists";
+
+/// The request keys an adapter accepts beyond every adapter's.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Accepts {
+    /// [`STATUS_BUILD`] in a `status` request: the adapter's `describe`
+    /// says `status_build`.
+    pub status_build: bool,
+    /// [`LISTS`] in a `pull` request: the adapter's `describe` says
+    /// `restore`.
+    pub lists: bool,
+}
 
 /// An `ok:false` answer line with at most the protocol's error length.
 pub fn failed(e: &str) -> String {
@@ -97,13 +111,12 @@ pub struct Request {
 
 /// Read one request line: a JSON object with `v: 1` and an `op`.
 pub fn parse(line: &str) -> Result<Request, String> {
-    parse_with(line, false)
+    parse_with(line, Accepts::default())
 }
 
-/// Read one request line, as [`parse`] does, for an adapter whose
-/// `describe` says `status_build` when `status_build` is true: its `status`
-/// requests may then hold [`STATUS_BUILD`].
-pub fn parse_with(line: &str, status_build: bool) -> Result<Request, String> {
+/// Read one request line, as [`parse`] does, also accepting the keys
+/// `accepts` names.
+pub fn parse_with(line: &str, accepts: Accepts) -> Result<Request, String> {
     let req = json::parse(line.trim_end(), REQUEST_LIMITS)
         .map_err(|e| format!("the request is not JSON: {e}"))?;
     let Value::Obj(o) = req else {
@@ -118,11 +131,12 @@ pub fn parse_with(line: &str, status_build: bool) -> Result<Request, String> {
     };
     match op.as_str() {
         "describe" => keys(&o, &["v", "op"])?,
-        "status" if status_build => {
+        "status" if accepts.status_build => {
             keys(&o, &[&COMMON[..], &[ABILITIES], &STATUS_BUILD[..]].concat())?
         }
         "status" => keys(&o, &[&COMMON[..], &[ABILITIES]].concat())?,
         "publish" => keys(&o, &[&COMMON[..], &PUBLISH[..], &[ABILITIES]].concat())?,
+        "pull" if accepts.lists => keys(&o, &[&COMMON[..], &PULL[..], &[LISTS]].concat())?,
         "pull" => keys(&o, &[&COMMON[..], &PULL[..]].concat())?,
         _ => return Err(format!("this adapter does not answer {op:?}")),
     }
@@ -197,9 +211,26 @@ mod tests {
     fn a_build_in_status_is_refused_unless_the_adapter_asks() {
         let line = r#"{"v":1,"op":"status","site":"a","copy":"b","record":null,"dir":"/tmp/x","digest":"sha256:00"}"#;
         assert!(parse(line).err().unwrap().contains("unknown key"));
-        assert!(parse_with(line, true).is_ok());
+        let build = Accepts {
+            status_build: true,
+            lists: false,
+        };
+        assert!(parse_with(line, build).is_ok());
         let publish = r#"{"v":1,"op":"pull","site":"a","copy":"b","record":null,"collection":"c","kind":"append","cursor":null,"dir":"/tmp/x"}"#;
-        assert!(parse_with(publish, true).is_err());
+        assert!(parse_with(publish, build).is_err());
+    }
+
+    #[test]
+    fn a_list_read_is_refused_unless_the_adapter_restores() {
+        let line = r#"{"v":1,"op":"pull","site":"a","copy":"b","record":null,"collection":"c","kind":"append","cursor":null,"lists":true}"#;
+        assert!(parse(line).err().unwrap().contains("unknown key"));
+        let lists = Accepts {
+            status_build: false,
+            lists: true,
+        };
+        assert!(parse_with(line, lists).is_ok());
+        let status = r#"{"v":1,"op":"status","site":"a","copy":"b","record":null,"lists":true}"#;
+        assert!(parse_with(status, lists).is_err());
     }
 
     #[test]
