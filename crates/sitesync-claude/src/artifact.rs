@@ -399,17 +399,27 @@ pub fn first_round(t: &Target) -> Vec<Call> {
 pub fn inspect(sess: &mut Session, t: &Target, cfg: &Config, digest: bool) -> Result<Shown, Flow> {
     let out = sess.ask(first_round(t))?;
     match one_set(&out, None)? {
-        Set::Connector => inspect_connector(sess, t, cfg, &out),
-        Set::Builtin => inspect_builtin(sess, t, cfg, &out, digest),
+        Set::Connector => inspect_connector(sess, t, cfg, &out, None),
+        Set::Builtin => inspect_builtin(sess, t, cfg, &out, digest, None),
     }
+}
+
+/// What the listing-only `status` read found.
+pub enum Light {
+    /// The built-in listing shows the build: the answer.
+    Shown(Shown),
+    /// The listing came back but does not show the build. The full read in
+    /// [`inspect_after`] decides, reusing this raw listing from this set.
+    Listed(Set, String),
+    /// The request lacks what the listing-only read needs; [`inspect`]
+    /// decides.
+    Skipped,
 }
 
 /// A `status` read that leaves the page out of the agent's context: ask
 /// only for the files listing, and answer from it when the built-in tool
 /// lists exactly `build`'s host form. Needs the record's slug and address,
-/// and a build whose page has the configured title. `None` means the full
-/// read in [`inspect`] decides; it then asks for the listing again, so its
-/// versions agree.
+/// and a build whose page has the configured title.
 ///
 /// Each listed file's 32-digit SHA-256 prefix and size must equal the host
 /// form's. Making another file match 128 bits of a known SHA-256 takes
@@ -420,23 +430,24 @@ pub fn listing_shows_build(
     t: &Target,
     cfg: &Config,
     build: &Build,
-) -> Result<Option<Shown>, Flow> {
+) -> Result<Light, Flow> {
     let (Some(slug), Some(url)) = (t.slug.as_deref(), t.url.as_deref()) else {
-        return Ok(None);
+        return Ok(Light::Skipped);
     };
     let (Some(host), Some(title)) = (build.host.as_deref(), build.title.as_deref()) else {
-        return Ok(None);
+        return Ok(Light::Skipped);
     };
     if title != cfg.title {
-        return Ok(None);
+        return Ok(Light::Skipped);
     }
     let out = sess.ask(vec![op(
         "list_artifact_files",
         t.connector(vec![]),
         t.builtin("list", vec![("scope", s("files"))]),
     )])?;
-    if one_set(&out, None)? != Set::Builtin {
-        return Ok(None);
+    let set = one_set(&out, None)?;
+    if set != Set::Builtin {
+        return Ok(Light::Listed(set, out[0].clone()));
     }
     let l = builtin::listing(&out[0], url)
         .map_err(|e| format!("the list_artifact_files result: {e}"))?;
@@ -449,9 +460,9 @@ pub fn listing_shows_build(
             })
         });
     if !same {
-        return Ok(None);
+        return Ok(Light::Listed(set, out[0].clone()));
     }
-    Ok(Some(Shown {
+    Ok(Light::Shown(Shown {
         set: Set::Builtin,
         slug: slug.to_string(),
         digest: host.to_string(),
@@ -465,11 +476,78 @@ pub fn listing_shows_build(
     }))
 }
 
+/// The full read after [`listing_shows_build`] got `listing` from `set`:
+/// the same checks as [`inspect`], without asking for the listing again.
+/// The page and the rest come in one round; every version must equal the
+/// listing's.
+pub fn inspect_after(
+    sess: &mut Session,
+    t: &Target,
+    cfg: &Config,
+    digest: bool,
+    set: Set,
+    listing: String,
+) -> Result<Shown, Flow> {
+    match set {
+        Set::Connector => {
+            let out = sess.ask(vec![
+                op("read_artifact", t.connector(vec![]), None),
+                op("read_artifact_declaration", t.connector(vec![]), None),
+            ])?;
+            one_set(&out, Some(Set::Connector))?;
+            let [read, decl]: [String; 2] = out.try_into().map_err(|_| {
+                Flow::Fail("a round came back with the wrong number of results".into())
+            })?;
+            inspect_connector(sess, t, cfg, &[read, listing], Some(decl))
+        }
+        Set::Builtin => {
+            let Some(url) = t.url.as_deref() else {
+                return Err(Flow::Fail(
+                    "the order asked the built-in Artifact tool for an artifact whose address sitesync does not know; set SITESYNC_CLAUDE_URL".into(),
+                ));
+            };
+            let l = builtin::listing(&listing, url)
+                .map_err(|e| format!("the list_artifact_files result: {e}"))?;
+            let paths: Vec<String> = l.files.iter().map(|f| f.path.clone()).collect();
+            let mut calls = vec![op("read_artifact", None, t.builtin("read", vec![]))];
+            if digest {
+                check_count(url, paths.len())?;
+                calls.push(files_call(t, &paths));
+            }
+            let mut out = sess.ask(calls)?;
+            one_set(&out, Some(Set::Builtin))?;
+            let files = if digest { out.pop() } else { None };
+            let read = out.pop().unwrap_or_default();
+            inspect_builtin(sess, t, cfg, &[read, listing], digest, files)
+        }
+    }
+}
+
+fn check_count(url: &str, n: usize) -> Result<(), Flow> {
+    if n == 0 || n > MAX_FILES {
+        return Err(Flow::Fail(format!(
+            "artifact {url} lists {n} files; sitesync reads 1 to {MAX_FILES}"
+        )));
+    }
+    Ok(())
+}
+
+/// The built-in read that reports each of `paths`' full SHA-256.
+fn files_call(t: &Target, paths: &[String]) -> Call {
+    let list = Value::Arr(paths.iter().map(|p| s(p)).collect());
+    op(
+        "read_artifact_files",
+        None,
+        t.builtin("read", vec![("paths", list)]),
+    )
+}
+
 fn inspect_connector(
     sess: &mut Session,
     t: &Target,
     cfg: &Config,
     out: &[String],
+    decl: Option<String>,
 ) -> Result<Shown, Flow> {
     let Some(slug) = t.slug.as_deref() else {
         return Err(Flow::Fail(
@@ -510,9 +588,15 @@ fn inspect_connector(
     }
     check_title(slug, title, cfg)?;
     let (digest, files_version) = files_digest(&out[1], slug)?;
-    let calls = vec![op("read_artifact_declaration", t.connector(vec![]), None)];
-    let out2 = sess.ask(calls)?;
-    one_set(&out2, Some(Set::Connector))?;
+    let out2 = match decl {
+        Some(d) => vec![d],
+        None => {
+            let calls = vec![op("read_artifact_declaration", t.connector(vec![]), None)];
+            let o = sess.ask(calls)?;
+            one_set(&o, Some(Set::Connector))?;
+            o
+        }
+    };
     let (d, _) =
         first_object(&out2[0]).map_err(|e| format!("the read_artifact_declaration result: {e}"))?;
     if text(&d, "slug", "read_artifact_declaration")? != slug {
@@ -565,6 +649,7 @@ fn inspect_builtin(
     cfg: &Config,
     out: &[String],
     digest: bool,
+    files: Option<String>,
 ) -> Result<Shown, Flow> {
     let Some(url) = t.url.as_deref() else {
         return Err(Flow::Fail(
@@ -593,19 +678,15 @@ fn inspect_builtin(
     let mut d = String::new();
     let mut page_sha256 = None;
     if digest {
-        if paths.is_empty() || paths.len() > MAX_FILES {
-            return Err(Flow::Fail(format!(
-                "artifact {url} lists {} files; sitesync reads 1 to {MAX_FILES}",
-                paths.len()
-            )));
-        }
-        let list = Value::Arr(paths.iter().map(|p| s(p)).collect());
-        let out2 = sess.ask(vec![op(
-            "read_artifact_files",
-            None,
-            t.builtin("read", vec![("paths", list)]),
-        )])?;
-        one_set(&out2, Some(Set::Builtin))?;
+        check_count(url, paths.len())?;
+        let out2 = match files {
+            Some(f) => vec![f],
+            None => {
+                let o = sess.ask(vec![files_call(t, &paths)])?;
+                one_set(&o, Some(Set::Builtin))?;
+                o
+            }
+        };
         let h = builtin::hashes(&out2[0], url, &paths)
             .map_err(|e| format!("the read_artifact_files result: {e}"))?;
         if h.version != l.version {
