@@ -49,6 +49,7 @@ flowchart TB
     agent["agent: one request, and the agent step"]
     adapter["adapter: the adapters file, starting a program"]
     protocol["protocol: requests and answers"]
+    fit["fit: a build against what its host serves"]
   end
   subgraph Site["A site on disk"]
     site["site: check, file-fed pull"]
@@ -80,6 +81,7 @@ flowchart TB
 | `record` | A copy's record, `records/<copy>.json`: the fixed keys and their checks. |
 | `site` | A site on disk: `check`, including each `ai` feature's instructions file, and `pull` from a rows file. |
 | `protocol` | The messages between the core and an adapter, and the checks on every answer. |
+| `fit` | Checking a copy's build against the limits, file types and path rule its adapter's `describe` reports, including every internal link of the build's HTML on a host that serves a file only at its own path. |
 | `adapter` | Finding the adapters file, refusing unsafe ones, and running one request with a time limit. |
 | `agent` | Sending a request and, when the adapter needs an agent, writing the work order and continuing it with `resume`. |
 | `publish` | `plan` and `apply`. |
@@ -156,6 +158,10 @@ flowchart TB
 ```
 
 The adapter turns `abilities` into what its host needs, such as the Claude artifact's capability declaration. [Host abilities](abilities.md) covers what a page does with a feature at run time.
+
+### A build that fits its host
+
+An adapter's `describe` may report the most files, bytes and bytes in one file a copy may hold, the file types its host serves, and `"paths":"exact"` when the host serves a file only at its own path. `plan` checks each copy's build against those reports before it asks any adapter for status, and refuses the plan when the build breaks one; `check --adapters` reports the same problems for every copy that has a build. On an exact-path host the check reads each `.html` file's `href` and `src` values and refuses a link that names no file in the build, such as `notes/b` where only `notes/b.html` exists, a root-relative link, or one that climbs above the build. It compares links only with the build's list of files and fetches nothing. Each problem names up to 20 files or links and counts the rest.
 
 ### Restoring a copy's rows
 

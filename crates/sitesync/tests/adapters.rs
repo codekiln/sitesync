@@ -3959,3 +3959,68 @@ fn resume_after_restore_write_completes() {
         ]
     );
 }
+
+// ---------- build fit ----------
+
+/// A describe answer, for every copy, that reports an exact-path host serving `html` and
+/// `js` files, at most 511 of them.
+const EXACT_DESCRIBE: &str = r#"{"ok":true,"versions":[1],"publish":"files","access":["write","form"],"agent":true,"limits":{"files":511,"types":["html","js"]},"paths":"exact"}"#;
+
+#[test]
+fn plan_refuses_a_build_its_host_cannot_serve_before_any_status_request() {
+    let t = T::new("plan-unfit");
+    t.dist("claude", "a");
+    for c in ["chatgpt", "pages"] {
+        t.dist(c, "a");
+    }
+    let claude = t.site.join("dist/claude");
+    fs::write(claude.join("talk.vtt"), "WEBVTT").unwrap();
+    fs::write(claude.join("index.html"), r#"<a href="notes">n</a>"#).unwrap();
+    let mut rules = vec![rule(r#"{"op":"describe"}"#, &[EXACT_DESCRIBE])];
+    rules.extend(status_rules(&[
+        ("claude", ""),
+        ("chatgpt", ""),
+        ("pages", ""),
+    ]));
+    t.script(rules);
+    let o = t.with(&["plan"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    let text = out(&o);
+    assert!(
+        text.contains("claude: nothing was planned or published"),
+        "{text}"
+    );
+    assert!(text.contains("talk.vtt (.vtt)"), "{text}");
+    assert!(text.contains(r#"index.html links to "notes""#), "{text}");
+    assert!(
+        t.requests().is_empty(),
+        "no status request: {:?}",
+        t.requests()
+    );
+    assert!(!t.plan_file().exists());
+    assert!(!t.site.join(".sitesync/orders").exists());
+}
+
+#[test]
+fn check_with_adapters_reports_a_build_its_host_cannot_serve_and_asks_only_describe() {
+    let t = T::new("check-unfit");
+    t.dist("claude", "a");
+    fs::write(t.site.join("dist/claude/talk.vtt"), "WEBVTT").unwrap();
+    t.script(vec![rule(r#"{"op":"describe"}"#, &[EXACT_DESCRIBE])]);
+    let o = t.with(&["check"]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(
+        out(&o).contains("claude: files of a type its host does not serve: talk.vtt (.vtt)"),
+        "{}",
+        out(&o)
+    );
+    assert!(t.requests().is_empty(), "{:?}", t.requests());
+}
+
+#[test]
+fn check_with_adapters_passes_a_copy_not_built_yet() {
+    let t = T::new("check-unbuilt");
+    t.script(vec![rule(r#"{"op":"describe"}"#, &[EXACT_DESCRIBE])]);
+    let o = t.with(&["check"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+}

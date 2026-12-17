@@ -153,6 +153,33 @@ fn refuse_unserved(ctx: &mut Ctx, copy: &str) -> Result<(), String> {
     }
 }
 
+/// Every way the build of `copy` breaks what its adapter's `describe`
+/// reports: file count, sizes, types, and on an exact-path host its links.
+/// Reads no build when the adapter reports nothing to check.
+pub fn fit_problems(site: &Site, copy: &str, d: &Describe) -> Result<Vec<String>, String> {
+    if !crate::fit::checks_anything(d) {
+        return Ok(Vec::new());
+    }
+    let dist = dist_dir(site);
+    if fs::symlink_metadata(&dist).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("{}: is a symbolic link; refusing", dist.display()));
+    }
+    crate::fit::problems(&dist.join(copy), d).map_err(|e| format!("the build of {copy}: {e}"))
+}
+
+fn refuse_unfit(ctx: &mut Ctx, copy: &str) -> Result<(), String> {
+    let d = ctx.describe(copy)?;
+    let problems = fit_problems(ctx.site, copy, &d)?;
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{copy}: nothing was planned or published: {}",
+            problems.join("; ")
+        ))
+    }
+}
+
 /// A copy that uses a feature ships the manifest, byte for byte, in its
 /// build, so a change to `features` always changes the build's digest.
 /// The build is the one `plan` digests: `<dist>/<copy>/` from [`dist_dir`],
@@ -737,6 +764,7 @@ pub fn plan(
     for copy in copies.iter().skip(index) {
         refuse_unserved(ctx, copy)?;
         refuse_build_without_manifest(site, copy)?;
+        refuse_unfit(ctx, copy)?;
     }
     for (i, copy) in copies.iter().enumerate().skip(index) {
         let entry = ctx.entry(copy)?;

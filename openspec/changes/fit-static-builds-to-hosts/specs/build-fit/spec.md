@@ -2,22 +2,22 @@
 
 ### Requirement: A copy's build fits what its adapter reports
 
-Before it asks any adapter for `status`, `plan` SHALL check each copy's build against the limits its adapter's `describe` reports, and SHALL refuse the plan, write no work order and exit 1 when the build holds more files than `limits.files`, a file larger than `limits.file_bytes`, more bytes in all than `limits.bytes`, or a file whose extension is not in `limits.types`. A limit the adapter does not report SHALL not be checked.
+Before any `status` request, `plan` SHALL check each copy's build against its adapter's reported limits, and SHALL refuse the plan, write no work order and exit 2 when the build holds more files than `limits.files`, a file larger than `limits.file_bytes`, more bytes in all than `limits.bytes`, or a file whose extension is not in `limits.types`. A limit the adapter does not report SHALL not be checked.
 
 #### Scenario: Too many files for one copy
 
 - **WHEN** a Claude copy's build holds 600 files and its adapter reports `limits.files` of 511
-- **THEN** `plan` exits 1 before any `status` request, writes no work order, and says the copy holds 600 files where its host takes 511
+- **THEN** `plan` exits 2 before any `status` request, writes no work order, and says the copy holds 600 files where its host takes 511
 
 #### Scenario: A file type the host does not serve
 
 - **WHEN** a build holds `media/talk.vtt` and its adapter's `limits.types` has no `vtt`
-- **THEN** `plan` exits 1 and names `media/talk.vtt` and its type
+- **THEN** `plan` exits 2 and names `media/talk.vtt` and its type
 
 #### Scenario: A file larger than the host takes
 
 - **WHEN** a build holds a 30 MB `video.mp4` and its adapter reports `limits.file_bytes` of 23 MB
-- **THEN** `plan` exits 1 and names `video.mp4` with its size and the limit
+- **THEN** `plan` exits 2 and names `video.mp4` with its size and the limit
 
 #### Scenario: An adapter that reports no limits
 
@@ -44,17 +44,17 @@ A build-fit refusal SHALL name the copy, the limit, and up to 20 of the files or
 
 ### Requirement: On an exact-path host every internal link names a file
 
-When a copy's adapter reports `"paths":"exact"`, `plan` and `check --adapters` SHALL read every `.html` file of the copy's build and refuse the plan, writing no work order and exiting 1, when an `href` or `src` address, once its query and fragment are removed and it is resolved against the file's folder, names neither a file in the build nor, when it ends in `/`, a folder holding `index.html`. When the adapter reports `"paths":"pretty"` or no `paths`, no link SHALL be checked.
+When a copy's adapter reports `"paths":"exact"`, `plan` and `check --adapters` SHALL read every `.html` file of the copy's build and report each `href` or `src` address that, without its query and fragment and resolved against the file's folder, names neither a file in the build nor, when it ends in `/`, a folder holding `index.html`. `plan` SHALL then write no work order and exit 2, and `check` exit 1. With `"paths":"pretty"` or no `paths`, no link SHALL be checked.
 
 #### Scenario: A link without its extension
 
 - **WHEN** `notes/a.html` links to `b` and the build holds `notes/b.html` but no file `notes/b`
-- **THEN** `plan` exits 1 and names the link `b` in `notes/a.html`
+- **THEN** `plan` exits 2 and names the link `b` in `notes/a.html`
 
 #### Scenario: A link to a folder without its slash
 
 - **WHEN** `index.html` links to `notes` and the build holds `notes/index.html`
-- **THEN** `plan` exits 1 and names the link, because the host answers `notes` with a redirect that breaks the page's own relative links
+- **THEN** `plan` exits 2 and names the link, because the host answers `notes` with a redirect that breaks the page's own relative links
 
 #### Scenario: A link that names its file
 
@@ -78,7 +78,7 @@ The link check SHALL skip an address with a scheme, one starting with `//`, and 
 #### Scenario: A root-relative link
 
 - **WHEN** a page links to `/notes/b.html`
-- **THEN** `plan` exits 1 and names the link, because the copy is served below a prefix
+- **THEN** `plan` exits 2 and names the link, because the copy is served below a prefix
 
 #### Scenario: A link that climbs out of the build
 

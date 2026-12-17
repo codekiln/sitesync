@@ -16,6 +16,7 @@ pub mod adapter;
 pub mod agent;
 pub mod digest;
 pub mod files;
+pub mod fit;
 pub mod git;
 pub mod json;
 pub mod manifest;
