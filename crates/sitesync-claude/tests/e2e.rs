@@ -658,6 +658,8 @@ struct World {
     site: PathBuf,
     adapters: String,
     host: Host,
+    /// How many work orders the agent has carried out.
+    orders: usize,
 }
 
 fn text(o: &Output) -> String {
@@ -704,6 +706,7 @@ impl World {
             repo,
             site,
             host: Host::default(),
+            orders: 0,
         }
     }
 
@@ -726,6 +729,7 @@ impl World {
         let mut n = 0;
         while o.status.code() == Some(4) {
             n += 1;
+            self.orders += 1;
             assert!(n < 50, "too many rounds: {}", text(&o));
             let order = self.make_calls(&o);
             o = self.run(&["resume", &order, "--default-branch", "main"]);
@@ -2162,12 +2166,59 @@ fn a_changed_builtin_build_is_planned_from_the_full_read() {
     w.publish();
     fs::write(w.site.join("dist/claude/shared/app.js"), "console.log(3)").unwrap();
     w.host.calls.clear();
+    w.orders = 0;
     let p = w.plan();
     assert_eq!(p.status.code(), Some(0), "{}", text(&p));
     assert_eq!(w.steps(), 1);
-    for c in ["builtin:read_artifact", "builtin:read_artifact_files"] {
-        assert!(w.host.calls.contains(&c.to_string()), "{:?}", w.host.calls);
-    }
+    // The full read reuses the listing: it asks for the page and the
+    // files' hashes together, and never for the listing again.
+    assert_eq!(
+        w.host.calls,
+        [
+            "builtin:list_artifact_files",
+            "builtin:read_artifact",
+            "builtin:read_artifact_files"
+        ]
+    );
+    assert_eq!(w.orders, 2);
+}
+
+#[test]
+fn a_changed_connector_build_is_planned_without_a_second_listing() {
+    let mut w = World::new("connector-light-changed");
+    w.publish();
+    fs::write(w.site.join("dist/claude/shared/app.js"), "console.log(3)").unwrap();
+    w.host.calls.clear();
+    w.orders = 0;
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 1);
+    assert_eq!(
+        w.host.calls,
+        ["list_files", "get_artifact", "read_declaration"]
+    );
+    assert_eq!(w.orders, 2);
+}
+
+#[test]
+fn a_listing_whose_version_differs_from_the_page_read_after_it_is_refused() {
+    let mut w = builtin_world("builtin-light-version-race");
+    w.publish();
+    fs::write(w.site.join("dist/claude/shared/app.js"), "console.log(3)").unwrap();
+    // Someone publishes between the listing and the page read.
+    w.host.tamper = Some(|tool, out| {
+        if tool != "builtin:list_artifact_files" {
+            return out;
+        }
+        out.replacen("(version ", "(version 9", 1)
+    });
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(2), "{}", text(&p));
+    assert!(
+        text(&p).contains("changed while it was read"),
+        "{}",
+        text(&p)
+    );
 }
 
 #[test]
