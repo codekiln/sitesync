@@ -100,6 +100,22 @@ host_tag() {
     }
   done < <(find "$out" -type f -name '*.html' -print0)
 }
+# Uploaded files: each file in data/files/ that a row in data/ names goes
+# to files/, where the browser module looks for it. A file no row names,
+# or one whose name is not a hash, stays out of the build, so removing a
+# row stops publishing its photo.
+copy_files() {
+  local site=$1 out=$2 f name
+  local rows=("$site"/data/*.jsonl)
+  [[ -d $site/data/files && ${#rows[@]} -gt 0 ]] || return 0
+  for f in "$site"/data/files/*; do
+    name=${f##*/}
+    [[ -f $f && ! -L $f && $name =~ ^[0-9a-f]{64}\.(png|jpg|gif|webp)$ ]] || continue
+    grep -qF -- "\"$name\"" "${rows[@]}" || continue
+    mkdir -p "$out/files"
+    cp "$f" "$out/files/$name"
+  done
+}
 build() {
   local site=$1 root=${out_arg:-$1/dist} out
   out=$root/$name
@@ -117,11 +133,12 @@ build() {
   else
     local dest=$out
     [[ $dest == /* ]] || dest=$PWD/$dest
-    (cd "$site" && find . -type f ! -path './dist/*' ! -path './records/*' ! -path './.sitesync/*' ! -path './worker/*' -print0 |
+    (cd "$site" && find . -type f ! -path './dist/*' ! -path './records/*' ! -path './.sitesync/*' ! -path './worker/*' ! -path './data/files/*' -print0 |
       while IFS= read -r -d '' f; do
         mkdir -p "$dest/$(dirname "$f")"
         cp "$f" "$dest/$f"
       done)
+    copy_files "$site" "$out"
   fi
   cp -R site/shared "$out/shared"
   find "$out" -type f \( -name '*.html' -o -name '*.js' -o -name '*.css' \) -print0 |

@@ -68,8 +68,10 @@ The module chooses the host from `<meta name="sitesync-host">` in the build, nev
 | `presence` | `set(state)`, `onPeers(fn)`, `leave()` |
 | `speech` | `speak(text)`, `stop()`, `onState(fn)` |
 | `dictation` | `start({onPartial, onFinal})`, `stop()` |
-| `upload` | `upload(file)` resolves `{id, url, size, type}`, with an `https:` URL. |
+| `upload` | `upload(file)` resolves `{id, url, size, type}`, with an `https:` URL. `source(id)` resolves the `https:` address of an uploaded file through the host's asset lookup, or null where the host has none. |
 | `connectors` | `call(tool, input)`, for a declared tool only. |
+
+`site.imageSource(value, upload)` resolves the `img` source for an `image` value, or null to show nothing. A file name git holds becomes `files/<name>` beside the site. Any other value resolves only through `upload.source`, the handle of an `upload` feature this copy uses. A value with a `/`, `:` or `\` is an address a reader wrote, and loads nothing.
 
 `featureFallback(site, name, {code})` renders, as text, the entry's reason and a link to another copy that uses the feature, or the message for a code. `modelTable(site)` lists each feature's answer per copy.
 
