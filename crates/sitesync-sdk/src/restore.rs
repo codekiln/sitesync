@@ -104,6 +104,29 @@ pub fn plan(
     copy: &str,
     read: &ListRead,
 ) -> Result<Decision, String> {
+    decide(git, col, copy, read, true)
+}
+
+/// What a list read shows of a host during `apply`'s restore step, by the
+/// planner's rules except the one that a `state` collection's host holds
+/// none of it, since a restore that ran, fully or halfway, leaves rows
+/// there. `apply` compares the held rows and lists with the plan's.
+pub fn host_now(
+    git: &[Row],
+    col: &Collection,
+    copy: &str,
+    read: &ListRead,
+) -> Result<Decision, String> {
+    decide(git, col, copy, read, false)
+}
+
+fn decide(
+    git: &[Row],
+    col: &Collection,
+    copy: &str,
+    read: &ListRead,
+    planning: bool,
+) -> Result<Decision, String> {
     if copy == GIT_ORIGIN {
         return Err("rows written in git are never restored to a host".into());
     }
@@ -121,7 +144,7 @@ pub fn plan(
             "the host's read is not complete, so it may hold rows git lacks".into(),
         ));
     }
-    if col.kind == Kind::State && !read.rows.is_empty() {
+    if planning && col.kind == Kind::State && !read.rows.is_empty() {
         return Ok(Decision::Skip(format!(
             "the host still holds {} rows of this collection, and a state collection is restored only to a host that holds none",
             read.rows.len()

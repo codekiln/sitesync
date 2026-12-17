@@ -7,7 +7,7 @@
 //! bytes that were planned, and writes a copy's record only after the host
 //! shows the planned digest.
 
-use crate::agent::{Ctx, Pending, Round, Stop, state_sub};
+use crate::agent::{Ctx, Loaded, Pending, Round, Stop, state_sub};
 use crate::digest::{Build, digest_folder, hex, sha256};
 use crate::git::Git;
 use crate::json::{self, Value};
@@ -267,6 +267,12 @@ impl RestoreStep {
     /// then `collection`, `key` and the rows exactly as git holds them.
     /// Refuses a record of another site or copy.
     pub fn request(&self, site: &str, record: &Record) -> Result<Value, String> {
+        self.request_rows(site, record, &self.rows)
+    }
+
+    /// The `restore` request for this step carrying only `rows`, the planned
+    /// rows the host still lacks. The key stays the whole step's.
+    pub fn request_rows(&self, site: &str, record: &Record, rows: &[Row]) -> Result<Value, String> {
         if record.site != site || record.copy != self.copy {
             return Err(format!(
                 "{}: the record is for {} {}, so sitesync sends this restore nowhere",
@@ -285,7 +291,7 @@ impl RestoreStep {
             ("key", Value::Str(self.key())),
             (
                 "rows",
-                Value::Arr(self.rows.iter().map(|r| Value::Obj(r.clone())).collect()),
+                Value::Arr(rows.iter().map(|r| Value::Obj(r.clone())).collect()),
             ),
         ]))
     }
@@ -294,7 +300,11 @@ impl RestoreStep {
     /// `{"ok":true,"restored":N}` with N the number of rows sent passes; a
     /// `needs` answer is the caller's to carry out before it asks again.
     pub fn check_answer(&self, answer: &Answer) -> Result<(), String> {
-        let sent = self.rows.len();
+        self.check_answer_for(answer, self.rows.len())
+    }
+
+    /// Check the answer to a `restore` request that carried `sent` rows.
+    pub fn check_answer_for(&self, answer: &Answer, sent: usize) -> Result<(), String> {
         let what = format!("{} {}", self.copy, self.collection);
         match answer {
             Answer::Restored(n) if usize::try_from(*n).ok() == Some(sent) => Ok(()),
@@ -859,11 +869,13 @@ pub fn check_apply(
             ));
         }
     }
-    if !plan.restores.is_empty() {
-        return Err(
-            "the plan holds restore steps, and this version of apply does not run them yet; nothing was written"
-                .into(),
-        );
+    for r in &plan.restores {
+        if !site.manifest.copies.contains(&r.copy) {
+            return Err(format!(
+                "the plan restores to {}, which is not a copy",
+                quoted(&r.copy)
+            ));
+        }
     }
     let top = fs::canonicalize(git.toplevel()?).map_err(|e| e.to_string())?;
     let here = fs::canonicalize(&site.dir).map_err(|e| e.to_string())?;
@@ -967,12 +979,15 @@ pub struct ApplyResume {
     /// `apply` skipped its `status` read for the step, leaving the check
     /// against the plan to an adapter that says `checks_from`.
     delegated: bool,
+    /// The order stopped in a restore step, after every publish step.
+    restore: Option<crate::restore_apply::RestoreResume>,
 }
 
 /// Read an apply order's progress. With no `pending` request, a write call
 /// has no saved result, so the step starts again from its `status` request,
 /// even through an adapter that checks `from` itself.
 pub fn apply_resume(
+    loaded: &Loaded,
     progress: &Value,
     pending: Option<Pending>,
 ) -> Result<(PathBuf, String, ApplyResume), String> {
@@ -980,6 +995,26 @@ pub fn apply_resume(
     let Value::Obj(o) = progress else {
         return Err(bad());
     };
+    if o.contains_key("restore") {
+        let (Some(Value::Str(plan)), Some(Value::Str(digest))) =
+            (o.get("plan"), o.get("plan_digest"))
+        else {
+            return Err(bad());
+        };
+        let r = crate::restore_apply::resume_of(o, loaded, pending.map(|p| (p.request, p.rounds)))?;
+        return Ok((
+            PathBuf::from(plan),
+            digest.clone(),
+            ApplyResume {
+                step: usize::MAX,
+                phase: Phase::Status,
+                pending: None,
+                restart: false,
+                delegated: false,
+                restore: Some(r),
+            },
+        ));
+    }
     let (
         Some(Value::Str(plan)),
         Some(Value::Str(digest)),
@@ -1008,6 +1043,7 @@ pub fn apply_resume(
             pending: Some((p.request, p.rounds)),
             restart: false,
             delegated,
+            restore: None,
         },
         None => ApplyResume {
             step: *step as usize,
@@ -1015,6 +1051,7 @@ pub fn apply_resume(
             pending: None,
             restart: true,
             delegated: false,
+            restore: None,
         },
     };
     Ok((PathBuf::from(plan), digest.clone(), r))
@@ -1037,7 +1074,7 @@ pub fn apply(
 ) -> Result<ApplyReport, Stop> {
     let site = ctx.site;
     let checked = check_apply(site, git, plan_path, default_branch)?;
-    let (start, mut phase, mut pend, mut restart, mut delegated) = match resume {
+    let (start, mut phase, mut pend, mut restart, mut delegated, restore) = match resume {
         Some((digest, r)) => {
             if digest != checked.plan_digest {
                 return Err(Stop::Failed(format!(
@@ -1045,9 +1082,16 @@ pub fn apply(
                     plan_path.display()
                 )));
             }
-            (r.step, r.phase, r.pending, r.restart, r.delegated)
+            (
+                r.step,
+                r.phase,
+                r.pending,
+                r.restart,
+                r.delegated,
+                r.restore,
+            )
         }
-        None => (0, Phase::Status, None, false, false),
+        None => (0, Phase::Status, None, false, false, None),
     };
     let plan = &checked.plan;
     let mut report = ApplyReport::default();
@@ -1215,5 +1259,6 @@ pub fn apply(
         }
         phase = Phase::Status;
     }
+    crate::restore_apply::run(ctx, &checked, &mut report, restore)?;
     Ok(report)
 }

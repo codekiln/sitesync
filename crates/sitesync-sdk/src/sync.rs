@@ -880,7 +880,7 @@ pub fn resume(
                 Resumed::Ready(p) => (p.progress.clone(), Some(p)),
                 Resumed::WriteMissing { progress, .. } => (progress, None),
             };
-            let (plan, digest, r) = publish::apply_resume(&progress, pending)?;
+            let (plan, digest, r) = publish::apply_resume(&loaded, &progress, pending)?;
             publish::apply(ctx, git, &plan, default_branch, Some((digest, r)))
                 .map(ResumeDone::Apply)
         }
