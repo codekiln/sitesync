@@ -2,8 +2,8 @@
 
 ## 1. Describe reports what a host can serve
 
-- [ ] 1.1 In `crates/sitesync-sdk/src/protocol.rs`, read `limits.files`, `limits.file_bytes`, `limits.types` and `paths` from a `describe` answer, refusing malformed values; keep a missing `paths` as pretty
-- [ ] 1.2 Add tests named for each refusal: a non-positive count, a type with a dot or capital, a repeated type, more than 200 types, an unknown `paths` value, an unknown `limits` key
+- [x] 1.1 In `crates/sitesync-sdk/src/protocol.rs`, read `limits.files`, `limits.file_bytes`, `limits.types` and `paths` from a `describe` answer, refusing malformed values; keep a missing `paths` as pretty
+- [x] 1.2 Add tests named for each refusal: a non-positive count, a type with a dot or capital, a repeated type, more than 200 types, an unknown `paths` value, an unknown `limits` key
 
 ## 2. Build-fit checks in plan and check
 
