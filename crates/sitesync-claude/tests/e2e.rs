@@ -4,7 +4,14 @@
 //! `sitesync result`, and runs `sitesync resume`. No test opens a network
 //! connection.
 
-use sitesync_claude::host::{WRAP_HEAD, WRAP_TAIL};
+use sitesync_claude::host::WRAPPERS;
+
+/// The newest skeleton the built-in tool is known to store a page in.
+const WRAP_HEAD: &str = WRAPPERS[0].head;
+const WRAP_TAIL: &str = WRAPPERS[0].tail;
+/// The skeleton it used before, observed in issue #83.
+const OLD_HEAD: &str = WRAPPERS[1].head;
+const OLD_TAIL: &str = WRAPPERS[1].tail;
 use sitesync_sdk::digest::{hex, sha256};
 use sitesync_sdk::json::{self, Value};
 use std::collections::BTreeMap;
@@ -1695,8 +1702,32 @@ fn a_changed_wrapper_fails_the_confirming_read_and_writes_no_record() {
     assert_ne!(a.status.code(), Some(0), "{}", text(&a));
     let t = text(&a);
     assert!(t.contains("neither the build's"), "{t}");
-    assert!(t.contains("WRAP_HEAD"), "{t}");
+    assert!(t.contains("WRAPPERS"), "{t}");
     assert!(w.record().is_none());
+}
+
+#[test]
+fn a_copy_stored_in_the_older_skeleton_still_shows_its_build() {
+    let mut w = builtin_world("builtin-old-wrapper");
+    w.host.wrap = Some((OLD_HEAD.to_string(), OLD_TAIL.to_string()));
+    // The read that confirms the publish is the full read; it records the
+    // build's digest only when the stored page counts as the build.
+    w.publish();
+    assert!(w.host.arts[&Host::slug(1)].page.starts_with(OLD_HEAD));
+    let build = sitesync_sdk::digest::digest_folder(&w.site.join("dist/claude"))
+        .unwrap()
+        .digest;
+    let record = w.record().unwrap();
+    assert!(
+        record.contains(&format!(r#""digest":"{build}""#)),
+        "{record}"
+    );
+    // The listing alone shows the build.
+    w.host.calls.clear();
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 0);
+    assert_eq!(w.host.calls, ["builtin:list_artifact_files"]);
 }
 
 #[test]
