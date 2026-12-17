@@ -115,6 +115,27 @@ pub fn valid_tool(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// How a host finds the file for a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paths {
+    /// The host serves a file only at its own path.
+    Exact,
+    /// The host also serves `x.html` for `x`, and `x/index.html` for `x`
+    /// and `x/`. A `describe` answer without `paths` means this.
+    Pretty,
+}
+
+/// The most names `limits.types` may hold.
+pub const MAX_TYPES: usize = 200;
+
+/// Whether `s` can name a file type in `limits.types`: 1 to 16 lowercase
+/// ASCII letters or digits, or the empty string for no extension.
+fn valid_type(s: &str) -> bool {
+    s.len() <= 16
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
 /// What an adapter says about itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Describe {
@@ -122,7 +143,18 @@ pub struct Describe {
     pub publish: String,
     pub access: Vec<String>,
     pub agent: bool,
+    /// The most bytes in one copy, from `limits.bytes`.
     pub limit_bytes: Option<i64>,
+    /// The most files in one copy, from `limits.files`.
+    pub limit_files: Option<i64>,
+    /// The most bytes in one file, from `limits.file_bytes`.
+    pub limit_file_bytes: Option<i64>,
+    /// The file extensions the host serves, from `limits.types`, without
+    /// the dot; the empty string stands for a file with no extension.
+    /// `None` when the answer names no types: the host serves any type.
+    pub limit_types: Option<Vec<String>>,
+    /// How the host finds a path, from `paths`.
+    pub paths: Paths,
     /// The abilities the host can serve, or `None` when the answer has no
     /// `abilities` key: an adapter that predates abilities serves none and
     /// gets requests without the key.
@@ -616,6 +648,7 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                     "status_build",
                     "files",
                     "restore",
+                    "paths",
                 ],
                 &["ok", "versions", "publish", "access", "agent"],
             )?;
@@ -651,16 +684,66 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                 Value::Bool(b) => *b,
                 _ => return Err(format!("{what}: agent is not true or false")),
             };
-            let limit_bytes = match o.get("limits") {
-                None => None,
-                Some(l) => {
-                    let l = keys(l, &format!("{what}: limits"), &["bytes"], &[])?;
-                    match l.get("bytes") {
-                        None => None,
-                        Some(Value::Int(n)) if *n > 0 => Some(*n),
-                        _ => return Err(format!("{what}: limits.bytes is not a positive integer")),
+            let mut limit_bytes = None;
+            let mut limit_files = None;
+            let mut limit_file_bytes = None;
+            let mut limit_types = None;
+            if let Some(l) = o.get("limits") {
+                let l = keys(
+                    l,
+                    &format!("{what}: limits"),
+                    &["bytes", "files", "file_bytes", "types"],
+                    &[],
+                )?;
+                let positive = |k: &str| match l.get(k) {
+                    None => Ok(None),
+                    Some(Value::Int(n)) if *n > 0 => Ok(Some(*n)),
+                    _ => Err(format!("{what}: limits.{k} is not a positive integer")),
+                };
+                limit_bytes = positive("bytes")?;
+                limit_files = positive("files")?;
+                limit_file_bytes = positive("file_bytes")?;
+                limit_types = match l.get("types") {
+                    None => None,
+                    Some(Value::Arr(a)) if a.len() <= MAX_TYPES => {
+                        let mut list: Vec<String> = Vec::new();
+                        for x in a {
+                            let Value::Str(t) = x else {
+                                return Err(format!(
+                                    "{what}: limits.types holds something other than a name"
+                                ));
+                            };
+                            if !valid_type(t) {
+                                return Err(format!(
+                                    "{what}: limits.types names {}, which is not 1 to 16 lowercase letters or digits without a dot",
+                                    crate::site::quoted(&printable(
+                                        &t.chars().take(40).collect::<String>()
+                                    ))
+                                ));
+                            }
+                            if list.contains(t) {
+                                return Err(format!(
+                                    "{what}: limits.types names {} twice",
+                                    crate::site::quoted(t)
+                                ));
+                            }
+                            list.push(t.clone());
+                        }
+                        Some(list)
                     }
-                }
+                    Some(Value::Arr(_)) => {
+                        return Err(format!(
+                            "{what}: limits.types names more than {MAX_TYPES} types"
+                        ));
+                    }
+                    Some(_) => return Err(format!("{what}: limits.types is not a list")),
+                };
+            }
+            let paths = match o.get("paths") {
+                None => Paths::Pretty,
+                Some(Value::Str(s)) if s == "exact" => Paths::Exact,
+                Some(Value::Str(s)) if s == "pretty" => Paths::Pretty,
+                Some(_) => return Err(format!("{what}: paths is not exact or pretty")),
             };
             let abilities = match o.get("abilities") {
                 None => None,
@@ -709,6 +792,10 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                 access,
                 agent,
                 limit_bytes,
+                limit_files,
+                limit_file_bytes,
+                limit_types,
+                paths,
                 abilities,
                 checks_from,
                 status_build,

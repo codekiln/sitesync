@@ -7,7 +7,7 @@ use sitesync_sdk::json;
 use sitesync_sdk::manifest;
 use sitesync_sdk::merge::{self, Pull};
 use sitesync_sdk::protocol::{
-    Answer, Call, Op, check_list_read, check_list_request, read_answer, row_to_input,
+    Answer, Call, Op, Paths, check_list_read, check_list_request, read_answer, row_to_input,
     valid_address, valid_host_id,
 };
 use sitesync_sdk::record::Record;
@@ -425,6 +425,122 @@ fn a_files_or_restore_that_is_not_true_or_false_is_refused() {
             assert!(e.contains(key), "{key} {bad}: {e}");
         }
     }
+}
+
+// ---------- host limits and paths in a describe answer ----------
+
+fn described(extra: &str) -> sitesync_sdk::protocol::Describe {
+    match describe_with(extra).unwrap() {
+        Answer::Describe(d) => d,
+        _ => panic!(),
+    }
+}
+
+#[test]
+fn an_adapter_that_reports_its_hosts_limits_is_read() {
+    let d = described(
+        r#","limits":{"files":511,"file_bytes":23000000,"types":["html","css","js",""]},"paths":"exact""#,
+    );
+    assert_eq!(d.limit_files, Some(511));
+    assert_eq!(d.limit_file_bytes, Some(23000000));
+    assert_eq!(d.limit_bytes, None);
+    assert_eq!(
+        d.limit_types,
+        Some(vec![
+            "html".into(),
+            "css".into(),
+            "js".into(),
+            String::new()
+        ])
+    );
+    assert_eq!(d.paths, Paths::Exact);
+    assert_eq!(described(r#","paths":"pretty""#).paths, Paths::Pretty);
+}
+
+#[test]
+fn an_adapter_that_predates_these_keys_reports_only_bytes_and_pretty_paths() {
+    let d = described(r#","limits":{"bytes":20971520}"#);
+    assert_eq!(d.limit_bytes, Some(20971520));
+    assert_eq!((d.limit_files, d.limit_file_bytes), (None, None));
+    assert_eq!(d.limit_types, None);
+    assert_eq!(d.paths, Paths::Pretty);
+    assert_eq!(described("").paths, Paths::Pretty);
+}
+
+#[test]
+fn a_non_positive_or_non_integer_limit_is_refused() {
+    for key in ["bytes", "files", "file_bytes"] {
+        for bad in ["0", "-1", r#""511""#, "null", "true", "[1]"] {
+            let e = describe_with(&format!(r#","limits":{{"{key}":{bad}}}"#)).unwrap_err();
+            assert!(e.contains(&format!("limits.{key}")), "{key} {bad}: {e}");
+        }
+    }
+}
+
+#[test]
+fn a_type_with_a_dot_or_a_capital_is_refused() {
+    for bad in [
+        ".html",
+        "HTML",
+        "Html",
+        "tar.gz",
+        "h-t",
+        "abcdefghijklmnopq",
+        "\\u001b[31m",
+    ] {
+        let e = describe_with(&format!(r#","limits":{{"types":["{bad}"]}}"#)).unwrap_err();
+        assert!(e.contains("limits.types"), "{bad}: {e}");
+        assert!(!e.contains('\u{1b}'), "{bad}: {e}");
+    }
+    let e = describe_with(r#","limits":{"types":[1]}"#).unwrap_err();
+    assert!(e.contains("limits.types"), "{e}");
+    let e = describe_with(r#","limits":{"types":"html"}"#).unwrap_err();
+    assert!(e.contains("limits.types"), "{e}");
+}
+
+#[test]
+fn a_repeated_type_is_refused() {
+    let e = describe_with(r#","limits":{"types":["html","css","html"]}"#).unwrap_err();
+    assert!(e.contains("twice"), "{e}");
+    let e = describe_with(r#","limits":{"types":["",""]}"#).unwrap_err();
+    assert!(e.contains("twice"), "{e}");
+}
+
+#[test]
+fn more_than_200_types_are_refused() {
+    let names = |n: usize| {
+        (0..n)
+            .map(|i| format!(r#""t{i}""#))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let d = described(&format!(r#","limits":{{"types":[{}]}}"#, names(200)));
+    assert_eq!(d.limit_types.map(|t| t.len()), Some(200));
+    let e = describe_with(&format!(r#","limits":{{"types":[{}]}}"#, names(201))).unwrap_err();
+    assert!(e.contains("more than 200"), "{e}");
+}
+
+#[test]
+fn an_unknown_paths_value_is_refused() {
+    for bad in [
+        r#""folders""#,
+        r#""Exact""#,
+        r#""""#,
+        "true",
+        "null",
+        r#"["exact"]"#,
+    ] {
+        let e = describe_with(&format!(r#","paths":{bad}"#)).unwrap_err();
+        assert!(e.contains("paths"), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn an_unknown_limits_key_is_refused() {
+    let e = describe_with(r#","limits":{"files":10,"folders":3}"#).unwrap_err();
+    assert!(e.contains("unknown key") && e.contains("folders"), "{e}");
+    let e = describe_with(r#","limits":[]"#).unwrap_err();
+    assert!(e.contains("limits"), "{e}");
 }
 
 // ---------- file and skipped lines in a pull answer ----------
