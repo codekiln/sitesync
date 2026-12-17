@@ -23,11 +23,32 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-/// The connector's limits for one `publish_files` call, which the built-in
-/// publish keeps too.
-pub const MAX_FILES: usize = 256;
-pub const MAX_FILE_BYTES: u64 = 32 << 20;
-pub const MAX_TOTAL_BYTES: u64 = 64 << 20;
+// The artifact host's limits, from the description of Claude Code's
+// built-in `Artifact` tool as read on 2026-12-17. They are lower than the
+// connector's (256 files and 32 MiB a file in one `publish_files` call),
+// so both ways of publishing keep them. The host changes them without
+// notice: the per-file limit read 15 MB for binary and 16 MB for text
+// files earlier that day.
+
+/// The most files one artifact version holds.
+pub const MAX_FILES: usize = 511;
+/// The most bytes in one file.
+pub const MAX_FILE_BYTES: u64 = 23_000_000;
+/// The most bytes one artifact version holds.
+pub const MAX_TOTAL_BYTES: u64 = 256_000_000;
+/// The most files one publish call sends.
+pub const MAX_PUBLISH_FILES: usize = 255;
+/// The most bytes one publish call sends.
+pub const MAX_PUBLISH_BYTES: u64 = 64_000_000;
+/// The file types the artifact host serves. The tool's description says
+/// only "standard web media types" and names none; this list holds the
+/// common web types, and leaves out `vtt`, which the host refused on
+/// 2026-12-17. Lowercase, without the dot, as `describe` reports them.
+pub const SERVED_TYPES: [&str; 31] = [
+    "avif", "bmp", "css", "csv", "gif", "htm", "html", "ico", "jpeg", "jpg", "js", "json", "m4a",
+    "map", "mjs", "mp3", "mp4", "ogg", "otf", "pdf", "png", "svg", "ttf", "txt", "wasm", "wav",
+    "webm", "webp", "woff", "woff2", "xml",
+];
 /// The most `find_artifact` pages a lookup reads.
 pub const MAX_LOOKUP_PAGES: usize = 6;
 /// The page size of a lookup: the connector filters by title, the built-in
@@ -844,10 +865,15 @@ pub fn stage(dir: &str, digest: &str) -> Result<Staged, String> {
         return Err("the build has no index.html, which an artifact needs".into());
     }
     let title = crate::page::title_of_file(&root.join("index.html"))?;
-    if build.files.len() > MAX_FILES {
+    let n = build.files.len();
+    if n > MAX_FILES {
         return Err(format!(
-            "the build holds {} files; one publish_files call takes at most {MAX_FILES}",
-            build.files.len()
+            "the build holds {n} files; an artifact holds at most {MAX_FILES}"
+        ));
+    }
+    if n > MAX_PUBLISH_FILES {
+        return Err(format!(
+            "the build holds {n} files; the adapter publishes in one call, which takes at most {MAX_PUBLISH_FILES}"
         ));
     }
     let mut total = 0u64;
@@ -856,13 +882,17 @@ pub fn stage(dir: &str, digest: &str) -> Result<Staged, String> {
         if !valid_path(f) {
             return Err(format!("the build's path {f:?} cannot be served"));
         }
+        let ty = sitesync_sdk::fit::extension(f);
+        if !SERVED_TYPES.contains(&ty) {
+            return Err(format!("{f} is of a type the artifact host does not serve"));
+        }
         let p = root.join(f);
         let len = fs::symlink_metadata(&p)
             .map_err(|e| format!("{f}: {e}"))?
             .len();
         if len > MAX_FILE_BYTES {
             return Err(format!(
-                "{f} is over the connector's {MAX_FILE_BYTES} bytes a file"
+                "{f} is over the artifact host's {MAX_FILE_BYTES} bytes a file"
             ));
         }
         total += len;
@@ -870,7 +900,12 @@ pub fn stage(dir: &str, digest: &str) -> Result<Staged, String> {
     }
     if total > MAX_TOTAL_BYTES {
         return Err(format!(
-            "the build is over the connector's {MAX_TOTAL_BYTES} bytes a publish"
+            "the build is over the artifact host's {MAX_TOTAL_BYTES} bytes a version"
+        ));
+    }
+    if total > MAX_PUBLISH_BYTES {
+        return Err(format!(
+            "the build is over the {MAX_PUBLISH_BYTES} bytes one publish call takes"
         ));
     }
     Ok(Staged { files, title })
@@ -1248,6 +1283,60 @@ mod tests {
         assert_eq!(d, build.digest);
         assert_eq!(v, "1-a");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A build folder holding `index.html` and `n - 1` other files named by
+    /// `other`, and its digest.
+    fn staged_build(
+        name: &str,
+        n: usize,
+        other: impl Fn(usize) -> String,
+    ) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("claude-stage-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("index.html"), "<title>T</title><p>hi</p>").unwrap();
+        for i in 1..n {
+            fs::write(dir.join(other(i)), format!("{i}")).unwrap();
+        }
+        let d = digest_folder(&dir).unwrap().digest;
+        (dir, d)
+    }
+
+    #[test]
+    fn a_build_over_the_artifacts_511_files_is_refused() {
+        let (dir, d) = staged_build("512", 512, |i| format!("f{i}.json"));
+        let e = stage(dir.to_str().unwrap(), &d).unwrap_err();
+        assert!(e.contains("512 files") && e.contains("511"), "{e}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_of_a_type_the_host_does_not_serve_is_refused() {
+        let (dir, d) = staged_build("vtt", 2, |_| "captions.vtt".into());
+        let e = stage(dir.to_str().unwrap(), &d).unwrap_err();
+        assert!(
+            e.contains("captions.vtt") && e.contains("does not serve"),
+            "{e}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_build_within_the_limits_is_staged() {
+        let (dir, d) = staged_build("ok", 3, |i| format!("f{i}.css"));
+        let st = stage(dir.to_str().unwrap(), &d).unwrap();
+        assert_eq!(st.files.len(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn served_types_are_lowercase_unique_and_without_dots() {
+        let mut seen = BTreeSet::new();
+        for t in SERVED_TYPES {
+            assert!(!t.contains('.') && t.to_lowercase() == t, "{t}");
+            assert!(seen.insert(t), "{t} twice");
+        }
     }
 
     #[test]

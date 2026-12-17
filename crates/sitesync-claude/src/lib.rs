@@ -58,9 +58,16 @@ pub const RESTORE_TOOLS: [&str; 1] = ["write_rows"];
 
 /// The answer to `describe`.
 pub fn describe() -> String {
+    let types: Vec<String> = artifact::SERVED_TYPES
+        .iter()
+        .map(|t| format!("\"{t}\""))
+        .collect();
     format!(
-        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true,"status_build":true,"restore":true}}"#,
-        artifact::MAX_TOTAL_BYTES
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"files":{},"bytes":{},"file_bytes":{},"types":[{}]}},"paths":"exact","abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true,"status_build":true,"restore":true}}"#,
+        artifact::MAX_FILES,
+        artifact::MAX_TOTAL_BYTES,
+        artifact::MAX_FILE_BYTES,
+        types.join(",")
     )
 }
 
@@ -558,7 +565,7 @@ mod tests {
         assert!(d.contains(r#""status_build":true"#), "{d}");
         assert!(d.contains(r#""restore":true"#), "{d}");
         assert!(
-            !d.contains(r#""files":"#),
+            !d.contains(r#""files":true"#),
             "files waits for the asset reads: {d}"
         );
         assert!(
@@ -567,6 +574,23 @@ mod tests {
             ),
             "{d}"
         );
+    }
+
+    #[test]
+    fn describe_reports_the_artifact_hosts_limits() {
+        use sitesync_sdk::protocol::{Answer, Op, read_answer};
+        let Ok(Answer::Describe(d)) = read_answer(Op::Describe, describe().as_bytes()) else {
+            panic!("the core cannot read {}", describe());
+        };
+        assert_eq!(d.paths, sitesync_sdk::protocol::Paths::Exact);
+        assert_eq!(d.limit_files, Some(511));
+        assert_eq!(d.limit_file_bytes, Some(23_000_000));
+        assert_eq!(d.limit_bytes, Some(256_000_000));
+        let types = d.limit_types.expect("types");
+        for t in ["html", "css", "js", "json", "png", "svg", "webp", "woff2"] {
+            assert!(types.iter().any(|x| x == t), "{t} in {types:?}");
+        }
+        assert!(!types.iter().any(|x| x == "vtt"), "{types:?}");
     }
 
     #[test]
