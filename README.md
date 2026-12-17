@@ -81,7 +81,7 @@ sitesync reaches each host through an adapter: a separate program that publishes
 | Feature `upload`: a reader uploads a file | Claude artifact only, for readers who can edit the artifact |
 | Feature `connectors`: call a reader's own connector tools | Claude artifact only, for the declared tools |
 | Features on a live Claude artifact | Tested against a stand-in host and browser only; not yet run on a live artifact |
-| Keeping uploaded files in git, and restoring them to a host | Not built ([#7](https://github.com/codekiln/sitesync/issues/7)) |
+| Keeping uploaded images in git, and restoring a copy's lost rows to its host | Not usable yet: no shipped adapter sends images or restores rows ([#7](https://github.com/codekiln/sitesync/issues/7)). `sitesync pull` already checks and keeps the images an adapter sends, and `sitesync plan --restore COPY` with `apply` puts a copy's lost rows back; see [Restore a copy's rows](docs/adapters.md#restore-a-copys-rows) |
 
 The design behind the parts in this table is the report [A Rust CLI to publish and sync database-backed sites across ChatGPT Sites, Claude Artifacts and GitHub Pages](https://codekiln.github.io/logseq-encode-garden/ChatGPT/Sites/Report/26/12/A-Rust-CLI-to-Publish-and-Sync-Database-Backed-Sites-Across-ChatGPT-Sites-Claude-Artifacts-and-GitHub-Pages/).
 

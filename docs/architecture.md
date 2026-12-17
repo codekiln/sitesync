@@ -42,6 +42,7 @@ flowchart TB
   subgraph Commands["Commands"]
     publish["publish: plan and apply"]
     restore_plan["restore_plan: plan --restore"]
+    restore_apply["restore_apply: apply's restore steps"]
     sync["sync: pull through an adapter, check with adapters, resume"]
   end
   subgraph Hosts["Talking to adapters"]
@@ -83,6 +84,7 @@ flowchart TB
 | `agent` | Sending a request and, when the adapter needs an agent, writing the work order and continuing it with `resume`. |
 | `publish` | `plan` and `apply`. |
 | `restore_plan` | `plan --restore COPY`: a list read of each collection readers write on the copy, and a restore step for each collection the `restore` module plans. |
+| `restore_apply` | `apply`'s restore steps: checking each step against git, reading the host before and after the write, and sending only the rows the host still lacks. |
 | `sync` | `pull --from COPY` through an adapter, `check --adapters`, and continuing a command after an agent step. |
 
 ## How the commands flow
@@ -154,6 +156,26 @@ flowchart TB
 ```
 
 The adapter turns `abilities` into what its host needs, such as the Claude artifact's capability declaration. [Host abilities](abilities.md) covers what a page does with a feature at run time.
+
+### Restoring a copy's rows
+
+A host can lose the rows readers wrote on it, for example when a copy is published again to a new Claude artifact with an empty database. git still holds every row a pull brought from that copy. `plan --restore COPY` plans putting those rows back, and `apply` runs the plan. Only an adapter whose `describe` says `restore: true` takes part.
+
+```mermaid
+flowchart TB
+  P["sitesync plan --restore COPY"]
+  L["List read of each collection readers write on COPY:<br/>the host's rows and which readers have a list"]
+  D["restore: plan a collection only when git holds<br/>every row the host holds, and only readers with no list"]
+  F["Plan file: one restore step per collection,<br/>printed with the record's address and every row"]
+  A["sitesync apply PLAN"]
+  C["Check each step's rows against git<br/>and the record's host_id against the plan"]
+  B["List read: the host holds the plan's rows<br/>plus, at most, some planned rows"]
+  W["restore request with the rows still missing"]
+  R["List read: the host holds exactly<br/>the plan's rows plus every planned row"]
+  P --> L --> D --> F --> A --> C --> B --> W --> R
+```
+
+The plan puts back only rows whose `host` is the copy and that have an author id, and never adds to a list a reader already has, because a reader who deleted their rows looks the same as a lost list. The read after the write, not the adapter's count, decides whether the step succeeded. A restore that stopped halfway runs again from the same plan: the read before the write finds the rows already written and sends only the rest. Afterwards a second `plan --restore` and a `pull` change nothing.
 
 ### The agent step
 
