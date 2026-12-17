@@ -59,7 +59,7 @@ pub const RESTORE_TOOLS: [&str; 1] = ["write_rows"];
 /// The answer to `describe`.
 pub fn describe() -> String {
     format!(
-        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true,"status_build":true}}"#,
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true,"status_build":true,"restore":true}}"#,
         artifact::MAX_TOTAL_BYTES
     )
 }
@@ -78,6 +78,18 @@ fn record_of(o: &BTreeMap<String, Value>) -> Result<Option<(String, String)>, St
             ),
         },
         Some(_) => Err("the request's record is not an object".into()),
+    }
+}
+
+/// Refuse `what` when the request carries no record. A restore and the list
+/// read before it act on the artifact the copy's record names, and never on
+/// one that SITESYNC_CLAUDE_SLUG, SITESYNC_CLAUDE_URL or a title lookup finds.
+fn require_record(rec: &Option<(String, String)>, what: &str) -> Result<(), Flow> {
+    match rec {
+        Some(_) => Ok(()),
+        None => Err(Flow::Fail(format!(
+            "{what} acts only on the artifact the copy's record names, and the request has no record; publish the copy first"
+        ))),
     }
 }
 
@@ -139,6 +151,7 @@ fn answer(
             publish(&mut sess, &cfg, known, &uses, dir, digest, from, notes)?
         }
         "restore" => {
+            require_record(&rec, "a restore")?;
             let collection = name_of(o, "collection")?;
             let key = request::text(o, "key")?;
             let Some(Value::Arr(rows)) = o.get("rows") else {
@@ -156,6 +169,9 @@ fn answer(
                 Some(Value::Bool(true)) => true,
                 Some(_) => return Err(Flow::Fail("the request's lists is not true".into())),
             };
+            if lists {
+                require_record(&rec, "a list read")?;
+            }
             pull(&mut sess, &cfg, known, &collection, cursor, lists, notes)?
         }
     };
@@ -526,6 +542,11 @@ mod tests {
         assert!(d.contains(r#""agent":true"#) && d.contains(r#""access":["write"]"#));
         assert!(d.contains(r#""checks_from":true"#), "{d}");
         assert!(d.contains(r#""status_build":true"#), "{d}");
+        assert!(d.contains(r#""restore":true"#), "{d}");
+        assert!(
+            !d.contains(r#""files":"#),
+            "files waits for the asset reads: {d}"
+        );
         assert!(
             d.contains(
                 r#""abilities":["ai","presence","speech","dictation","upload","connectors"]"#

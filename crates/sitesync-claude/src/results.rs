@@ -16,6 +16,9 @@ use std::collections::BTreeMap;
 pub fn max_result(op: &str) -> usize {
     match op {
         "list_rows" => 4 << 20,
+        // No db_write result has been recorded yet, and the adapter reads
+        // none of it, so it keeps the default limit until one is.
+        "write_rows" => 1 << 20,
         // The built-in tools give the page's HTML and small text files'
         // content with these.
         "read_artifact" | "read_artifact_files" => 16 << 20,

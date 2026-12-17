@@ -265,6 +265,19 @@ sitesync refuses a Claude operation call, before it writes a work order, when it
 
 The first round of a request asks for operations both sets have. The adapter tells the sets apart by their results, JSON from the connector and text from the built-in tools, and asks every later round of the request in the set that answered. With the connector, `status` and `publish` take one more round than with earlier versions of the adapter.
 
+### Restore a Claude artifact's rows
+
+The Claude artifact adapter takes a restore only for the artifact the copy's record names. It refuses a restore or a list read whose request has no record, even when `SITESYNC_CLAUDE_SLUG` or `SITESYNC_CLAUDE_URL` is set, and every call it asks for names the record's artifact. A restore writes with `write_rows`, the connector's `db_write`, which the built-in tools lack, so carry out its work orders in a session with the claude-artifacts connector. Add the operation to the copy's entry in the adapters file:
+
+```json
+"tools": {
+  "read": ["find_artifact", "read_artifact", "list_artifact_files", "read_artifact_files",
+           "read_artifact_declaration", "list_rows"],
+  "write": ["publish_artifact", "declare_artifact_capabilities"],
+  "restore": ["write_rows"]
+}
+```
+
 ### Features on a Claude artifact
 
 The adapter's `describe` lists all six abilities. Each maps to an artifact capability:
@@ -497,7 +510,7 @@ With `--state DIR`, the records are `DIR/records/<copy>.json`, and `SITE/records
 
 ### Restore a copy's rows
 
-When a host loses the rows readers wrote on a copy, such as when the copy is published again to a new artifact, `sitesync plan --restore COPY` plans putting back the rows git holds from that copy, and `sitesync apply` runs the plan. The copy's adapter must say `restore: true` in `describe`. No adapter shipped with sitesync says it yet; the Claude artifact adapter is next ([#7](https://github.com/codekiln/sitesync/issues/7)).
+When a host loses the rows readers wrote on a copy, such as when the copy is published again to a new artifact, `sitesync plan --restore COPY` plans putting back the rows git holds from that copy, and `sitesync apply` runs the plan. The copy's adapter must say `restore: true` in `describe`. Of the adapters shipped with sitesync, only the Claude artifact adapter says it; see [Restore a Claude artifact's rows](#restore-a-claude-artifacts-rows).
 
 ```sh
 sitesync plan site --restore claude
