@@ -2043,3 +2043,104 @@ fn restore_reads_no_asset_and_writes_only_after_the_read() {
         w.host.calls
     );
 }
+
+#[test]
+fn every_restore_call_names_the_record_artifact() {
+    let mut w = World::new("restore-names-record");
+    w.publish();
+    let rec = json::parse(&w.record().unwrap(), json::LIMITS).unwrap();
+    let slug = text_of(&rec, "host_id").to_string();
+    // Another artifact of the user's with the same title, which a lookup
+    // by title would find.
+    w.host.arts.insert(Host::slug(99), Art::default());
+    w.host.args.clear();
+    w.adapter_pages(
+        r#"{"v":1,"op":"pull","site":"reading-list","copy":"claude","collection":"comments","kind":"append","cursor":null,"lists":true}"#,
+    );
+    let lines = w.restore(vec![git_row("u_a", "c1"), git_row("u_b", "c1")]);
+    assert_eq!(lines.last().unwrap(), r#"{"ok":true,"restored":2}"#);
+    assert!(w.host.args.iter().any(|(t, _)| t == "db_write"));
+    for (tool, args) in &w.host.args {
+        assert_ne!(
+            tool, "list_artifacts",
+            "a restore looks nothing up by title"
+        );
+        assert!(
+            args.contains(&format!(r#""slug":"{slug}""#)),
+            "{tool} {args}"
+        );
+    }
+}
+
+/// Send `request` to the adapter with no record and SITESYNC_CLAUDE_SLUG
+/// set, and return its answer, which needs no agent round.
+fn answer_without_record(request: &str) -> String {
+    let mut child = Command::new(adapter())
+        .env_clear()
+        .env("SITESYNC_CLAUDE_TITLE", TITLE)
+        .env("SITESYNC_CLAUDE_SLUG", Host::slug(1))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn restore_without_a_record_is_refused_even_with_a_configured_slug() {
+    let row = json::to_string(&git_row("u_a", "c1"));
+    let key = format!("sha256:{}", "ab".repeat(32));
+    let out = answer_without_record(&format!(
+        r#"{{"v":1,"op":"restore","site":"reading-list","copy":"claude","collection":"comments","key":"{key}","rows":[{row}]}}"#
+    ));
+    assert!(
+        out.contains(r#""ok":false"#) && out.contains("has no record"),
+        "{out}"
+    );
+    assert!(!out.contains("needs"), "{out}");
+    let out = answer_without_record(
+        r#"{"v":1,"op":"pull","site":"reading-list","copy":"claude","collection":"comments","kind":"append","cursor":null,"lists":true}"#,
+    );
+    assert!(
+        out.contains(r#""ok":false"#) && out.contains("has no record"),
+        "{out}"
+    );
+}
+
+#[test]
+fn plan_restore_and_apply_put_lost_rows_back() {
+    let mut w = World::new("restore-flow");
+    w.publish();
+    // Git holds two readers' comments from this copy; the host lost them.
+    let rows: Vec<String> = [git_row("u_a", "c1"), git_row("u_b", "c1")]
+        .iter()
+        .map(json::to_string)
+        .collect();
+    fs::write(w.site.join("data/comments.jsonl"), rows.join("\n") + "\n").unwrap();
+    git(&w.repo, &["add", "site/data"]);
+    git(&w.repo, &["commit", "--quiet", "-m", "rows"]);
+    let adapters = fs::read_to_string(&w.adapters).unwrap().replace(
+        r#""write":["publish_artifact","declare_artifact_capabilities"]"#,
+        r#""write":["publish_artifact","declare_artifact_capabilities"],"restore":["write_rows"]"#,
+    );
+    assert!(adapters.contains("write_rows"));
+    fs::write(&w.adapters, adapters).unwrap();
+    let o = w.run(&["plan", "site", "--restore", "claude"]);
+    let o = w.drive(o);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let a = w.apply();
+    assert_eq!(a.status.code(), Some(0), "{}", text(&a));
+    for r in ["u_a", "u_b"] {
+        let doc = json::to_string(&w.host.docs[r]);
+        assert!(doc.contains(r#""id":"c1""#), "{doc}");
+    }
+    // A second plan finds every list and plans nothing.
+    let o = w.run(&["plan", "site", "--restore", "claude", "--detailed-exitcode"]);
+    let o = w.drive(o);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+}
