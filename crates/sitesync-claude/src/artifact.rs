@@ -404,6 +404,67 @@ pub fn inspect(sess: &mut Session, t: &Target, cfg: &Config, digest: bool) -> Re
     }
 }
 
+/// A `status` read that leaves the page out of the agent's context: ask
+/// only for the files listing, and answer from it when the built-in tool
+/// lists exactly `build`'s host form. Needs the record's slug and address,
+/// and a build whose page has the configured title. `None` means the full
+/// read in [`inspect`] decides; it then asks for the listing again, so its
+/// versions agree.
+///
+/// Each listed file's 32-digit SHA-256 prefix and size must equal the host
+/// form's. Making another file match 128 bits of a known SHA-256 takes
+/// about 2^128 tries, so a writer of the artifact cannot make a page that
+/// passes for the build.
+pub fn listing_shows_build(
+    sess: &mut Session,
+    t: &Target,
+    cfg: &Config,
+    build: &Build,
+) -> Result<Option<Shown>, Flow> {
+    let (Some(slug), Some(url)) = (t.slug.as_deref(), t.url.as_deref()) else {
+        return Ok(None);
+    };
+    let (Some(host), Some(title)) = (build.host.as_deref(), build.title.as_deref()) else {
+        return Ok(None);
+    };
+    if title != cfg.title {
+        return Ok(None);
+    }
+    let out = sess.ask(vec![op(
+        "list_artifact_files",
+        t.connector(vec![]),
+        t.builtin("list", vec![("scope", s("files"))]),
+    )])?;
+    if one_set(&out, None)? != Set::Builtin {
+        return Ok(None);
+    }
+    let l = builtin::listing(&out[0], url)
+        .map_err(|e| format!("the list_artifact_files result: {e}"))?;
+    let same = l.files.len() == build.files.len()
+        && build.files.iter().all(|h| {
+            l.files.iter().any(|f| {
+                f.path == h.path
+                    && f.bytes == h.bytes
+                    && f.prefix.as_deref().is_some_and(|p| h.sha256.starts_with(p))
+            })
+        });
+    if !same {
+        return Ok(None);
+    }
+    Ok(Some(Shown {
+        set: Set::Builtin,
+        slug: slug.to_string(),
+        digest: host.to_string(),
+        url: url.to_string(),
+        version: l.version,
+        read: String::new(),
+        title: title.to_string(),
+        capabilities: l.capabilities,
+        paths: l.files.into_iter().map(|f| f.path).collect(),
+        page_sha256: build.wrapped_page.clone(),
+    }))
+}
+
 fn inspect_connector(
     sess: &mut Session,
     t: &Target,
@@ -1252,6 +1313,8 @@ mod tests {
             digest: format!("sha256:{}", "b".repeat(64)),
             host: Some(format!("sha256:{}", "c".repeat(64))),
             wrapped_page: None,
+            files: Vec::new(),
+            title: None,
         };
         let shown = Shown {
             set,

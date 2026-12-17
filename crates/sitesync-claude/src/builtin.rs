@@ -392,7 +392,18 @@ pub fn page(text: &str) -> Result<Page, String> {
         i = next;
     }
     let html = ls[i.min(ls.len())..].join("\n");
-    let lower = html.as_bytes()[..html.len().min(crate::page::MAX_HEAD)].to_ascii_lowercase();
+    let title = page_title(html.as_bytes())?;
+    Ok(Page {
+        slug: slug.to_string(),
+        version: version.to_string(),
+        title,
+    })
+}
+
+/// The artifact's title as a stored page shows it: the one `<title>`
+/// before any inline SVG in the page's first 64 KiB.
+pub fn page_title(html: &[u8]) -> Result<String, String> {
+    let lower = html[..html.len().min(crate::page::MAX_HEAD)].to_ascii_lowercase();
     // An inline SVG may hold its own <title>, its accessible name; only the
     // titles before the first <svg can be the page's.
     let svg = lower
@@ -402,15 +413,11 @@ pub fn page(text: &str) -> Result<Page, String> {
     if lower[..svg].windows(6).filter(|w| w == b"<title").count() != 1 {
         return Err("its page does not hold exactly one <title> element where Claude puts the artifact's title".into());
     }
-    let title = crate::page::title_of(html.as_bytes()).map_err(|e| format!("its page: {e}"))?;
+    let title = crate::page::title_of(html).map_err(|e| format!("its page: {e}"))?;
     if !valid_title(&title) {
         return Err("its page's title is malformed".into());
     }
-    Ok(Page {
-        slug: slug.to_string(),
-        version: version.to_string(),
-        title,
-    })
+    Ok(title)
 }
 
 // ------------------------------------------------------------ read paths

@@ -32,6 +32,19 @@ pub struct Build {
     pub host: Option<String>,
     /// The SHA-256 of the build's `index.html` inside the wrapper.
     pub wrapped_page: Option<String>,
+    /// Each file of the host form: its path, SHA-256 and size.
+    pub files: Vec<HostFile>,
+    /// The title a page read of the host form would show, when it shows
+    /// one.
+    pub title: Option<String>,
+}
+
+/// One file of a build's host form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostFile {
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
 }
 
 /// The SHA-256 of `page` inside the built-in tool's wrapper.
@@ -66,15 +79,30 @@ pub fn read_build(dir: &str, digest: &str) -> Result<Build, String> {
     let mut items = Vec::with_capacity(listed.files.len());
     let mut host_items = Vec::with_capacity(listed.files.len());
     let mut wrapped_page = None;
+    let mut files = Vec::with_capacity(listed.files.len());
+    let mut title = None;
     for f in &listed.files {
         let bytes = fs::read(root.join(f)).map_err(|e| format!("{f}: {e}"))?;
         let h = hex(&sha256(&bytes));
         if f == "index.html" {
             let w = wrapped_sha256(&bytes);
             host_items.push((f.clone(), w.clone()));
+            files.push(HostFile {
+                path: f.clone(),
+                sha256: w.clone(),
+                bytes: (WRAP_HEAD.len() + bytes.len() + WRAP_TAIL.len()) as u64,
+            });
             wrapped_page = Some(w);
+            // Read the title as a page read would, from the stored form.
+            let stored = [WRAP_HEAD.as_bytes(), &bytes, WRAP_TAIL.as_bytes()].concat();
+            title = crate::builtin::page_title(&stored).ok();
         } else {
             host_items.push((f.clone(), h.clone()));
+            files.push(HostFile {
+                path: f.clone(),
+                sha256: h.clone(),
+                bytes: bytes.len() as u64,
+            });
         }
         items.push((f.clone(), h));
     }
@@ -88,6 +116,8 @@ pub fn read_build(dir: &str, digest: &str) -> Result<Build, String> {
         digest: d,
         host: wrapped_page.as_ref().map(|_| digest_of(host_items)),
         wrapped_page,
+        files,
+        title,
     })
 }
 
