@@ -67,7 +67,7 @@ test("every handle offers only its ability's calls", async () => {
   assert.deepEqual(Object.keys((await site.use("coach")).handle), ["chat"]);
   assert.deepEqual(Object.keys((await site.use("read-aloud")).handle), ["speak", "stop", "onState"]);
   assert.deepEqual(Object.keys((await site.use("calendar")).handle), ["call"]);
-  assert.deepEqual(Object.keys((await site.use("photos")).handle), ["upload"]);
+  assert.deepEqual(Object.keys((await site.use("photos")).handle), ["upload", "source"]);
 });
 
 // ---------- the Claude backend ----------
@@ -217,6 +217,49 @@ test("an upload answer with an https address is returned as plain values", async
   assert.deepEqual(await handle.upload({ size: 3 }), { id: "a1", url: "https://files.example/a1", size: 3, type: "image/png" });
   assert.equal(safeUrl("data:text/html,x"), null);
   assert.equal(safeUrl("http://files.example/a"), null);
+});
+
+// ---------- image values ----------
+
+const HASHED = `${"ab".repeat(32)}.jpg`;
+
+test("hash_named_value_becomes_files_path", async () => {
+  const { site, fetch } = await open({ host: "static" });
+  const before = fetch.calls.length;
+  assert.equal(await site.imageSource(HASHED), `https://site.example/s/files/${HASHED}`);
+  assert.equal(fetch.calls.length, before);
+  assert.equal(await site.imageSource(`${"AB".repeat(32)}.jpg`), null);
+  assert.equal(await site.imageSource(`${"ab".repeat(32)}.svg`), null);
+});
+
+test("image_value_holding_an_address_loads_nothing", async () => {
+  let looked = 0;
+  const url = async () => (looked++, "https://files.example/a1");
+  const claude = fakeClaude({ assets: { upload: async () => ({}), url } });
+  const { site, fetch } = await open({ host: "claude", claude });
+  const { handle } = await site.use("photos");
+  const before = fetch.calls.length;
+  for (const v of ["https://example.test/track.png", "//example.test/x.png", "javascript:alert(1)", "data:image/png;base64,AA", "../files/x.png", `files/${HASHED}`, "a\\b"]) {
+    assert.equal(await site.imageSource(v, handle), null, v);
+  }
+  assert.equal(looked, 0);
+  assert.equal(fetch.calls.length, before);
+});
+
+test("a host id resolves only through the upload handle's asset lookup", async () => {
+  const claude = fakeClaude({ assets: { upload: async () => ({}), url: async (id) => (id === "a1" ? "https://files.example/a1" : "javascript:alert(1)") } });
+  const { site } = await open({ host: "claude", claude });
+  assert.equal(await site.imageSource("a1"), null);
+  const { handle } = await site.use("photos");
+  assert.equal(await site.imageSource("a1", handle), "https://files.example/a1");
+  assert.equal(await site.imageSource("a2", handle), null);
+});
+
+test("a host without an asset lookup shows nothing for a host id", async () => {
+  const claude = fakeClaude({ assets: { upload: async () => ({}) } });
+  const { site } = await open({ host: "claude", claude });
+  const { handle } = await site.use("photos");
+  assert.equal(await site.imageSource("a1", handle), null);
 });
 
 // ---------- the ChatGPT backend ----------

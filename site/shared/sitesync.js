@@ -44,6 +44,9 @@ export const MAX_MESSAGES = 40;
 export const MAX_MESSAGE_CHARS = 2000;
 /** The longest text `speak` reads aloud. */
 export const MAX_SPEECH_CHARS = 2000;
+/** An `image` value git holds: a file in the site's `files/` folder, named by its SHA-256. */
+export const FILE_NAME = /^[0-9a-f]{64}\.(png|jpg|gif|webp)$/;
+
 /** The largest upload. */
 export const MAX_UPLOAD_BYTES = 32 << 20;
 /** The largest block of readers' rows passed to a model. */
@@ -279,6 +282,27 @@ export function createSitesync(env) {
       return u.toString();
     }
 
+    /**
+     * The `img` source for an `image` value, or null to show nothing. A
+     * value git holds, named by its hash, becomes `files/<value>` beside the
+     * site. Any other value is a host id: only the `upload` handle of a
+     * feature this copy uses can turn it into an address, through the
+     * host's own asset lookup. A value holding a `/` or `:` is an address
+     * a reader wrote and loads nothing. Show the result only as an `img`
+     * source.
+     */
+    async imageSource(value, upload = null) {
+      if (typeof value !== "string" || value === "") return null;
+      if (FILE_NAME.test(value)) return new URL(`files/${value}`, this._base).href;
+      if (/[/:\\]/.test(value)) return null;
+      if (!upload || typeof upload.source !== "function") return null;
+      try {
+        return safeUrl(await upload.source(value));
+      } catch {
+        return null;
+      }
+    }
+
     /** Where a row came from, in words. */
     origin(row) {
       if (row.host === "git") return "written in git";
@@ -450,6 +474,11 @@ export function createSitesync(env) {
             const url = safeUrl(r && r.url);
             if (!url) throw new SitesyncError("failed");
             return { id: String(r.id), url, size: Number(r.size) || 0, type: String(r.type || "") };
+          },
+          // The host's asset lookup: an uploaded file's address from its id.
+          async source(id) {
+            if (!fn("url")) return null;
+            return safeUrl(await run(() => ns.url(String(id))));
           },
         };
       case "connectors": {

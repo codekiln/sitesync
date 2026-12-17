@@ -60,6 +60,8 @@ A field of type `image` holds the name of a file in the site's `data/files/` fol
 
 One `pull` adds at most 200 new files and 64 MiB of files, counted as the adapter sent them. `--allow-large-files` accepts more.
 
+`mise run site:build` copies each file that a row in the site's `data/` names into the build's `files/` folder, and leaves out `data/files/`. A page turns a value into an image address with `site.imageSource(value, upload)`, described in [Host abilities](abilities.md#the-browser-api).
+
 ## Rows written in git
 
 A row with host `git` is one a person wrote in git, such as a demo's starting content. `check` accepts it when its fields keep the rules. `pull --from git` is refused: those rows change only through commits.

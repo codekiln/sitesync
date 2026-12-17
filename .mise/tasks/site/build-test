@@ -25,6 +25,24 @@ hosting=$(cat "$out/chatgpt/.openai/hosting.json")
 grep -qF '<meta name="sitesync-copy" content="chatgpt">' "$out/chatgpt/dist/index.html" ||
   fail "the chatgpt build lacks its page under dist/"
 
+# Uploaded files: only a hash-named file a row names reaches files/.
+src=$(mktemp -d)
+trap 'rm -rf "$out" "$src"' EXIT
+cp -R site/chat/. "$src/"
+rm -rf "$src/dist"
+mkdir -p "$src/data/files"
+named=$(printf 'a%.0s' {1..64}).png
+unnamed=$(printf 'b%.0s' {1..64}).jpg
+printf 'named' >"$src/data/files/$named"
+printf 'unnamed' >"$src/data/files/$unnamed"
+printf 'odd' >"$src/data/files/notes.txt"
+printf '{"id":"git-photo-1","photo":"%s"}\n' "$named" >>"$src/data/messages.jsonl"
+"$build" --site "$src" --copy claude --out "$out" >/dev/null
+[[ -f $out/claude/files/$named ]] || fail "the build lacks the file a row names"
+[[ ! -e $out/claude/files/$unnamed ]] || fail "the build holds a file no row names"
+[[ ! -e $out/claude/files/notes.txt ]] || fail "the build holds a file whose name is not a hash"
+[[ ! -e $out/claude/data/files ]] || fail "the build holds data/files/"
+
 # Refusals: each must exit non-zero and write nothing.
 refuse() {
   if "$build" "$@" >/dev/null 2>&1; then
