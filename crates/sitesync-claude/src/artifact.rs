@@ -434,9 +434,12 @@ pub fn listing_shows_build(
     let (Some(slug), Some(url)) = (t.slug.as_deref(), t.url.as_deref()) else {
         return Ok(Light::Skipped);
     };
-    let (Some(host), Some(title)) = (build.host.as_deref(), build.title.as_deref()) else {
+    let Some(title) = build.title.as_deref() else {
         return Ok(Light::Skipped);
     };
+    if build.hosts.is_empty() {
+        return Ok(Light::Skipped);
+    }
     if title != cfg.title {
         return Ok(Light::Skipped);
     }
@@ -451,28 +454,30 @@ pub fn listing_shows_build(
     }
     let l = builtin::listing(&out[0], url)
         .map_err(|e| format!("the list_artifact_files result: {e}"))?;
-    let same = l.files.len() == build.files.len()
-        && build.files.iter().all(|h| {
-            l.files.iter().any(|f| {
-                f.path == h.path
-                    && f.bytes == h.bytes
-                    && f.prefix.as_deref().is_some_and(|p| h.sha256.starts_with(p))
+    let same = build.hosts.iter().find(|form| {
+        l.files.len() == form.files.len()
+            && form.files.iter().all(|h| {
+                l.files.iter().any(|f| {
+                    f.path == h.path
+                        && f.bytes == h.bytes
+                        && f.prefix.as_deref().is_some_and(|p| h.sha256.starts_with(p))
+                })
             })
-        });
-    if !same {
+    });
+    let Some(form) = same else {
         return Ok(Light::Listed(set, out[0].clone()));
-    }
+    };
     Ok(Light::Shown(Shown {
         set: Set::Builtin,
         slug: slug.to_string(),
-        digest: host.to_string(),
+        digest: form.digest.clone(),
         url: url.to_string(),
         version: l.version,
         read: String::new(),
         title: title.to_string(),
         capabilities: l.capabilities,
         paths: l.files.into_iter().map(|f| f.path).collect(),
-        page_sha256: build.wrapped_page.clone(),
+        page_sha256: Some(form.wrapped_page.clone()),
     }))
 }
 
@@ -1024,13 +1029,13 @@ pub fn confirm(
     }
     if files_digest_as_build(&c, Some(build)) != build.digest {
         return Err(Flow::Fail(format!(
-            "after the publish, artifact {} shows digest {}, which is neither the build's {} nor its host form's {} (the build's index.html inside the built-in Artifact tool's wrapper). Its index.html has SHA-256 {}; the wrapped build page has {}. If the tool now wraps pages differently, update WRAP_HEAD and WRAP_TAIL in crates/sitesync-claude/src/host.rs",
+            "after the publish, artifact {} shows digest {}, which is neither the build's {} nor its host form's {} (the build's index.html inside the newest skeleton the built-in Artifact tool is known to wrap pages in). Its index.html has SHA-256 {}; the build page in the newest skeleton has {}. If the tool now wraps pages differently, add its skeleton to WRAPPERS in crates/sitesync-claude/src/host.rs",
             c.url,
             c.digest,
             build.digest,
-            build.host.as_deref().unwrap_or("none"),
+            build.newest().map_or("none", |h| h.digest.as_str()),
             c.page_sha256.as_deref().unwrap_or("unknown"),
-            build.wrapped_page.as_deref().unwrap_or("none"),
+            build.newest().map_or("none", |h| h.wrapped_page.as_str()),
         )));
     }
     if &c.capabilities != caps {
@@ -1164,14 +1169,13 @@ pub fn needs_declare(existing: Option<&BTreeMap<String, Value>>, uses: &Uses) ->
 }
 
 /// The build digest the artifact's files stand for: `build`'s digest when,
-/// read with the built-in tools, they are exactly `build`'s host form, and
+/// read with the built-in tools, they are exactly one of `build`'s host
+/// forms, and
 /// otherwise their own digest. The connector stores pages as sent, so its
 /// files always count as their own.
 pub fn files_digest_as_build(shown: &Shown, build: Option<&Build>) -> String {
     match build {
-        Some(b)
-            if shown.set == Set::Builtin && b.host.as_deref() == Some(shown.digest.as_str()) =>
-        {
+        Some(b) if shown.set == Set::Builtin && b.host_with(&shown.digest).is_some() => {
             b.digest.clone()
         }
         _ => shown.digest.clone(),
@@ -1222,6 +1226,7 @@ pub fn declared_version(out: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::HostForm;
 
     const SLUG: &str = "7d3e9a10-5b2c-4f6e-8a1d-0c9b8e7f6a5c";
 
@@ -1392,9 +1397,14 @@ mod tests {
     fn wrapped(set: Set, files: &str) -> (Shown, Build) {
         let build = Build {
             digest: format!("sha256:{}", "b".repeat(64)),
-            host: Some(format!("sha256:{}", "c".repeat(64))),
-            wrapped_page: None,
-            files: Vec::new(),
+            hosts: ['c', 'e']
+                .iter()
+                .map(|c| HostForm {
+                    digest: format!("sha256:{}", c.to_string().repeat(64)),
+                    wrapped_page: String::new(),
+                    files: Vec::new(),
+                })
+                .collect(),
             title: None,
         };
         let shown = Shown {
@@ -1422,6 +1432,16 @@ mod tests {
         );
         // No build in the request: the files count as their own.
         assert_eq!(shown_digest(&shown, &uses("{}"), None), host);
+    }
+
+    #[test]
+    fn built_in_files_in_an_older_host_form_show_the_builds_digest() {
+        let older = format!("sha256:{}", "e".repeat(64));
+        let (shown, build) = wrapped(Set::Builtin, &older);
+        assert_eq!(
+            shown_digest(&shown, &uses("{}"), Some(&build)),
+            build.digest
+        );
     }
 
     #[test]
@@ -1455,7 +1475,7 @@ mod tests {
         let (shown, build) = wrapped(Set::Builtin, &other);
         assert_eq!(shown_digest(&shown, &uses("{}"), Some(&build)), other);
         let none = Build {
-            host: None,
+            hosts: Vec::new(),
             ..build
         };
         assert_eq!(shown_digest(&shown, &uses("{}"), Some(&none)), other);
