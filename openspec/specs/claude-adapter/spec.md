@@ -8,12 +8,12 @@ The Claude artifact adapter publishes a site's build to an artifact the user own
 
 ### Requirement: Every host operation goes through the agent step
 
-The adapter SHALL answer `describe` with `agent: true` and access `write`, SHALL open no network connection and start no program, and SHALL answer `status`, `publish` and `pull` either with tool calls for the claude-artifacts connector or, once the saved results of every call it asked for are given, with the protocol answer. Its read tools SHALL be `list_artifacts`, `get_artifact`, `list_files`, `read_declaration` and `db_list`, and its write tools `publish_files` and `declare_capabilities`.
+The adapter SHALL answer `describe` with `agent: true` and access `write`, SHALL open no network connection and start no program, and SHALL answer `status`, `publish` and `pull` with operation calls for an agent or, once every result it asked for is saved, with the protocol answer. Its write operations SHALL be `publish_artifact` and `declare_artifact_capabilities`, and every other operation it asks for a read.
 
 #### Scenario: Plan stops for the agent
 
 - **WHEN** `sitesync plan --copy claude` runs for a site whose record names an artifact
-- **THEN** the adapter asks for `get_artifact`, `list_files` and `read_declaration` with that slug, and sitesync exits 4 with a work order
+- **THEN** the adapter asks for `read_artifact` and `list_artifact_files`, each with the slug under `connector` and the address under `builtin`, and sitesync exits 4 with a work order
 
 #### Scenario: A round that is not the one the adapter asked for
 
@@ -22,17 +22,17 @@ The adapter SHALL answer `describe` with `agent: true` and access `write`, SHALL
 
 ### Requirement: Finding the artifact
 
-The adapter SHALL use the record's `host_id` as the artifact's slug, or else the slug in `SITESYNC_CLAUDE_SLUG`, and SHALL refuse a request where both are given and differ. With neither, it SHALL look for the user's own artifacts whose title equals the configured title, over at most 6 pages of `list_artifacts`, SHALL answer `ok:false` when more pages remain or more than one artifact matches, and for `status` SHALL answer `live: null` when none matches.
+The adapter SHALL take the artifact's slug and address from the record, or else from `SITESYNC_CLAUDE_SLUG` and `SITESYNC_CLAUDE_URL`, and SHALL refuse a request where the record and the configuration differ. With neither, it SHALL look for the user's own artifacts titled as configured over at most 6 pages of `find_artifact`, SHALL answer `ok:false` when more pages remain or more than one matches, and for `status` SHALL answer `live: null` when none matches.
 
 #### Scenario: No record and no artifact
 
-- **WHEN** `status` has no record, no configured slug, and `list_artifacts` finds no artifact of the user's with that title
+- **WHEN** `status` has no record, no configured slug or address, and `find_artifact` finds no artifact of the user's with that title
 - **THEN** the adapter answers `{"ok":true,"live":null}`
 
 #### Scenario: Two artifacts with the title
 
-- **WHEN** `list_artifacts` returns two of the user's artifacts with the configured title
-- **THEN** the adapter answers `ok:false` and names `SITESYNC_CLAUDE_SLUG`
+- **WHEN** `find_artifact` returns two of the user's artifacts with the configured title
+- **THEN** the adapter answers `ok:false` and names `SITESYNC_CLAUDE_SLUG` and `SITESYNC_CLAUDE_URL`
 
 #### Scenario: Someone else's artifact with the title
 
@@ -41,30 +41,35 @@ The adapter SHALL use the record's `host_id` as the artifact's slug, or else the
 
 ### Requirement: The artifact must be this copy
 
-Before it reports, publishes or reads rows, the adapter SHALL check that the artifact is the user's own (`read_declaration` answers only for the owner) and that its title equals the configured title, and SHALL answer `ok:false` otherwise.
+Before it reports, publishes or reads rows, the adapter SHALL check that the artifact is the user's own, that its title equals the configured title, and that its slug and address are the ones the record or configuration names, and SHALL answer `ok:false` otherwise.
 
 #### Scenario: A forged record naming another of the user's artifacts
 
-- **WHEN** a commit changes the record's `host_id` to the slug of another artifact the user owns, titled differently
+- **WHEN** a commit changes the record's `host_id` and `address` to another artifact the user owns, titled differently
 - **THEN** `status` answers `ok:false`, so `plan` stops and nothing is published to that artifact
+
+#### Scenario: A record whose address and slug name different artifacts
+
+- **WHEN** the record's `address` names another artifact than its `host_id`
+- **THEN** `status` answers `ok:false`
 
 ### Requirement: Status is the digest of the artifact's files
 
-`status` SHALL answer the build digest computed from the path and SHA-256 that `list_files` gives for each file, with the artifact's URL as `address` and its slug as `host_id`. It SHALL answer `ok:false` when a result names another slug, when the calls show different versions, when a file comes from another artifact or an artifact type, or when a path is listed twice or malformed. A file listed without a SHA-256 SHALL count with a hash of 64 zeros.
+`status` SHALL answer the build digest computed from each file's path and full SHA-256, with the artifact's URL as `address` and its slug as `host_id`. It SHALL answer `ok:false` when a result names another artifact, when the calls show different versions, when a file comes from another artifact or an artifact type, or when a path is listed twice or malformed. A file the connector lists without a SHA-256 SHALL count with a hash of 64 zeros.
 
 #### Scenario: Files the build holds
 
-- **WHEN** `list_files` lists `index.html` and `app.js` with the SHA-256 of the build's files
+- **WHEN** the artifact lists `index.html` and `app.js` with the SHA-256 of the build's files
 - **THEN** `status` answers the build's digest, so `plan` lists no publish step
 
 #### Scenario: A result claiming another slug
 
-- **WHEN** the saved `get_artifact` result names a slug other than the one asked for
+- **WHEN** the saved `read_artifact` result names a slug other than the one asked for
 - **THEN** the adapter answers `ok:false` and no record is written
 
 #### Scenario: A page published as one document
 
-- **WHEN** `list_files` lists `index.html` without a SHA-256
+- **WHEN** the connector's `list_files` lists `index.html` without a SHA-256
 - **THEN** `status` answers a digest that no build has, so `plan` lists a publish
 
 ### Requirement: Publish is conditional
@@ -139,16 +144,16 @@ After a publish, when the page declares no database, the adapter SHALL ask for `
 
 ### Requirement: Rows come from one document per reader
 
-`pull` SHALL first check that the artifact's rules let each reader write only `readers/<their id>`, SHALL then read the `readers` database collection a page at a time with `db_list`, SHALL take the rows of collection `C` from the list under key `C` in each document, and SHALL give each row the id `<document id>-<row id>` and the author id of the document's id, whatever the row holds. It SHALL answer `complete: true` only on the last page and only when no document or row was skipped.
+`pull` SHALL first check that the artifact's rules let each reader write only `readers/<their id>`, SHALL then read the `readers` collection with `list_rows`, SHALL take the rows of collection `C` from the list under key `C` in each document, and SHALL give each row the id `<document id>-<row id>` and the author id of the document's id, whatever the row holds. It SHALL answer `complete: true` only on the last page and only when no document or row was skipped.
 
 #### Scenario: Rules that let a reader write another reader's document
 
 - **WHEN** the artifact's rules let `interact` write any document under `readers`
-- **THEN** `pull` answers `ok:false` and asks for no `db_list`
+- **THEN** `pull` answers `ok:false` and asks for no `list_rows`
 
 #### Scenario: Every page
 
-- **WHEN** `db_list` returns a `nextCursor`
+- **WHEN** the connector's `db_list` returns a `nextCursor`
 - **THEN** the adapter answers that page's rows with a cursor, and says `complete: true` only after a page with no `nextCursor`
 
 #### Scenario: A row in another reader's document
@@ -168,11 +173,11 @@ After a publish, when the page declares no database, the adapter SHALL ask for `
 
 ### Requirement: Saved results are bounded and strictly read
 
-The adapter SHALL refuse a saved result over its size limit for that tool, SHALL read the JSON a result starts with (after the connector's notice, if any) with the strict reader and never search later text for it, SHALL refuse a `db_list` result whose document lines do not match its count or are not closed by the tag its summary opened, and SHALL answer `ok:false` with the connector's text, made printable and cut to the protocol's limit, when a call failed.
+The adapter SHALL refuse a saved result over its size limit for that operation, SHALL read the JSON a connector result starts with (after the connector's notice, if any) with the strict reader and never search later text for it, SHALL refuse a `db_list` result whose document lines do not match its count or tag, and SHALL answer `ok:false` with the tool's text, made printable and cut to the protocol's limit, when a call failed.
 
 #### Scenario: An oversized result
 
-- **WHEN** a saved `list_files` result is larger than 1 MiB
+- **WHEN** a saved connector `list_files` result is larger than 1 MiB
 - **THEN** the adapter answers `ok:false` and names the call
 
 #### Scenario: A missing document line
@@ -226,3 +231,157 @@ The adapter's `describe` answer SHALL say `checks_from: true`. When the artifact
 
 - **WHEN** a request has no record, `SITESYNC_CLAUDE_SLUG` is not set, and an artifact has the configured title, even one that shows the request's `digest`
 - **THEN** `publish` answers `ok:false` and asks for no write call, so `plan` then `apply` writes the record through a `record` step
+
+### Requirement: Each call carries arguments for both tool sets
+
+Each call SHALL name an operation, and its `args` SHALL hold `connector`, the arguments for the claude-artifacts server's tool, and `builtin`, the arguments for the built-in `Artifact` or `ArtifactData` tool, leaving out a set that has no tool for the operation or whose slug or address the adapter does not know.
+
+#### Scenario: Only the slug is known
+
+- **WHEN** `SITESYNC_CLAUDE_SLUG` is set, `SITESYNC_CLAUDE_URL` is not, and there is no record
+- **THEN** `read_artifact` carries only `connector` arguments
+
+### Requirement: The first round's results fix the tool set
+
+The adapter SHALL read a result that starts with a JSON object, after the connector's notice if any, as a connector result and any other result as a built-in result. It SHALL ask every round after the first only in the set the first round's results came from, and SHALL answer `ok:false` when the results of one request come from both sets.
+
+#### Scenario: Results from both tool sets in one request
+
+- **WHEN** the first round's results come from the built-in tools and a later round's result is a connector JSON object
+- **THEN** the adapter answers `ok:false`
+
+#### Scenario: A mixed first round
+
+- **WHEN** one result of the first round is a connector JSON object and the other is built-in text
+- **THEN** the adapter answers `ok:false`
+
+### Requirement: Built-in status reads full SHA-256 values
+
+With the built-in tools, a `status` that makes the full read SHALL take each file's full SHA-256 from `read_artifact_files`, an `Artifact` `read` whose `paths` names every file the listing shows, and SHALL answer `ok:false` unless each listed 32-digit SHA-256 starts the full one, each size agrees, and every listed file is reported once and no other.
+
+#### Scenario: A truncated SHA-256 that does not match
+
+- **WHEN** the listing shows `index.html` with 32 digits that do not start the SHA-256 `read_artifact_files` reports for it
+- **THEN** the adapter answers `ok:false`
+
+#### Scenario: A file the order did not name
+
+- **WHEN** a `read_artifact_files` result reports a file whose path the call's `paths` did not hold
+- **THEN** the adapter answers `ok:false`
+
+### Requirement: Built-in ownership and title come from the read
+
+With the built-in tools, the adapter SHALL take ownership from the `read_artifact` header saying `owned by you` and the files listing saying the user owns it, the slug from that header, and the title from the page's one `<title>` element, which Claude keeps equal to the artifact's title. It SHALL refuse a page whose first 64 KiB hold more than one `<title`.
+
+#### Scenario: A page with a second title in a comment
+
+- **WHEN** the page holds `<!-- <title>Reading list</title> -->` before its own title
+- **THEN** the adapter answers `ok:false`
+
+### Requirement: Built-in results are read by position
+
+A built-in result SHALL match its form line by line from its first line: a header that names the artifact, version and owner the adapter expects, then exactly the lines the header counts, then at most one declaration block whose JSON object is read with the strict reader. Any other text in those places SHALL make the adapter answer `ok:false`.
+
+#### Scenario: A forged header
+
+- **WHEN** a `read_artifact` result starts with text before its `[Artifact` header, or its header says the artifact is owned by someone else
+- **THEN** the adapter answers `ok:false`
+
+#### Scenario: A second declaration tag
+
+- **WHEN** a files listing holds a second `<artifact-stored-declaration>` line after its declaration
+- **THEN** the adapter answers `ok:false`
+
+#### Scenario: A path that climbs out of the artifact
+
+- **WHEN** a files listing names a file `../index.html`
+- **THEN** the adapter answers `ok:false`
+
+#### Scenario: An injected artifact line
+
+- **WHEN** a `find_artifact` result says it lists 2 artifacts and 3 artifact lines follow
+- **THEN** the adapter answers `ok:false`
+
+### Requirement: A built-in publish is one write and a confirming read
+
+With the built-in tools, `publish` SHALL ask for one `publish_artifact` call with the staged `index.html` as `file_path`, every other staged file under `files`, `null` for each file the artifact holds and the build does not, and the whole declaration. It SHALL then read the artifact again and answer `ok:true` only when the version changed, the files show the request's `digest`, and the declaration is the one it asked for.
+
+#### Scenario: A publish the host refused
+
+- **WHEN** the `Artifact` `publish` is refused, and the confirming read shows the version from before
+- **THEN** the adapter answers `ok:false` and no record is written
+
+#### Scenario: A file the build no longer holds
+
+- **WHEN** the artifact holds `old.js` and the build does not
+- **THEN** the publish's `files` sets `old.js` to `null`
+
+### Requirement: A built-in create takes one new address
+
+With the built-in tools, a publish that creates the artifact SHALL take its address from the publish result, which SHALL name exactly one distinct artifact address and one that no `find_artifact` page of the same request showed, and SHALL put that address in any error after the write.
+
+#### Scenario: A create result that names an existing artifact
+
+- **WHEN** the result of a create names, besides the new artifact, an artifact the earlier list showed
+- **THEN** the adapter answers `ok:false` and writes no record
+
+### Requirement: A built-in pull reads one page
+
+With the built-in tools, `pull` SHALL read up to 1,000 documents in one `list_rows`, SHALL refuse a result with any text after its end line, and SHALL answer `ok:false` when the page holds 1,000 documents.
+
+#### Scenario: A page that says more remain
+
+- **WHEN** a `list_rows` result has a line after its end line
+- **THEN** the adapter answers `ok:false`
+
+### Requirement: A built-in publish is compared in its host form
+
+The adapter's `describe` SHALL say `status_build: true`. With the built-in tools, when the artifact's files show exactly the digest of the request's build with `index.html` replaced by the built-in tool's fixed wrapper around it, `status` and `publish` SHALL treat the artifact as showing the build's digest. Any other files SHALL count as their own digest. The connector's comparison SHALL not change.
+
+#### Scenario: The artifact shows the wrapped build
+
+- **WHEN** a built-in publish stored the build's `index.html` inside the wrapper and every other file unchanged, and `plan` asks for `status`
+- **THEN** the adapter answers the build's digest, so `plan` lists no publish
+
+#### Scenario: A page that only looks wrapped
+
+- **WHEN** the artifact's `index.html` is the wrapper around content other than the build's `index.html`, or the wrapper around the build's page with text added
+- **THEN** `status` answers a digest other than the build's, and a confirming read after a publish refuses it
+
+#### Scenario: The wrapper changes
+
+- **WHEN** a built-in publish stores `index.html` with a wrapper other than the adapter's constant
+- **THEN** the confirming read answers `ok:false`, says the page is neither the build nor its host form, and no record is written
+
+#### Scenario: A status request whose build does not match its digest
+
+- **WHEN** a `status` request's `dir` holds files whose build digest is not the request's `digest`, is not a plain absolute path, or is a symbolic link, or only one of `dir` and `digest` is given
+- **THEN** the adapter answers `ok:false` and asks for no call
+
+### Requirement: A built-in listing that shows the build answers status
+
+With a record and the build, and a build page that shows the configured title as a stored page would, `status` SHALL first ask only for `list_artifact_files`. When the result is a built-in listing for the record's address, owned by the user, that lists exactly the build's paths with each file's size and 32-digit SHA-256 prefix equal to the build's host form, `status` SHALL answer from it: the host form's digest mapped to the build's, the listed declaration, and the record's address and slug.
+
+#### Scenario: A copy that shows its build
+
+- **WHEN** a built-in copy with a record shows the build that `plan` compares it with
+- **THEN** `status` asks for `list_artifact_files` alone, the page is never read, and `plan` lists no step
+
+### Requirement: Every other read is the full read
+
+`status` SHALL make the full read whenever the listing does not show the build, including a connector result and a file listed without a SHA-256, and SHALL fail when the listing cannot be parsed. `publish`, the read that confirms a publish, `pull` and `restore` SHALL make the full read.
+
+#### Scenario: A changed build
+
+- **WHEN** the build differs from the files the listing shows
+- **THEN** `status` reads the page and the files, as before, and `plan` lists a publish
+
+#### Scenario: A listing that hides a SHA-256
+
+- **WHEN** the listing shows a file without its SHA-256
+- **THEN** the listing does not pass for the build, and the full read decides
+
+#### Scenario: A record whose slug names another artifact
+
+- **WHEN** a record pairs the copy's address with the slug of another artifact the user owns
+- **THEN** `status` may report the copy as current, and a `pull` refuses the copy after its page read names the real slug
