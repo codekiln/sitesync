@@ -88,7 +88,7 @@ A row is planned only when its `host` is the copy, its id is the copy's name, a 
 
 ### Restore writes only one field of each reader's document
 
-The Claude adapter writes each reader's list for the collection, holding only the restored rows, with a `merge` operation, so other collections in the document, including `reach: host` data, are untouched. It conditions each document on the version it read, or on its absence, writes at most 50 documents per call, and builds each call's idempotency key from the plan's step digest, the batch number and the versions read. Each batch is its own round, after the read round.
+The Claude adapter writes each reader's list for the collection, holding only the restored rows, with a `merge` operation, so other collections in the document, including `reach: host` data, are untouched. It conditions each document on the version it read, or on its absence, writes at most 50 documents per call, and builds each call's idempotency key from the restore request's `key`, the batch number and the versions read. Each batch is its own round, after the read round. The `key` is `sha256:` and the SHA-256 of the step as the plan file holds it, so it covers the collection and every row to write, and two steps whose hosts are both empty still get different keys.
 
 ### Write tools are listed per operation
 

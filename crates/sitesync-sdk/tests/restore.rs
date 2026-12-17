@@ -4,6 +4,9 @@
 use sitesync_sdk::json::{self, Value};
 use sitesync_sdk::manifest::{self, Manifest};
 use sitesync_sdk::merge::{self, Row};
+use sitesync_sdk::protocol::{Op, read_answer};
+use sitesync_sdk::publish::RestoreStep;
+use sitesync_sdk::record::Record;
 use sitesync_sdk::restore::{self, Decision, ListRead, Plan};
 
 const IMG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png";
@@ -306,4 +309,110 @@ fn restore_digest_covers_held_rows_and_list_authors() {
         &read(vec![host_msg("r1-m1", "r1")], &["r1"]),
     ));
     assert_eq!(a.digest, again.digest);
+}
+
+// The restore request and its answer.
+
+fn step(collection: &str, git: &[String]) -> RestoreStep {
+    let refs: Vec<&str> = git.iter().map(String::as_str).collect();
+    RestoreStep {
+        copy: "claude".into(),
+        adapter: "sitesync-claude".into(),
+        collection: collection.into(),
+        address: "https://example.invalid/artifact/fake-1".into(),
+        host_id: "fake-1".into(),
+        digest: format!("sha256:{}", "0".repeat(64)),
+        held: Vec::new(),
+        lists: Vec::new(),
+        rows: rows(&refs),
+    }
+}
+
+fn record(copy: &str) -> Record {
+    Record {
+        site: "t".into(),
+        copy: copy.into(),
+        address: "https://example.invalid/artifact/fake-1".into(),
+        host_id: "fake-1".into(),
+        digest: format!("sha256:{}", "1".repeat(64)),
+        commit: "2".repeat(40),
+    }
+}
+
+fn twelve() -> RestoreStep {
+    let git: Vec<String> = (1..=12)
+        .map(|n| msg("claude", &format!("m{n:02}"), "ann"))
+        .collect();
+    step("messages", &git)
+}
+
+#[test]
+fn restore_answer_with_wrong_count_is_refused() {
+    let s = twelve();
+    let short = read_answer(Op::Restore, b"{\"ok\":true,\"restored\":11}\n").unwrap();
+    let e = s.check_answer(&short).unwrap_err();
+    assert!(e.contains("11 of the 12"), "{e}");
+    let over = read_answer(Op::Restore, b"{\"ok\":true,\"restored\":13}\n").unwrap();
+    assert!(s.check_answer(&over).is_err());
+    let exact = read_answer(Op::Restore, b"{\"ok\":true,\"restored\":12}\n").unwrap();
+    assert!(s.check_answer(&exact).is_ok());
+}
+
+#[test]
+fn restore_answer_that_failed_is_refused() {
+    let failed = read_answer(Op::Restore, b"{\"ok\":false,\"error\":\"no\"}\n").unwrap();
+    assert!(twelve().check_answer(&failed).is_err());
+}
+
+#[test]
+fn restore_answer_with_a_negative_count_is_refused() {
+    assert!(read_answer(Op::Restore, b"{\"ok\":true,\"restored\":-12}\n").is_err());
+}
+
+#[test]
+fn restore_request_carries_rows_exactly_as_git_holds_them() {
+    let s = twelve();
+    let r = s.request("t", &record("claude")).unwrap();
+    let Value::Obj(o) = &r else { panic!() };
+    let keys: Vec<&str> = o.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "collection",
+            "copy",
+            "key",
+            "op",
+            "record",
+            "rows",
+            "site",
+            "v"
+        ]
+    );
+    assert_eq!(o["op"], Value::Str("restore".into()));
+    assert_eq!(o["collection"], Value::Str("messages".into()));
+    assert_eq!(o["key"], Value::Str(s.key()));
+    let Value::Arr(sent) = &o["rows"] else {
+        panic!()
+    };
+    let sent: Vec<Value> = sent.clone();
+    let git: Vec<Value> = s.rows.iter().map(|r| Value::Obj(r.clone())).collect();
+    assert_eq!(sent, git);
+}
+
+#[test]
+fn restore_request_with_another_copys_record_is_refused() {
+    assert!(twelve().request("t", &record("claude-team")).is_err());
+    assert!(twelve().request("other", &record("claude")).is_err());
+}
+
+#[test]
+fn restore_keys_differ_between_collections_of_an_empty_host() {
+    let a = step("messages", &[msg("claude", "m1", "ann")]);
+    let b = step("drafts", &[msg("claude", "m1", "ann")]);
+    assert_eq!(a.digest, b.digest);
+    assert_ne!(a.key(), b.key());
+    assert!(a.key().starts_with("sha256:") && a.key().len() == 71);
+    let mut c = a.clone();
+    c.rows[0].insert("message".into(), Value::Str("edited".into()));
+    assert_ne!(a.key(), c.key());
 }
