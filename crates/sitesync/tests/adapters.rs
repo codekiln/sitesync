@@ -3658,14 +3658,304 @@ fn restore_plan_continues_after_the_agent_step() {
     assert!(out(&o).contains("2 restore steps"), "{}", out(&o));
 }
 
-#[test]
-fn apply_refuses_a_plan_with_restore_steps_for_now() {
-    let t = restorable("restore-apply");
-    t.script(with_restore(list_rules()));
-    assert_eq!(code(&t.with(&["plan", "--restore", "claude"])), 0);
+// ---------- apply with restore steps ----------
+
+const C_U1: &str = r#"{"row":{"id":"u1-c1","at":"2026-12-14T15:04:05Z","author":{"id":"u1"},"fields":{"book":"dune","text":"Still on the host."}}}"#;
+const C_U2A: &str = r#"{"row":{"id":"u2-c1","at":"2026-12-14T15:04:05Z","author":{"id":"u2"},"fields":{"book":"dune","text":"Lost one."}}}"#;
+const C_U2B: &str = r#"{"row":{"id":"u2-c2","at":"2026-12-14T15:04:05Z","author":{"id":"u2"},"fields":{"book":"dune","text":"Lost two."}}}"#;
+const C_U4: &str = r#"{"row":{"id":"u4-c1","at":"2026-12-14T15:04:05Z","author":{"id":"u4"},"fields":{"book":"dune","text":"Fourth reader."}}}"#;
+const R_U1: &str =
+    r#"{"row":{"id":"u1-dune","author":{"id":"u1"},"fields":{"book":"dune","stars":4}}}"#;
+const LIST_U1: &str = r#"{"list":{"author":"u1"}}"#;
+const LIST_U2: &str = r#"{"list":{"author":"u2"}}"#;
+const LIST_U4: &str = r#"{"list":{"author":"u4"}}"#;
+const LAST_LIST: &str = r#"{"ok":true,"cursor":null,"complete":true,"lists":true}"#;
+
+/// A list read of `col` on `claude` answered with `lines` while the fake
+/// adapter's state is `state`.
+fn list_in(state: &str, col: &str, lines: &[&str]) -> Value {
+    let mut all = lines.to_vec();
+    all.push(LAST_LIST);
+    set(
+        rule(
+            &format!(r#"{{"op":"pull","copy":"claude","collection":"{col}","lists":true}}"#),
+            &all,
+        ),
+        "if_state",
+        Value::Str(state.into()),
+    )
+}
+
+/// A `restore` of `col` answered with a count of `n`, moving the fake
+/// adapter's state to `next`.
+fn restore_rule(col: &str, n: usize, next: &str) -> Value {
+    set(
+        rule(
+            &format!(r#"{{"op":"restore","copy":"claude","collection":"{col}"}}"#),
+            &[&format!(r#"{{"ok":true,"restored":{n}}}"#)],
+        ),
+        "then_state",
+        Value::Str(next.into()),
+    )
+}
+
+/// The host as `plan --restore` saw it, in state "", after the comments are
+/// restored, in state "c", and after both collections are, in state "done".
+fn restore_host() -> Vec<Value> {
+    vec![
+        list_in("", "comments", &[C_U1, LIST_U1]),
+        list_in("", "ratings", &[]),
+        list_in("c", "comments", &[C_U1, C_U2A, C_U2B, LIST_U1, LIST_U2]),
+        list_in("c", "ratings", &[]),
+        list_in("done", "comments", &[C_U1, C_U2A, C_U2B, LIST_U1, LIST_U2]),
+        list_in("done", "ratings", &[R_U1, LIST_U1]),
+    ]
+}
+
+/// Plan a restore to `claude` with the host in state "", and clear the log.
+fn plan_restore(t: &T, mut rules: Vec<Value>) {
+    rules.extend(restore_host());
+    t.script(with_restore(rules));
+    t.set_state("");
+    let o = t.with(&["plan", "--restore", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
     t.clear_log();
+}
+
+fn restore_ops(t: &T) -> Vec<String> {
+    t.requests()
+        .iter()
+        .map(|r| format!("{} {}", get(r, "op"), get(r, "collection")))
+        .collect()
+}
+
+#[test]
+fn restore_then_plan_and_pull_change_nothing() {
+    let t = restorable("restore-apply");
+    plan_restore(
+        &t,
+        vec![
+            restore_rule("comments", 2, "c"),
+            restore_rule("ratings", 1, "done"),
+        ],
+    );
+    let o = apply(&t);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(
+        out(&o).contains("claude comments: restored; the host now holds all 2 planned rows"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(
+        restore_ops(&t),
+        [
+            "pull comments",
+            "restore comments",
+            "pull comments",
+            "pull ratings",
+            "restore ratings",
+            "pull ratings"
+        ]
+    );
+    let reqs = t.requests();
+    assert_eq!(get(&reqs[1], "rows").matches("\"id\"").count(), 2);
+    // A second plan finds nothing to restore.
+    let o = t.with(&["plan", "--restore", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let plan = fs::read_to_string(t.plan_file()).unwrap();
+    assert!(!plan.contains("\"restores\""), "{plan}");
+    // A pull brings back exactly the rows git holds.
+    let mut rules = restore_host();
+    rules.push(rule(
+        r#"{"op":"pull","copy":"claude","collection":"comments"}"#,
+        &[
+            C_U1,
+            C_U2A,
+            C_U2B,
+            r#"{"ok":true,"cursor":null,"complete":true}"#,
+        ],
+    ));
+    rules.push(rule(
+        r#"{"op":"pull","copy":"claude","collection":"ratings"}"#,
+        &[R_U1, r#"{"ok":true,"cursor":null,"complete":true}"#],
+    ));
+    rules.push(rule(
+        r#"{"op":"pull"}"#,
+        &[r#"{"ok":true,"cursor":null,"complete":true}"#],
+    ));
+    t.script(with_restore(rules));
+    t.git(&["switch", "--quiet", "-c", "rows"]);
+    let o = t.with(&["pull", "--from", "claude", "--default-branch", "main"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(t.git(&["status", "--porcelain", "--", "."]).trim(), "");
+}
+
+#[test]
+fn restore_refused_when_record_host_id_changed() {
+    let t = restorable("restore-host-id");
+    plan_restore(&t, vec![restore_rule("comments", 2, "c")]);
+    // The plan was made for another artifact than the record names now.
+    let plan = fs::read_to_string(t.plan_file()).unwrap();
+    fs::write(t.plan_file(), plan.replace("\"claude-1\"", "\"claude-0\"")).unwrap();
     let o = apply(&t);
     assert_eq!(code(&o), 2, "{}", out(&o));
-    assert!(out(&o).contains("restore steps"), "{}", out(&o));
+    assert!(
+        out(&o).contains("the record now names host_id"),
+        "{}",
+        out(&o)
+    );
     assert!(t.requests().is_empty(), "{:?}", t.requests());
+}
+
+#[test]
+fn restore_refused_when_host_changed_since_plan() {
+    let t = restorable("restore-host-changed");
+    let new_row =
+        r#"{"row":{"id":"u1-c9","author":{"id":"u1"},"fields":{"book":"dune","text":"New."}}}"#;
+    plan_restore(
+        &t,
+        vec![
+            list_in("new", "comments", &[C_U1, new_row, LIST_U1]),
+            restore_rule("comments", 2, "c"),
+        ],
+    );
+    t.set_state("new");
+    let o = apply(&t);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("the host changed since the plan"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(restore_ops(&t), ["pull comments"]);
+}
+
+#[test]
+fn restore_refused_when_reader_started_a_list_since_plan() {
+    let t = restorable("restore-new-list");
+    plan_restore(
+        &t,
+        vec![
+            list_in("list", "comments", &[C_U1, LIST_U1, LIST_U2]),
+            restore_rule("comments", 2, "c"),
+        ],
+    );
+    t.set_state("list");
+    let o = apply(&t);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("reader \"u2\" started a list"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(restore_ops(&t), ["pull comments"]);
+}
+
+#[test]
+fn restore_resumes_after_stopping_halfway() {
+    let t = restorable("restore-halfway");
+    let mut rows = t.rows("comments");
+    rows.push_str(r#"{"author_id":"u4","book":"dune","created_at":"2026-12-14T15:04:05Z","host":"claude","host_id":"u4-c1","id":"claude:u4-c1","text":"Fourth reader."}"#);
+    rows.push('\n');
+    fs::write(t.site.join("data/comments.jsonl"), rows).unwrap();
+    t.commit("a fourth reader");
+    // A restore that stopped after writing u2's list; the host holds no u4.
+    plan_restore(
+        &t,
+        vec![
+            list_in("half", "comments", &[C_U1, C_U2A, C_U2B, LIST_U1, LIST_U2]),
+            list_in("half", "ratings", &[R_U1, LIST_U1]),
+            list_in(
+                "all",
+                "comments",
+                &[C_U1, C_U2A, C_U2B, C_U4, LIST_U1, LIST_U2, LIST_U4],
+            ),
+            list_in("all", "ratings", &[R_U1, LIST_U1]),
+            restore_rule("comments", 1, "all"),
+        ],
+    );
+    t.set_state("half");
+    let o = apply(&t);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let reqs = t.requests();
+    assert_eq!(get(&reqs[1], "op"), "restore");
+    let sent = get(&reqs[1], "rows");
+    assert!(
+        sent.contains("claude:u4-c1") && !sent.contains("u2-c1"),
+        "{sent}"
+    );
+    assert!(
+        out(&o).contains("claude ratings: the host already holds all 1 planned rows"),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn restore_reported_but_not_written_is_caught() {
+    let t = restorable("restore-not-written");
+    // The adapter says it restored both rows and the state stays "".
+    plan_restore(&t, vec![restore_rule("comments", 2, "")]);
+    let o = apply(&t);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("after the restore the host lacks \"claude:u2-c1\""),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn resume_after_restore_write_completes() {
+    let t = restorable("restore-resume");
+    let env = t.fake_env();
+    let fake = fake();
+    let entry = format!(
+        r#"{{"program": "{fake}", "env": {env}, "tools": {{"read": ["db_list"], "write": ["publish_files"], "restore": ["host_write"]}}}}"#
+    );
+    t.adapters(Some(&format!(
+        r#"{{"v": 1, "adapters": {{"claude": {entry}, "chatgpt": {entry}, "pages": {entry}}}}}"#
+    )));
+    // The agent's write moves the host to "c"; the adapter then counts.
+    let needs = set(
+        set(
+            rule(
+                r#"{"op":"restore","copy":"claude","collection":"comments"}"#,
+                &[r#"{"ok":true,"needs":[{"tool":"host_write","args":{}}]}"#],
+            ),
+            "round",
+            Value::Int(0),
+        ),
+        "then_state",
+        Value::Str("c".into()),
+    );
+    plan_restore(
+        &t,
+        vec![
+            needs,
+            restore_rule("comments", 2, "c"),
+            restore_rule("ratings", 1, "done"),
+        ],
+    );
+    let o = apply(&t);
+    let order = order_of(&o);
+    assert_eq!(code(&save(&t, &order, 1, "{}")), 0);
+    t.clear_log();
+    let o = t.with(&["resume", &order]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    // The resumed write is sent again with its result, and no read of the
+    // host comes before it.
+    let reqs = t.requests();
+    assert_eq!(get(&reqs[0], "op"), "restore", "{reqs:?}");
+    assert!(!get(&reqs[0], "rounds").is_empty());
+    assert_eq!(
+        restore_ops(&t),
+        [
+            "restore comments",
+            "pull comments",
+            "pull ratings",
+            "restore ratings",
+            "pull ratings"
+        ]
+    );
 }
