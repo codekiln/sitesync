@@ -15,6 +15,7 @@
 //! - [`builtin`]: reading the built-in tools' text results.
 //! - [`host`]: the form in which the built-in publish stores a build.
 //! - [`page`]: the `<title>` of the build's `index.html`.
+//! - [`restore`]: putting a copy's rows back into the database.
 //! - [`rows`]: rows from one database document per reader.
 //! - [`results`]: reading the connector's JSON results.
 //! - [`session`]: the agent rounds of one request, from the
@@ -25,6 +26,7 @@ pub mod builtin;
 pub mod config;
 pub mod host;
 pub mod page;
+pub mod restore;
 pub mod results;
 pub mod rows;
 pub use sitesync_agent_step::session;
@@ -52,6 +54,7 @@ pub const READ_TOOLS: [&str; 6] = [
     "list_rows",
 ];
 pub const WRITE_TOOLS: [&str; 2] = ["publish_artifact", "declare_artifact_capabilities"];
+pub const RESTORE_TOOLS: [&str; 1] = ["write_rows"];
 
 /// The answer to `describe`.
 pub fn describe() -> String {
@@ -100,6 +103,7 @@ fn answer(
         request::Accepts {
             status_build: true,
             lists: true,
+            restore: true,
         },
     )?;
     let o = &req.obj;
@@ -133,6 +137,15 @@ fn answer(
                 .ok_or_else(|| Flow::Fail("the request has no digest".into()))?;
             let from = opt_text(o, "from")?;
             publish(&mut sess, &cfg, known, &uses, dir, digest, from, notes)?
+        }
+        "restore" => {
+            let collection = name_of(o, "collection")?;
+            let key = request::text(o, "key")?;
+            let Some(Value::Arr(rows)) = o.get("rows") else {
+                return Err(Flow::Fail("the restore's rows are not a list".into()));
+            };
+            let copy = name_of(o, "copy")?;
+            restore::restore(&mut sess, &cfg, known, &copy, &collection, key, rows)?
         }
         _ => {
             let collection = name_of(o, "collection")?;

@@ -31,6 +31,9 @@ pub const PULL: [&str; 3] = ["collection", "kind", "cursor"];
 /// The key a list read adds to a `pull` request, sent only to an adapter
 /// whose `describe` says `restore`.
 pub const LISTS: &str = "lists";
+/// The extra keys of a `restore` request, sent only to an adapter whose
+/// `describe` says `restore`.
+pub const RESTORE: [&str; 3] = ["collection", "key", "rows"];
 
 /// The request keys an adapter accepts beyond every adapter's.
 #[derive(Clone, Copy, Debug, Default)]
@@ -41,6 +44,8 @@ pub struct Accepts {
     /// [`LISTS`] in a `pull` request: the adapter's `describe` says
     /// `restore`.
     pub lists: bool,
+    /// The `restore` request: the adapter's `describe` says `restore`.
+    pub restore: bool,
 }
 
 /// An `ok:false` answer line with at most the protocol's error length.
@@ -138,6 +143,7 @@ pub fn parse_with(line: &str, accepts: Accepts) -> Result<Request, String> {
         "publish" => keys(&o, &[&COMMON[..], &PUBLISH[..], &[ABILITIES]].concat())?,
         "pull" if accepts.lists => keys(&o, &[&COMMON[..], &PULL[..], &[LISTS]].concat())?,
         "pull" => keys(&o, &[&COMMON[..], &PULL[..]].concat())?,
+        "restore" if accepts.restore => keys(&o, &[&COMMON[..], &RESTORE[..]].concat())?,
         _ => return Err(format!("this adapter does not answer {op:?}")),
     }
     Ok(Request { op, obj: o })
@@ -213,7 +219,7 @@ mod tests {
         assert!(parse(line).err().unwrap().contains("unknown key"));
         let build = Accepts {
             status_build: true,
-            lists: false,
+            ..Accepts::default()
         };
         assert!(parse_with(line, build).is_ok());
         let publish = r#"{"v":1,"op":"pull","site":"a","copy":"b","record":null,"collection":"c","kind":"append","cursor":null,"dir":"/tmp/x"}"#;
@@ -225,12 +231,25 @@ mod tests {
         let line = r#"{"v":1,"op":"pull","site":"a","copy":"b","record":null,"collection":"c","kind":"append","cursor":null,"lists":true}"#;
         assert!(parse(line).err().unwrap().contains("unknown key"));
         let lists = Accepts {
-            status_build: false,
             lists: true,
+            ..Accepts::default()
         };
         assert!(parse_with(line, lists).is_ok());
         let status = r#"{"v":1,"op":"status","site":"a","copy":"b","record":null,"lists":true}"#;
         assert!(parse_with(status, lists).is_err());
+    }
+
+    #[test]
+    fn a_restore_is_refused_unless_the_adapter_restores() {
+        let line = r#"{"v":1,"op":"restore","site":"a","copy":"b","record":null,"collection":"c","key":"sha256:00","rows":[]}"#;
+        assert!(parse(line).err().unwrap().contains("does not answer"));
+        let restore = Accepts {
+            restore: true,
+            ..Accepts::default()
+        };
+        assert!(parse_with(line, restore).is_ok());
+        let extra = r#"{"v":1,"op":"restore","site":"a","copy":"b","record":null,"collection":"c","key":"sha256:00","rows":[],"cursor":null}"#;
+        assert!(parse_with(extra, restore).is_err());
     }
 
     #[test]
