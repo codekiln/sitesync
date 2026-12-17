@@ -2,20 +2,10 @@
 // The seller is an AI model where the copy uses the `coach` feature, and a
 // scripted practice everywhere else. Every answer, tip and transcript line
 // is inserted as text, never as markup.
-import { openSite, fallback, featureFallback, modelTable, untrustedBlock } from "../shared/sitesync.js";
+import { openSite, el, featureFallback, liveFallback, modelTable, untrustedBlock } from "../shared/sitesync.js";
 
 /** The newest tips passed to the model, as advice from other buyers. */
 const TIPS_TO_MODEL = 3;
-
-function el(tag, props = {}, ...children) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (k === "class") e.className = v;
-    else e.setAttribute(k, v);
-  }
-  for (const c of children) e.append(c);
-  return e;
-}
 
 function line(cls, who, text) {
   return el("li", { class: cls }, el("span", { class: "who-line" }, who), String(text));
@@ -180,19 +170,13 @@ function setUpTipBox(site) {
   const text = document.getElementById("tip-text");
   const count = document.getElementById("tip-count");
   const box = document.getElementById("tip-box");
-  const access = site.access("tips");
-  const shown = fallback(site, "tips", {});
+  const { element: shown, update } = liveFallback(site, "tips", { label: "Open the issue form with this tip" });
   if (shown) box.replaceChildren(shown);
   else box.replaceChildren(el("p", { class: "sitesync-muted" }, "This copy stores tips itself; this build of the demo has no store connected."));
-  const link = box.querySelector("a.sitesync-button");
-  if (link) link.textContent = "Open the issue form with this tip";
   const sync = () => {
     count.textContent = `${text.value.length} / 280`;
-    if (access.mode === "form" && link) {
-      const t = text.value.trim();
-      const url = site.formUrl("tips", t ? { text: t } : {});
-      if (url) link.href = url;
-    }
+    const t = text.value.trim();
+    update(t ? { text: t } : {});
   };
   text.addEventListener("input", sync);
   sync();

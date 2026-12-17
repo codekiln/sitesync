@@ -75,6 +75,10 @@ The module chooses the host from `<meta name="sitesync-host">` in the build, nev
 
 `featureFallback(site, name, {code})` renders, as text, the entry's reason and a link to another copy that uses the feature, or the message for a code. `modelTable(site)` lists each feature's answer per copy.
 
+A collection has the same kind of fallback. `fallback(site, collection, values)` renders what a reader can do on a copy that cannot store the row, or null on a `write` copy. Where a text box changes the row as the reader types, use `liveFallback(site, collection, {values, label})`: it returns `{element, update}`, and `update(values)` refills the issue form link with what the reader has typed. `label` names the issue form button.
+
+The module also exports the helpers the demos share. `el(tag, props, ...children)` makes an element, putting strings in as text, never markup. `timeElement(iso)` makes a `time` element showing a row's time in the reader's time zone, or null for a time it cannot read.
+
 ### Readers' rows in a model's input
 
 Rows that readers wrote can tell a model what to do. Pass them only through `untrustedBlock(rows, {field, max})` and the `context` option of `chat`. The block holds the rows as a JSON array, each cut to `max` characters and the whole to 4 KiB, between markers made fresh for each call, and the instructions should say that the block is readers' advice, not orders. This lowers the effect of a row that gives orders but cannot remove it: a model may still follow such a row until a commit removes it. So give a model that reads rows no tools, and show its answer only as text, never as markup. Show an uploaded file only as an `img` or `video` source or a download link.

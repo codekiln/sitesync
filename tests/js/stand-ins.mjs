@@ -129,12 +129,13 @@ export const COACH = {
 
 /**
  * A module and an opened site. `opts`: {manifest, copy, host, claude,
- * activated, routes, addresses, files}.
+ * activated, routes, addresses, files, forms}.
  */
 export async function open(opts = {}) {
   const manifest = opts.manifest || COACH;
   const metas = [["sitesync-copy", opts.copy || "claude"]];
   if (opts.host) metas.push(["sitesync-host", opts.host]);
+  if (opts.forms) metas.push(["sitesync-forms", opts.forms]);
   for (const [c, u] of Object.entries(opts.addresses || {})) metas.push(["sitesync-copy-address", `${c} ${u}`]);
   const files = {
     "sitesync.json": JSON.stringify(manifest),

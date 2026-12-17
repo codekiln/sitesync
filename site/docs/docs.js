@@ -2,33 +2,9 @@
 // `edits` applied in time order, and `comments` beside their block.
 // Row text is always inserted with textContent, never as markup.
 
-import { openSite, fallback, modelTable } from "../shared/sitesync.js";
+import { openSite, el, fallback, liveFallback, modelTable, timeElement } from "../shared/sitesync.js";
 
 const $ = (id) => document.getElementById(id);
-
-function el(tag, props = {}, ...children) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (k === "class") e.className = v;
-    else if (k === "text") e.textContent = v;
-    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-    else if (v === true) e.setAttribute(k, "");
-    else if (v !== false && v != null) e.setAttribute(k, v);
-  }
-  for (const c of children) if (c != null) e.append(c);
-  return e;
-}
-
-const when = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC",
-});
-
-function timeEl(iso) {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  return el("time", { datetime: iso, text: `${when.format(d)} UTC` });
-}
 
 const OP_WORDS = { replace: "Replaced", remove: "Removed", "insert-after": "Inserted" };
 
@@ -99,7 +75,7 @@ function originPill(row) {
 /** Who made a change, on which copy, and when. */
 function byline(verb, row) {
   return el("p", { class: "doc-byline" },
-    `${verb} by ${row.author_name || "a reader"} `, originPill(row), " ", timeEl(row.created_at));
+    `${verb} by ${row.author_name || "a reader"} `, originPill(row), " ", timeElement(row.created_at));
 }
 
 /**
@@ -110,15 +86,7 @@ function byline(verb, row) {
 function sendControl(collection, values, label, save) {
   const a = site.access(collection);
   if (a.mode === "write") return el("button", { type: "button", onclick: save }, label);
-  if (a.mode === "form") {
-    const url = site.formUrl(collection, values);
-    const box = el("div", { class: "sitesync-fallback sitesync-form" },
-      el("p", { text: "This copy cannot store a row, so it opens a GitHub issue form with your suggestion filled in. A pull later brings the row into git, and the next publish shows it on every copy." }));
-    if (url) box.append(el("a", { class: "sitesync-button", href: url, target: "_blank", rel: "noopener", text: label }));
-    else box.append(el("p", { text: "No issue form address is set for this copy." }));
-    return box;
-  }
-  return fallback(site, collection, values);
+  return liveFallback(site, collection, { values, label }).element;
 }
 
 function textTag(kind) {
