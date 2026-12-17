@@ -23,6 +23,7 @@ pub mod merge;
 pub mod protocol;
 pub mod publish;
 pub mod record;
+pub mod restore;
 pub mod site;
 pub mod sync;
 pub mod text;

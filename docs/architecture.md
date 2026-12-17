@@ -53,6 +53,7 @@ flowchart TB
     record["record: a copy's record"]
     git["git: commit, branch, changes"]
     merge["merge: rows files and the merge"]
+    restore["restore: which lost rows to put back"]
     manifest["manifest: sitesync.json"]
   end
   subgraph Base["Foundations"]
@@ -72,6 +73,7 @@ flowchart TB
 | `files` | Uploaded files: strict base64 decoding and checking the bytes against the SHA-256 an adapter sent. |
 | `manifest` | Parsing `sitesync.json` into types where a contradiction cannot be represented, such as a link with no reason, including each feature's ability and the merged abilities a copy uses. |
 | `merge` | The format of `data/<collection>.jsonl`, and merging one host's rows of one collection into it, with the removal guard. |
+| `restore` | Deciding, from git's rows and one list read, which rows of one collection to put back on a copy's host, or why to put back none. |
 | `git` | The few questions the core asks `git`, run with an argument list and a cleared environment. |
 | `record` | A copy's record, `records/<copy>.json`: the fixed keys and their checks. |
 | `site` | A site on disk: `check`, including each `ai` feature's instructions file, and `pull` from a rows file. |
