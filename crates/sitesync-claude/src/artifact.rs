@@ -833,6 +833,8 @@ pub fn check_rules(caps: &BTreeMap<String, Value>) -> Result<(), String> {
 pub struct Staged {
     /// Each file's served path and absolute path.
     pub files: Vec<(String, String)>,
+    /// Each file's size, in the order of `files`.
+    pub sizes: Vec<u64>,
     /// The `<title>` of the build's `index.html`.
     pub title: String,
 }
@@ -871,13 +873,9 @@ pub fn stage(dir: &str, digest: &str) -> Result<Staged, String> {
             "the build holds {n} files; an artifact holds at most {MAX_FILES}"
         ));
     }
-    if n > MAX_PUBLISH_FILES {
-        return Err(format!(
-            "the build holds {n} files; the adapter publishes in one call, which takes at most {MAX_PUBLISH_FILES}"
-        ));
-    }
     let mut total = 0u64;
     let mut files = Vec::new();
+    let mut sizes = Vec::new();
     for f in &build.files {
         if !valid_path(f) {
             return Err(format!("the build's path {f:?} cannot be served"));
@@ -897,18 +895,35 @@ pub fn stage(dir: &str, digest: &str) -> Result<Staged, String> {
         }
         total += len;
         files.push((f.clone(), p.display().to_string()));
+        sizes.push(len);
     }
     if total > MAX_TOTAL_BYTES {
         return Err(format!(
             "the build is over the artifact host's {MAX_TOTAL_BYTES} bytes a version"
         ));
     }
-    if total > MAX_PUBLISH_BYTES {
+    Ok(Staged {
+        files,
+        sizes,
+        title,
+    })
+}
+
+/// Check that the build goes up in one connector `publish_artifact` call,
+/// which the connector's replace needs.
+pub fn fits_one_call(st: &Staged) -> Result<(), String> {
+    let n = st.files.len();
+    if n > MAX_PUBLISH_FILES {
         return Err(format!(
-            "the build is over the {MAX_PUBLISH_BYTES} bytes one publish call takes"
+            "the build holds {n} files; the connector publishes in one call, which takes at most {MAX_PUBLISH_FILES}"
         ));
     }
-    Ok(Staged { files, title })
+    if st.sizes.iter().sum::<u64>() > MAX_PUBLISH_BYTES {
+        return Err(format!(
+            "the build is over the {MAX_PUBLISH_BYTES} bytes one connector publish call takes"
+        ));
+    }
+    Ok(())
 }
 
 fn files_value(st: &Staged) -> Value {
@@ -952,47 +967,84 @@ pub fn create_call(cfg: &Config, st: &Staged) -> Call {
     )
 }
 
-/// The built-in publish's page and other files: `index.html` as
-/// `file_path`, every other staged file by absolute path, and each path the
-/// artifact holds that the build does not set to `null`, which removes it.
-fn builtin_files(st: &Staged, held: &[String]) -> (String, Value) {
-    let mut page = String::new();
-    let mut files = BTreeMap::new();
-    for (served, path) in &st.files {
-        if served == "index.html" {
-            page = path.clone();
-        } else {
-            files.insert(served.clone(), s(path));
-        }
-    }
-    for p in held {
-        if p != "index.html" && !st.files.iter().any(|(served, _)| served == p) {
-            files.insert(p.clone(), Value::Null);
-        }
-    }
-    (page, Value::Obj(files))
+/// One built-in `publish_artifact` call's page and files.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Batch {
+    /// The absolute path of the build's `index.html`, sent as `file_path`.
+    pub page: String,
+    /// Served path to absolute path, or `null` to remove the path.
+    pub files: Value,
 }
 
-/// The built-in `Artifact` `publish` over an existing artifact, declaring
-/// `caps` in the same call. It names no sharing, so sharing stays as it is.
-pub fn builtin_republish_call(shown: &Shown, st: &Staged, caps: BTreeMap<String, Value>) -> Call {
-    let (page, files) = builtin_files(st, &shown.paths);
+/// Split a built-in publish into the calls that send it. Every call sends
+/// `index.html` as `file_path`, and each call holds at most
+/// `MAX_PUBLISH_FILES` entries, the page included, and `MAX_PUBLISH_BYTES`.
+/// The first call sets each path the artifact holds that the build does not
+/// to `null`, which removes it; later calls add the rest of the files in
+/// order, filling each call before starting the next.
+pub fn builtin_batches(st: &Staged, held: &[String]) -> Result<Vec<Batch>, String> {
+    let Some(i) = st.files.iter().position(|(a, _)| a == "index.html") else {
+        return Err("the build has no index.html, which an artifact needs".into());
+    };
+    let page = st.files[i].1.clone();
+    let page_bytes = st.sizes[i];
+    let mut entries: Vec<(String, Value, u64)> = held
+        .iter()
+        .filter(|p| *p != "index.html" && !st.files.iter().any(|(served, _)| served == *p))
+        .map(|p| (p.clone(), Value::Null, 0))
+        .collect();
+    for (j, (served, path)) in st.files.iter().enumerate() {
+        if j != i {
+            entries.push((served.clone(), s(path), st.sizes[j]));
+        }
+    }
+    let mut out: Vec<BTreeMap<String, Value>> = vec![BTreeMap::new()];
+    let mut bytes = page_bytes;
+    for (served, v, len) in entries {
+        if page_bytes + len > MAX_PUBLISH_BYTES {
+            return Err(format!(
+                "{served} and index.html together are over the {MAX_PUBLISH_BYTES} bytes one publish call takes"
+            ));
+        }
+        let cur = out.last().map_or(0, BTreeMap::len);
+        if cur + 1 >= MAX_PUBLISH_FILES || bytes + len > MAX_PUBLISH_BYTES {
+            out.push(BTreeMap::new());
+            bytes = page_bytes;
+        }
+        bytes += len;
+        if let Some(b) = out.last_mut() {
+            b.insert(served, v);
+        }
+    }
+    Ok(out
+        .into_iter()
+        .map(|files| Batch {
+            page: page.clone(),
+            files: Value::Obj(files),
+        })
+        .collect())
+}
+
+/// The built-in `Artifact` `publish` of one batch over the artifact at
+/// `url`, declaring `caps` in the same call. It names no sharing, so
+/// sharing stays as it is.
+pub fn builtin_republish_call(url: &str, b: &Batch, caps: BTreeMap<String, Value>) -> Call {
     op(
         "publish_artifact",
         None,
         Some(obj([
             ("action", s("publish")),
-            ("url", s(&shown.url)),
-            ("file_path", s(&page)),
-            ("files", files),
+            ("url", s(url)),
+            ("file_path", s(&b.page)),
+            ("files", b.files.clone()),
             ("capabilities", Value::Obj(caps)),
         ])),
     )
 }
 
-/// The built-in `Artifact` `publish` that creates the artifact.
-pub fn builtin_create_call(cfg: &Config, st: &Staged, caps: BTreeMap<String, Value>) -> Call {
-    let (page, files) = builtin_files(st, &[]);
+/// The built-in `Artifact` `publish` that creates the artifact with the
+/// first batch.
+pub fn builtin_create_call(cfg: &Config, b: &Batch, caps: BTreeMap<String, Value>) -> Call {
     op(
         "publish_artifact",
         None,
@@ -1000,8 +1052,8 @@ pub fn builtin_create_call(cfg: &Config, st: &Staged, caps: BTreeMap<String, Val
             ("action", s("publish")),
             ("title", s(&cfg.title)),
             ("icon", s(&cfg.icon)),
-            ("file_path", s(&page)),
-            ("files", files),
+            ("file_path", s(&b.page)),
+            ("files", b.files.clone()),
             ("capabilities", Value::Obj(caps)),
         ])),
     )
@@ -1328,6 +1380,64 @@ mod tests {
         let st = stage(dir.to_str().unwrap(), &d).unwrap();
         assert_eq!(st.files.len(), 3);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn staged(n: usize, size: u64) -> Staged {
+        let mut files = vec![("index.html".to_string(), "/b/index.html".to_string())];
+        for i in 1..n {
+            files.push((format!("f{i:03}.json"), format!("/b/f{i:03}.json")));
+        }
+        Staged {
+            sizes: vec![size; files.len()],
+            files,
+            title: "T".into(),
+        }
+    }
+
+    fn lens(b: &[Batch]) -> Vec<usize> {
+        b.iter()
+            .map(|b| match &b.files {
+                Value::Obj(m) => m.len(),
+                _ => panic!("files is not an object"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_build_of_255_files_is_one_call() {
+        assert_eq!(
+            lens(&builtin_batches(&staged(255, 10), &[]).unwrap()),
+            [254]
+        );
+    }
+
+    #[test]
+    fn a_build_of_400_files_is_two_calls_each_with_the_page() {
+        let b = builtin_batches(&staged(400, 10), &[]).unwrap();
+        assert_eq!(lens(&b), [254, 145]);
+        assert!(b.iter().all(|b| b.page == "/b/index.html"));
+    }
+
+    #[test]
+    fn removed_paths_go_in_the_first_call_and_count_toward_its_files() {
+        let held = vec![
+            "index.html".to_string(),
+            "old.js".to_string(),
+            "f001.json".to_string(),
+        ];
+        let b = builtin_batches(&staged(255, 10), &held).unwrap();
+        assert_eq!(lens(&b), [254, 1]);
+        match &b[0].files {
+            Value::Obj(m) => assert_eq!(m.get("old.js"), Some(&Value::Null)),
+            _ => panic!("files is not an object"),
+        }
+    }
+
+    #[test]
+    fn a_build_over_the_bytes_of_one_call_is_split_by_size() {
+        // Each file 20 MB: the page and two others fill 60 of the 64 MB.
+        let b = builtin_batches(&staged(6, 20_000_000), &[]).unwrap();
+        assert_eq!(lens(&b), [2, 2, 1]);
     }
 
     #[test]

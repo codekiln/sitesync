@@ -367,8 +367,10 @@ fn check_builtin_values(op: &ClaudeOp, set: &BTreeMap<String, Value>) -> Result<
             "url" => {
                 matches!(v, Value::Str(u) if protocol::valid_address(u) && u.starts_with("https://claude.ai/artifact/"))
             }
+            // A built-in read names at most every file of one artifact
+            // version, which holds at most 511.
             "paths" => {
-                matches!(v, Value::Arr(a) if !a.is_empty() && a.len() <= 256 && a.iter().all(text))
+                matches!(v, Value::Arr(a) if !a.is_empty() && a.len() <= 511 && a.iter().all(text))
             }
             "files" => {
                 matches!(v, Value::Obj(f) if f.len() <= 1024 && f.iter().all(|(p, src)| !p.is_empty() && (text(src) || *src == Value::Null)))
@@ -1280,6 +1282,23 @@ mod tests {
         );
         let e = check_calls(&claude_entry(), Op::Status, false, &[extra]).unwrap_err();
         assert!(e.contains("out_dir"), "{e}");
+    }
+
+    #[test]
+    fn a_files_read_naming_more_paths_than_an_artifact_holds_is_refused() {
+        let paths = |n: usize| {
+            let p: Vec<String> = (0..n).map(|i| format!(r#""f{i}""#)).collect();
+            c(
+                "read_artifact_files",
+                &format!(
+                    r#"{{"builtin":{{"action":"read","url":"{URL}","paths":[{}]}}}}"#,
+                    p.join(",")
+                ),
+            )
+        };
+        check_calls(&claude_entry(), Op::Status, false, &[paths(511)]).unwrap();
+        let e = check_calls(&claude_entry(), Op::Status, false, &[paths(512)]).unwrap_err();
+        assert!(e.contains("paths"), "{e}");
     }
 
     #[test]
