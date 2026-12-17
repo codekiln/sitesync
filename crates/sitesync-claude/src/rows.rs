@@ -45,6 +45,7 @@ pub fn map(page: &DbPage, collection: &str) -> Mapped {
                 id,
                 data,
                 too_large,
+                ..
             } => (id, data, *too_large),
         };
         let who = sitesync_sdk::text::printable(&crate::session::cut(reader, 80));

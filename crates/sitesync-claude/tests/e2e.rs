@@ -167,6 +167,11 @@ struct Host {
     refuse_publish: bool,
     /// The text a built-in publish stores before and after `index.html`.
     wrap: Option<(String, String)>,
+    /// Each reader document's version, 1 when not listed.
+    versions: BTreeMap<String, i64>,
+    /// A reader who creates this document, empty, just before the next
+    /// `db_write` commits.
+    race: Option<String>,
 }
 
 impl Host {
@@ -385,7 +390,7 @@ impl Host {
                             json::to_string(&obj(vec![
                                 ("id", s(id)),
                                 ("data", d.clone()),
-                                ("version", Value::Int(1)),
+                                ("version", Value::Int(*self.versions.get(id.as_str()).unwrap_or(&1))),
                                 ("updatedAt", s("2026-12-14T10:00:00Z")),
                             ]))
                         })
@@ -583,7 +588,10 @@ impl Host {
                             json::to_string(&obj(vec![
                                 ("id", s(id)),
                                 ("data", (*d).clone()),
-                                ("version", Value::Int(1)),
+                                (
+                                    "version",
+                                    Value::Int(*self.versions.get(id.as_str()).unwrap_or(&1)),
+                                ),
                                 ("updatedAt", s("2026-12-14T10:00:00Z")),
                             ]))
                         })
@@ -594,6 +602,46 @@ impl Host {
                         lines.join("\n")
                     )
                 }
+            }
+            "db_write" => {
+                if let Some(r) = self.race.take() {
+                    self.docs.insert(r, obj(vec![]));
+                }
+                let Some(Value::Arr(ops)) = field(args, "ops") else {
+                    panic!("no ops")
+                };
+                assert!(ops.len() <= 50, "{} operations in one db_write", ops.len());
+                assert!(matches!(field(args, "idempotencyKey"), Some(Value::Str(_))));
+                // All or none: check every operation before changing anything.
+                for op in ops {
+                    assert_eq!(text_of(op, "op"), "merge");
+                    let id = text_of(op, "path").strip_prefix("readers/").unwrap();
+                    let version = *self.versions.get(id).unwrap_or(&1);
+                    let ok = match (field(op, "ifVersion"), self.docs.contains_key(id)) {
+                        (None, false) => true,
+                        (Some(Value::Int(v)), true) => *v == version,
+                        _ => false,
+                    };
+                    if !ok {
+                        return (false, format!("Conflict: readers/{id} changed."));
+                    }
+                }
+                for op in ops {
+                    let id = text_of(op, "path")
+                        .strip_prefix("readers/")
+                        .unwrap()
+                        .to_string();
+                    let Some(Value::Obj(data)) = field(op, "data") else {
+                        panic!("no data")
+                    };
+                    let doc = self.docs.entry(id.clone()).or_insert_with(|| obj(vec![]));
+                    let Value::Obj(d) = doc else { panic!() };
+                    for (k, v) in data {
+                        d.insert(k.clone(), v.clone());
+                    }
+                    *self.versions.entry(id).or_insert(1) += 1;
+                }
+                format!(r#"{{"ok":true,"count":{}}}"#, ops.len())
             }
             other => panic!("the adapter asked for {other}"),
         };
@@ -1698,6 +1746,26 @@ impl World {
         };
         req.insert("record".into(), record);
         let mut pages = Vec::new();
+        for _ in 0..50 {
+            let lines = self.adapter_answer(&req);
+            let last = json::parse(lines.last().expect("an answer"), json::LIMITS).unwrap();
+            assert_eq!(field(&last, "ok"), Some(&Value::Bool(true)), "{lines:?}");
+            let cursor = field(&last, "cursor").cloned();
+            pages.push(lines);
+            match cursor {
+                Some(Value::Str(c)) => {
+                    req.insert("cursor".into(), s(&c));
+                }
+                _ => return pages,
+            }
+        }
+        panic!("too many pages")
+    }
+
+    /// Send one request to the adapter, acting as the agent for every round
+    /// it needs, and return the answer's lines.
+    fn adapter_answer(&mut self, req: &BTreeMap<String, Value>) -> Vec<String> {
+        let mut req = req.clone();
         let mut rounds: Vec<Value> = Vec::new();
         for _ in 0..50 {
             if !rounds.is_empty() {
@@ -1738,19 +1806,27 @@ impl World {
                 ]));
                 continue;
             }
-            assert_eq!(field(&last, "ok"), Some(&Value::Bool(true)), "{lines:?}");
-            let cursor = field(&last, "cursor").cloned();
-            pages.push(lines);
-            match cursor {
-                Some(Value::Str(c)) => {
-                    req.insert("cursor".into(), s(&c));
-                    req.remove("rounds");
-                    rounds.clear();
-                }
-                _ => return pages,
-            }
+            return lines;
         }
         panic!("too many rounds")
+    }
+
+    /// Send a restore of `rows` for `comments` and return the answer's lines.
+    fn restore(&mut self, rows: Vec<Value>) -> Vec<String> {
+        let record = json::parse(&self.record().expect("a record"), json::LIMITS).unwrap();
+        let Value::Obj(req) = obj(vec![
+            ("v", Value::Int(1)),
+            ("op", s("restore")),
+            ("site", s("reading-list")),
+            ("copy", s("claude")),
+            ("record", record),
+            ("collection", s("comments")),
+            ("key", s(&format!("sha256:{}", "ab".repeat(32)))),
+            ("rows", Value::Arr(rows)),
+        ]) else {
+            panic!()
+        };
+        self.adapter_answer(&req)
     }
 }
 
@@ -1813,5 +1889,157 @@ fn list_read_calls_no_asset_tool() {
     assert!(
         !pages.iter().flatten().any(|l| l.contains("list")),
         "{pages:?}"
+    );
+}
+
+/// A comment row as git holds it, from reader `reader` on the claude copy.
+fn git_row(reader: &str, id: &str) -> Value {
+    let host_id = format!("{reader}-{id}");
+    obj(vec![
+        ("author_id", s(reader)),
+        ("book", s("dune")),
+        ("created_at", s("2026-12-14T09:00:00Z")),
+        ("host", s("claude")),
+        ("host_id", s(&host_id)),
+        ("id", s(&format!("claude:{host_id}"))),
+        ("text", s("A made-up comment.")),
+    ])
+}
+
+fn writes(w: &World) -> Vec<String> {
+    w.host
+        .args
+        .iter()
+        .filter(|(t, _)| t == "db_write")
+        .map(|(_, a)| a.clone())
+        .collect()
+}
+
+#[test]
+fn restore_leaves_other_fields_of_the_document() {
+    let mut w = World::new("restore-other");
+    w.publish();
+    let other = obj(vec![(
+        "ratings",
+        Value::Arr(vec![obj(vec![("id", s("dune")), ("stars", Value::Int(4))])]),
+    )]);
+    w.host.docs.insert("u_a".into(), other);
+    w.host.versions.insert("u_a".into(), 7);
+    w.host.calls.clear();
+    let lines = w.restore(vec![
+        git_row("u_a", "c1"),
+        git_row("u_a", "c2"),
+        git_row("u_b", "c1"),
+    ]);
+    assert_eq!(
+        lines.last().unwrap(),
+        r#"{"ok":true,"restored":3}"#,
+        "{lines:?}"
+    );
+    let doc = json::to_string(&w.host.docs["u_a"]);
+    assert!(
+        doc.contains(r#""ratings":[{"id":"dune","stars":4}]"#),
+        "{doc}"
+    );
+    assert!(doc.contains(r#""comments":[{"book":"dune","created_at":"2026-12-14T09:00:00Z","id":"c1","text":"A made-up comment."},{"book":"dune","created_at":"2026-12-14T09:00:00Z","id":"c2""#), "{doc}");
+    let wr = writes(&w);
+    assert_eq!(wr.len(), 1);
+    assert!(wr[0].contains(r#""ifVersion":7"#), "{}", wr[0]);
+    assert!(wr[0].contains(r#""path":"readers/u_b""#), "{}", wr[0]);
+    // A pull reads the restored rows back with the ids git holds.
+    let pages = w.adapter_pages(
+        r#"{"v":1,"op":"pull","site":"reading-list","copy":"claude","collection":"comments","kind":"append","cursor":null}"#,
+    );
+    let all: Vec<&String> = pages.iter().flatten().collect();
+    for id in ["u_a-c1", "u_a-c2", "u_b-c1"] {
+        assert!(
+            all.iter().any(|l| l.contains(&format!(r#""id":"{id}""#))),
+            "{all:?}"
+        );
+    }
+}
+
+#[test]
+fn restore_refuses_reader_whose_list_exists() {
+    let mut w = World::new("restore-exists");
+    w.publish();
+    w.host.docs.insert("u_a".into(), reader_doc(&[]));
+    let lines = w.restore(vec![git_row("u_a", "c1"), git_row("u_b", "c1")]);
+    let end = lines.last().unwrap();
+    assert!(
+        end.contains(r#""ok":false"#) && end.contains("already has a comments list"),
+        "{end}"
+    );
+    assert!(writes(&w).is_empty());
+}
+
+#[test]
+fn restore_create_raced_by_reader_fails_closed() {
+    let mut w = World::new("restore-race");
+    w.publish();
+    w.host.race = Some("u_r".into());
+    let lines = w.restore(vec![git_row("u_r", "c1")]);
+    let end = lines.last().unwrap();
+    assert!(
+        end.contains(r#""ok":false"#) && end.contains("Conflict"),
+        "{end}"
+    );
+    // The reader's own empty document stays as they made it.
+    assert_eq!(json::to_string(&w.host.docs["u_r"]), "{}");
+}
+
+#[test]
+fn restore_of_51_readers_uses_two_batches() {
+    let mut w = World::new("restore-51");
+    w.publish();
+    let rows: Vec<Value> = (0..51)
+        .map(|i| git_row(&format!("u_{i:02}"), "c1"))
+        .collect();
+    let lines = w.restore(rows);
+    assert_eq!(
+        lines.last().unwrap(),
+        r#"{"ok":true,"restored":51}"#,
+        "{lines:?}"
+    );
+    let wr = writes(&w);
+    assert_eq!(wr.len(), 2);
+    assert_eq!(wr[0].matches(r#""op":"merge""#).count(), 50);
+    assert_eq!(wr[1].matches(r#""op":"merge""#).count(), 1);
+    let key = |a: &str| {
+        a.split(r#""idempotencyKey":""#)
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert_ne!(key(&wr[0]), key(&wr[1]));
+    assert_eq!(w.host.docs.len(), 51);
+}
+
+#[test]
+fn restore_reads_no_asset_and_writes_only_after_the_read() {
+    let mut w = World::new("restore-order");
+    w.publish();
+    w.host.calls.clear();
+    w.restore(vec![git_row("u_a", "c1")]);
+    let first_write = w.host.calls.iter().position(|c| c == "db_write").unwrap();
+    assert!(
+        w.host.calls[..first_write].iter().any(|c| c == "db_list"),
+        "{:?}",
+        w.host.calls
+    );
+    assert!(
+        w.host.calls.iter().all(|c| [
+            "get_artifact",
+            "list_files",
+            "read_declaration",
+            "db_list",
+            "db_write"
+        ]
+        .contains(&c.as_str())),
+        "{:?}",
+        w.host.calls
     );
 }

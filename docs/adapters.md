@@ -257,6 +257,7 @@ Each call names one of these operations. Its `args` holds `connector`, the argum
 | `read_artifact_files` | no | none | `Artifact` `read` with `url` and `paths` |
 | `read_artifact_declaration` | no | `read_declaration` | none |
 | `list_rows` | no | `db_list` | `ArtifactData` `list` |
+| `write_rows` | yes | `db_write` | none |
 | `declare_artifact_capabilities` | yes | `declare_capabilities` | none |
 | `publish_artifact` | yes | `publish_files` | `Artifact` `publish` |
 

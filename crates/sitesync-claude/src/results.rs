@@ -69,6 +69,8 @@ pub enum Doc {
         id: String,
         data: Option<BTreeMap<String, Value>>,
         too_large: bool,
+        /// The document's version, when the line gives a whole number.
+        version: Option<i64>,
     },
     /// A document line that is not a JSON object the strict reader accepts,
     /// such as one holding a fraction.
@@ -96,10 +98,15 @@ pub fn doc_of(v: &Value) -> Doc {
         Some(_) => return Doc::Unreadable(format!("document {id:?}: its data is not an object")),
     };
     let too_large = matches!(o.get("tooLarge"), Some(Value::Bool(true)));
+    let version = match o.get("version") {
+        Some(Value::Int(n)) => Some(*n),
+        _ => None,
+    };
     Doc::Read {
         id: id.clone(),
         data,
         too_large,
+        version,
     }
 }
 
