@@ -8,10 +8,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The most files a build folder may hold.
-pub const MAX_FILES: usize = 10_000;
-/// The most bytes a build folder may hold in all.
-pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// The most files a build folder may hold. The walk keeps only a list of
+/// paths, so this bounds a short list, not the files' contents.
+pub const MAX_FILES: usize = 100_000;
+/// The most bytes a build folder may hold in all: 1 GiB, at or above GitHub
+/// Pages' 1 GB published-site limit, so sitesync refuses no build that Pages
+/// or a ChatGPT Site would take. The walk reads one file at a time, so its
+/// memory grows with the largest file, not with this total.
+pub const MAX_BYTES: u64 = 1 << 30;
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

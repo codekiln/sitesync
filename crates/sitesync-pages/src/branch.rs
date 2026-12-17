@@ -15,6 +15,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+/// The most bytes [`digest_on_branch`] asks git for in one batch.
+const BATCH_BYTES: u64 = 64 << 20;
+
 pub const MARKER: &str = ".sitesync-digest";
 pub const ROOT_LIST: &str = ".sitesync-root";
 pub const NOJEKYLL: &str = ".nojekyll";
@@ -349,15 +352,25 @@ pub fn digest_on_branch(repo: &Repo, files: &[(String, Entry)]) -> Result<String
             ));
         }
     }
-    let shas: Vec<&str> = files.iter().map(|(_, e)| e.sha.as_str()).collect();
-    let blobs = read_blobs(repo, &shas)?;
-    Ok(digest_of_hashes(
-        files
-            .iter()
-            .zip(blobs)
-            .map(|((p, _), b)| (p.clone(), sha256(&b)))
-            .collect(),
-    ))
+    // Read the files in batches of at most BATCH_BYTES, so memory grows with
+    // one batch, or one file larger than a batch, not with the whole site.
+    let mut hashes = Vec::with_capacity(files.len());
+    let mut start = 0;
+    while start < files.len() {
+        let mut end = start + 1;
+        let mut size = files[start].1.size;
+        while end < files.len() && size + files[end].1.size <= BATCH_BYTES {
+            size += files[end].1.size;
+            end += 1;
+        }
+        let batch = &files[start..end];
+        let shas: Vec<&str> = batch.iter().map(|(_, e)| e.sha.as_str()).collect();
+        for ((p, _), b) in batch.iter().zip(read_blobs(repo, &shas)?) {
+            hashes.push((p.clone(), sha256(&b)));
+        }
+        start = end;
+    }
+    Ok(digest_of_hashes(hashes))
 }
 
 /// What `status` answers: the digest of the site's files, or `None` when

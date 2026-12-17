@@ -48,7 +48,7 @@ pub const WRITE_TOOLS: [&str; 5] = [
 pub fn describe() -> String {
     format!(
         r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai"],"checks_from":true}}"#,
-        publish::MAX_BYTES
+        sitesync_sdk::digest::MAX_BYTES
     )
 }
 

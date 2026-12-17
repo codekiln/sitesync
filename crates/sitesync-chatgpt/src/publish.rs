@@ -5,14 +5,11 @@ use crate::config::{valid_commit, valid_plugin_id};
 use crate::results::{opt_text, same_project, structured, text};
 use crate::site::{COMMIT_VAR, DIGEST_VAR, Deployment, Listed, read_deployment, read_env};
 use sitesync_agent_step::session::{Flow, Session, call};
-use sitesync_sdk::digest::{Sha256, digest_folder, hex, sha256};
+use sitesync_sdk::digest::{MAX_BYTES, Sha256, digest_folder, hex, sha256};
 use sitesync_sdk::json::{self, Value};
 use sitesync_sdk::protocol::{Call, MAX_ROUNDS, obj};
 use std::fs;
 use std::path::{Component, Path};
-
-/// The largest build the adapter publishes.
-pub const MAX_BYTES: u64 = 64 << 20;
 
 fn s(v: &str) -> Value {
     Value::Str(v.to_string())
