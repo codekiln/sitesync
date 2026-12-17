@@ -1686,3 +1686,132 @@ fn a_status_request_carries_the_build_it_is_compared_with() {
         "{ord}"
     );
 }
+
+impl World {
+    /// Send one request to the adapter as sitesync would, acting as the
+    /// agent for every round it needs. Returns each page's answer lines,
+    /// following the cursor to the last page.
+    fn adapter_pages(&mut self, request: &str) -> Vec<Vec<String>> {
+        let record = json::parse(&self.record().expect("a record"), json::LIMITS).unwrap();
+        let Value::Obj(mut req) = json::parse(request, json::LIMITS).unwrap() else {
+            panic!("the request is not an object")
+        };
+        req.insert("record".into(), record);
+        let mut pages = Vec::new();
+        let mut rounds: Vec<Value> = Vec::new();
+        for _ in 0..50 {
+            if !rounds.is_empty() {
+                req.insert("rounds".into(), Value::Arr(rounds.clone()));
+            }
+            let mut child = Command::new(adapter())
+                .env_clear()
+                .env("SITESYNC_CLAUDE_TITLE", TITLE)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            {
+                use std::io::Write;
+                let mut stdin = child.stdin.take().unwrap();
+                writeln!(stdin, "{}", json::to_string(&Value::Obj(req.clone()))).unwrap();
+            }
+            let out = child.wait_with_output().unwrap();
+            let lines: Vec<String> = String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            let last = json::parse(lines.last().expect("an answer"), json::LIMITS).unwrap();
+            if let Some(Value::Arr(calls)) = field(&last, "needs") {
+                let results = calls
+                    .iter()
+                    .map(|c| {
+                        let (ok, output) = self
+                            .host
+                            .operation(text_of(c, "tool"), field(c, "args").unwrap());
+                        obj(vec![("ok", Value::Bool(ok)), ("output", s(&output))])
+                    })
+                    .collect();
+                rounds.push(obj(vec![
+                    ("calls", Value::Arr(calls.clone())),
+                    ("results", Value::Arr(results)),
+                ]));
+                continue;
+            }
+            assert_eq!(field(&last, "ok"), Some(&Value::Bool(true)), "{lines:?}");
+            let cursor = field(&last, "cursor").cloned();
+            pages.push(lines);
+            match cursor {
+                Some(Value::Str(c)) => {
+                    req.insert("cursor".into(), s(&c));
+                    req.remove("rounds");
+                    rounds.clear();
+                }
+                _ => return pages,
+            }
+        }
+        panic!("too many rounds")
+    }
+}
+
+#[test]
+fn list_read_calls_no_asset_tool() {
+    let mut w = World::new("list-read");
+    w.publish();
+    // Eleven documents, so the read takes two pages of ten.
+    w.host.docs.insert("u_empty".into(), reader_doc(&[]));
+    w.host
+        .docs
+        .insert("u_one".into(), reader_doc(&[("c1", "dune", "Good")]));
+    w.host.docs.insert(
+        "u_rater".into(),
+        obj(vec![(
+            "ratings",
+            Value::Arr(vec![obj(vec![
+                ("id", s("dune")),
+                ("book", s("dune")),
+                ("stars", Value::Int(4)),
+            ])]),
+        )]),
+    );
+    for i in 0..8 {
+        w.host.docs.insert(
+            format!("u_z{i}"),
+            reader_doc(&[("c1", "dune", &format!("Comment {i}"))]),
+        );
+    }
+    w.host.calls.clear();
+    let pages = w.adapter_pages(
+        r#"{"v":1,"op":"pull","site":"reading-list","copy":"claude","collection":"comments","kind":"append","cursor":null,"lists":true}"#,
+    );
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    let all: Vec<&String> = pages.iter().flatten().collect();
+    let lists: Vec<&&String> = all.iter().filter(|l| l.starts_with(r#"{"list""#)).collect();
+    assert_eq!(lists.len(), 10, "every reader but the rater: {lists:?}");
+    assert!(all.contains(&&r#"{"list":{"author":"u_empty"}}"#.to_string()));
+    assert!(!all.iter().any(|l| l.contains("u_rater")), "{all:?}");
+    assert_eq!(all.iter().filter(|l| l.starts_with(r#"{"row""#)).count(), 9);
+    // Only the last page says lists, and the read is complete.
+    assert!(!pages[0].last().unwrap().contains("lists"), "{pages:?}");
+    let end = pages[1].last().unwrap();
+    assert!(
+        end.contains(r#""lists":true"#) && end.contains(r#""complete":true"#),
+        "{end}"
+    );
+    assert!(
+        w.host.calls.iter().all(
+            |c| ["get_artifact", "list_files", "read_declaration", "db_list"].contains(&c.as_str())
+        ),
+        "{:?}",
+        w.host.calls
+    );
+
+    // The same pull without lists answers rows alone.
+    let pages = w.adapter_pages(
+        r#"{"v":1,"op":"pull","site":"reading-list","copy":"claude","collection":"comments","kind":"append","cursor":null}"#,
+    );
+    assert!(
+        !pages.iter().flatten().any(|l| l.contains("list")),
+        "{pages:?}"
+    );
+}
