@@ -12,6 +12,7 @@ use crate::digest::{Build, digest_folder, hex, sha256};
 use crate::git::Git;
 use crate::json::{self, Value};
 use crate::manifest::{Access, Entry, Reach};
+use crate::merge::Row;
 use crate::protocol::{Answer, Describe, Live, obj, valid_digest};
 use crate::record::{self, Record, valid_commit};
 use crate::site::{Site, quoted};
@@ -217,6 +218,119 @@ pub struct Plan {
     pub steps: Vec<Step>,
     /// For information: the collections a pull from each copy would read.
     pub pulls: Vec<(String, Vec<String>)>,
+    /// The restore steps `plan --restore` planned; empty in a publish plan.
+    pub restores: Vec<RestoreStep>,
+    /// For information: what `plan --restore` left out, one line each.
+    pub restore_notes: Vec<String>,
+}
+
+/// One collection to restore to a copy's host, as `plan --restore` planned
+/// it from git's rows and one list read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreStep {
+    pub copy: String,
+    /// The adapter program's path, for the reader of the plan.
+    pub adapter: String,
+    pub collection: String,
+    /// The copy record's address and host id when the plan was made.
+    pub address: String,
+    pub host_id: String,
+    /// `sha256:` and the planner's digest of the rows the host held and the
+    /// readers whose list existed.
+    pub digest: String,
+    /// The ids of the rows the host held, sorted.
+    pub held: Vec<String>,
+    /// The readers whose list of the collection existed on the host, sorted.
+    pub lists: Vec<String>,
+    /// The rows to write, exactly as git holds them, sorted by id.
+    pub rows: Vec<Row>,
+}
+
+fn strs(v: &[String]) -> Value {
+    Value::Arr(v.iter().map(|x| Value::Str(x.clone())).collect())
+}
+
+impl RestoreStep {
+    fn to_value(&self) -> Value {
+        obj([
+            ("copy", Value::Str(self.copy.clone())),
+            ("adapter", Value::Str(self.adapter.clone())),
+            ("collection", Value::Str(self.collection.clone())),
+            ("address", Value::Str(self.address.clone())),
+            ("host_id", Value::Str(self.host_id.clone())),
+            ("digest", Value::Str(self.digest.clone())),
+            ("held", strs(&self.held)),
+            ("lists", strs(&self.lists)),
+            (
+                "rows",
+                Value::Arr(self.rows.iter().map(|r| Value::Obj(r.clone())).collect()),
+            ),
+        ])
+    }
+
+    fn from_value(v: &Value) -> Result<RestoreStep, String> {
+        let Value::Obj(o) = v else {
+            return Err("a restore step is not an object".into());
+        };
+        let keys = [
+            "copy",
+            "adapter",
+            "collection",
+            "address",
+            "host_id",
+            "digest",
+            "held",
+            "lists",
+            "rows",
+        ];
+        if o.len() != keys.len() || keys.iter().any(|k| !o.contains_key(*k)) {
+            return Err(format!(
+                "a restore step must hold exactly {}",
+                keys.join(", ")
+            ));
+        }
+        let s = |k: &str| match &o[k] {
+            Value::Str(s) => Ok(s.clone()),
+            _ => Err(format!("a restore step's {k} is not text")),
+        };
+        let list = |k: &str| match &o[k] {
+            Value::Arr(a) => a
+                .iter()
+                .map(|x| match x {
+                    Value::Str(s) => Ok(s.clone()),
+                    _ => Err(format!(
+                        "a restore step's {k} holds something other than text"
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>(),
+            _ => Err(format!("a restore step's {k} is not a list")),
+        };
+        let digest = s("digest")?;
+        if !valid_digest(&digest) {
+            return Err("a restore step's digest is not a digest".into());
+        }
+        let Value::Arr(rows) = &o["rows"] else {
+            return Err("a restore step's rows is not a list".into());
+        };
+        let rows = rows
+            .iter()
+            .map(|r| match r {
+                Value::Obj(r) => Ok(r.clone()),
+                _ => Err("a restore step's row is not an object".to_string()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(RestoreStep {
+            copy: s("copy")?,
+            adapter: s("adapter")?,
+            collection: s("collection")?,
+            address: s("address")?,
+            host_id: s("host_id")?,
+            digest,
+            held: list("held")?,
+            lists: list("lists")?,
+            rows,
+        })
+    }
 }
 
 impl Step {
@@ -276,7 +390,7 @@ impl Step {
 
 impl Plan {
     pub fn to_value(&self) -> Value {
-        obj([
+        let mut v = obj([
             ("v", Value::Int(1)),
             ("site", Value::Str(self.site.clone())),
             ("commit", Value::Str(self.commit.clone())),
@@ -303,14 +417,35 @@ impl Plan {
                         .collect(),
                 ),
             ),
-        ])
+        ]);
+        // A publish plan keeps the keys it always had.
+        if let Value::Obj(o) = &mut v {
+            if !self.restores.is_empty() {
+                o.insert(
+                    "restores".into(),
+                    Value::Arr(self.restores.iter().map(RestoreStep::to_value).collect()),
+                );
+            }
+            if !self.restore_notes.is_empty() {
+                o.insert("restore_notes".into(), strs(&self.restore_notes));
+            }
+        }
+        v
     }
 
     pub fn from_value(v: &Value) -> Result<Plan, String> {
         let Value::Obj(o) = v else {
             return Err("the plan is not an object".into());
         };
-        let keys = ["v", "site", "commit", "steps", "pulls"];
+        let keys = [
+            "v",
+            "site",
+            "commit",
+            "steps",
+            "pulls",
+            "restores",
+            "restore_notes",
+        ];
         if let Some(k) = o.keys().find(|k| !keys.contains(&k.as_str())) {
             return Err(format!("the plan has the unknown key {}", quoted(k)));
         }
@@ -347,11 +482,34 @@ impl Plan {
                 }
             }
         }
+        let restores = match o.get("restores") {
+            None => Vec::new(),
+            Some(Value::Arr(r)) => r
+                .iter()
+                .map(RestoreStep::from_value)
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => return Err("the plan's restores is not a list".into()),
+        };
+        let restore_notes = match o.get("restore_notes") {
+            None => Vec::new(),
+            Some(Value::Arr(n)) => n
+                .iter()
+                .map(|x| match x {
+                    Value::Str(s) => Ok(s.clone()),
+                    _ => {
+                        Err("the plan's restore_notes holds something other than text".to_string())
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => return Err("the plan's restore_notes is not a list".into()),
+        };
         Ok(Plan {
             site: site.clone(),
             commit: commit.clone(),
             steps,
             pulls,
+            restores,
+            restore_notes,
         })
     }
 }
@@ -396,7 +554,7 @@ fn status_of(answer: Answer) -> Result<Option<Live>, String> {
     }
 }
 
-fn refuse_changes(git: &Git, allowed: &[String]) -> Result<(), String> {
+pub(crate) fn refuse_changes(git: &Git, allowed: &[String]) -> Result<(), String> {
     let changed: Vec<String> = git
         .changes()?
         .into_iter()
@@ -416,13 +574,13 @@ fn refuse_changes(git: &Git, allowed: &[String]) -> Result<(), String> {
     }
 }
 
-fn head(git: &Git) -> Result<String, String> {
+pub(crate) fn head(git: &Git) -> Result<String, String> {
     git.head()?
         .ok_or_else(|| "the checkout has no commit yet".to_string())
 }
 
 /// Write `text` to `path` through a temporary file beside it.
-fn write_file(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_file(path: &Path, text: &str) -> Result<(), String> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -591,6 +749,8 @@ pub fn plan(
         commit,
         steps,
         pulls,
+        restores: Vec::new(),
+        restore_notes: Vec::new(),
     };
     let mut text = json::to_string(&plan.to_value());
     text.push('\n');
@@ -641,6 +801,12 @@ pub fn check_apply(
                 quoted(&s.copy)
             ));
         }
+    }
+    if !plan.restores.is_empty() {
+        return Err(
+            "the plan holds restore steps, and this version of apply does not run them yet; nothing was written"
+                .into(),
+        );
     }
     let top = fs::canonicalize(git.toplevel()?).map_err(|e| e.to_string())?;
     let here = fs::canonicalize(&site.dir).map_err(|e| e.to_string())?;

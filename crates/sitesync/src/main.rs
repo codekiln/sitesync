@@ -7,6 +7,7 @@ use sitesync_sdk::git::Git;
 use sitesync_sdk::json::{self, Value};
 use sitesync_sdk::manifest::{Kind, Reach};
 use sitesync_sdk::publish::{self, Plan, StepOp};
+use sitesync_sdk::restore_plan;
 use sitesync_sdk::site::{self, PullFrom, PullReport, Site, quoted};
 use sitesync_sdk::sync::{self, AdapterPull, AdapterPullReport, ResumeDone};
 use sitesync_sdk::text::printable;
@@ -109,12 +110,15 @@ const PLAN_HELP: &str = "\
 List the copies whose host does not show their build
 
 Usage: sitesync plan [SITE] [--copy <COPY>]... [--out <FILE>] [--detailed-exitcode]
+       sitesync plan [SITE] --restore <COPY> [--out <FILE>] [--detailed-exitcode]
 
 Arguments:
   [SITE]  The site folder [default: .]
 
 Options:
   --copy <COPY>              Plan only this copy; give it once per copy [default: every copy]
+  --restore <COPY>           Plan putting back the rows git holds from COPY that its
+                             host lost, in place of publishing
   --out <FILE>               Where to write the plan [default: plan.json in the state folder,
                              SITE/.sitesync/ or --state DIR]
   --detailed-exitcode        Exit 3 when the plan has steps
@@ -137,7 +141,15 @@ Under each publish, plan prints the host abilities the copy will be
 granted, with every connector server and tool; apply grants exactly those.
 plan refuses a copy whose adapter does not serve a feature the manifest
 gives it as use, and a copy that uses a feature whose build lacks
-sitesync.json byte for byte.";
+sitesync.json byte for byte.
+
+With --restore COPY, plan reads each collection readers write on COPY
+through its adapter, which must say restore, and plans a restore step for
+each collection where git holds every row the host holds. A step lists the
+rows git holds from COPY that the host lacks, leaving out every reader
+whose list exists on the host and every row without an author id. plan
+prints COPY's record address and host id, then every row each step would
+write, and why it planned nothing for a collection.";
 
 const APPLY_HELP: &str = "\
 Publish the copies a plan lists, through their adapters
@@ -413,6 +425,67 @@ fn print_plan(site: &Site, p: &Plan, out: &Path) {
     }
 }
 
+/// A row's printed form: its id, author id and time, then its fields.
+fn restore_row_line(row: &sitesync_sdk::merge::Row) -> String {
+    let s = |k: &str| match row.get(k) {
+        Some(Value::Str(v)) => v.clone(),
+        _ => "-".to_string(),
+    };
+    let fields: BTreeMap<String, Value> = row
+        .iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "id" | "host" | "host_id" | "author_id" | "created_at"
+            )
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    format!(
+        "  {} author {} time {}: {}",
+        s("id"),
+        s("author_id"),
+        s("created_at"),
+        json::to_string(&Value::Obj(fields))
+    )
+}
+
+fn print_restore_plan(p: &Plan, out: &Path) {
+    if let Some(first) = p.restores.first() {
+        println!(
+            "{}: record address {} host_id {}",
+            first.copy,
+            printable(&first.address),
+            printable(&first.host_id)
+        );
+    }
+    for r in &p.restores {
+        println!(
+            "{}: restore {}, {} rows (adapter {})",
+            r.copy,
+            r.collection,
+            r.rows.len(),
+            printable(&r.adapter)
+        );
+        for row in &r.rows {
+            println!("{}", printable(&restore_row_line(row)));
+        }
+    }
+    for n in &p.restore_notes {
+        println!("{}", printable(n));
+    }
+    if p.restores.is_empty() {
+        println!("plan {}: nothing to restore", p.site);
+    } else {
+        println!(
+            "plan {}: {} restore steps; wrote {}",
+            p.site,
+            p.restores.len(),
+            out.display()
+        );
+    }
+}
+
 fn print_apply(r: &publish::ApplyReport) {
     for l in &r.lines {
         println!("{}", printable(l));
@@ -520,21 +593,32 @@ fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
     })
 }
 
-fn plan(
-    dir: &Path,
-    out: Option<PathBuf>,
-    detailed: bool,
-    only: &[String],
-    opts: &AdapterOpts,
-) -> Result<Done, String> {
+fn plan(a: &PlanArgs, opts: &AdapterOpts) -> Result<Done, String> {
+    let dir = &a.dir;
     let s = open_site(dir, opts)?;
     let adapters = load_adapters(dir, opts)?;
     let git = git_for(dir, Some(&adapters));
-    let out = match out {
-        Some(o) => o,
+    let out = match &a.out {
+        Some(o) => o.clone(),
         None => publish::default_plan_path(&s)?,
     };
+    let (detailed, only) = (a.detailed, &a.only);
     let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
+    if let Some(copy) = &a.restore {
+        return Ok(
+            match stopped(restore_plan::plan(&mut ctx, &git, &out, copy, None))? {
+                Ok(r) => {
+                    print_restore_plan(&r.plan, &r.out);
+                    if detailed && !r.plan.restores.is_empty() {
+                        Done::Steps
+                    } else {
+                        Done::Ok
+                    }
+                }
+                Err(d) => d,
+            },
+        );
+    }
     Ok(
         match stopped(publish::plan(&mut ctx, &git, &out, only, None))? {
             Ok((p, out)) => {
@@ -623,6 +707,10 @@ fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Res
                 print_plan(&s, &p, &out);
                 Done::Ok
             }
+            Ok(ResumeDone::RestorePlan(p, out)) => {
+                print_restore_plan(&p, &out);
+                Done::Ok
+            }
             Ok(ResumeDone::Apply(r)) => {
                 print_apply(&r);
                 Done::Ok
@@ -642,12 +730,20 @@ fn order_show(order: &Path) -> Result<Done, String> {
     Ok(Done::Ok)
 }
 
+struct PlanArgs {
+    dir: PathBuf,
+    out: Option<PathBuf>,
+    detailed: bool,
+    only: Vec<String>,
+    restore: Option<String>,
+}
+
 enum Run {
     Help(&'static str),
     Check(PathBuf, bool, AdapterOpts),
     OrderShow(PathBuf),
     Pull(PullArgs, AdapterOpts),
-    Plan(PathBuf, Option<PathBuf>, bool, Vec<String>, AdapterOpts),
+    Plan(PlanArgs, AdapterOpts),
     Apply(PathBuf, PathBuf, Option<String>, AdapterOpts),
     Result(PathBuf, String, Option<PathBuf>, bool),
     Resume(PathBuf, Option<String>, AdapterOpts),
@@ -694,6 +790,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
     let mut allow_large_files = false;
     let mut used_adapters = false;
     let mut only: Vec<String> = Vec::new();
+    let mut restore: Option<String> = None;
     let mut state: Option<PathBuf> = None;
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or(format!("{a} needs a value"));
@@ -709,6 +806,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
             "--out" if c == "plan" => out = Some(PathBuf::from(val()?)),
             "--detailed-exitcode" if c == "plan" => detailed = true,
             "--copy" if c == "plan" => only.push(val()?),
+            "--restore" if c == "plan" => restore = Some(val()?),
             "--failed" if c == "result" => failed = true,
             "--state" if adapter_cmd => state = Some(PathBuf::from(val()?)),
             "--adapters" if adapter_cmd => {
@@ -761,7 +859,21 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
                 1 => positional.remove(0),
                 _ => return Err(format!("plan takes one site folder\n\n{usage}")),
             };
-            Ok(Run::Plan(dir, out, detailed, only, opts))
+            if restore.is_some() && !only.is_empty() {
+                return Err(format!(
+                    "plan takes --restore or --copy, not both\n\n{usage}"
+                ));
+            }
+            Ok(Run::Plan(
+                PlanArgs {
+                    dir,
+                    out,
+                    detailed,
+                    only,
+                    restore,
+                },
+                opts,
+            ))
         }
         "apply" => match site_and(positional, "one plan file")? {
             (dir, Some(plan)) => Ok(Run::Apply(dir, plan, branch, opts)),
@@ -834,7 +946,7 @@ fn main() -> ExitCode {
         Run::Check(dir, adapters, opts) => check(&dir, adapters, &opts),
         Run::OrderShow(order) => order_show(&order),
         Run::Pull(a, opts) => pull(&a, &opts),
-        Run::Plan(dir, out, detailed, only, opts) => plan(&dir, out, detailed, &only, &opts),
+        Run::Plan(a, opts) => plan(&a, &opts),
         Run::Apply(dir, plan_file, branch, opts) => {
             apply(&dir, &plan_file, branch.as_deref(), &opts)
         }

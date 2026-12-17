@@ -3441,3 +3441,231 @@ fn rows_file_for_image_collection_is_refused() {
     nothing_written(&t);
     assert!(t.requests().is_empty(), "{:?}", t.requests());
 }
+
+// ---------- plan --restore ----------
+
+const DESCRIBE_RESTORE: &str = r#"{"ok":true,"versions":[1],"publish":"files","access":["write","form"],"agent":true,"restore":true,"limits":{"bytes":20971520}}"#;
+
+/// A checkout where `claude` has a record and git holds rows pulled from
+/// `claude`, from `chatgpt` and written in git.
+fn restorable(name: &str) -> T {
+    let t = T::new(name);
+    fs::create_dir_all(t.site.join("records")).unwrap();
+    fs::write(
+        t.site.join("records/claude.json"),
+        format!(
+            r#"{{"address":"https://example.test/claude","commit":"{}","copy":"claude","digest":"sha256:{}","host_id":"claude-1","site":"reading-list","v":1}}"#,
+            "0".repeat(40),
+            "1".repeat(64)
+        ),
+    )
+    .unwrap();
+    let comment = |host: &str, hid: &str, author: &str, text: &str| {
+        format!(
+            r#"{{"author_id":"{author}","book":"dune","created_at":"2026-12-14T15:04:05Z","host":"{host}","host_id":"{hid}","id":"{host}:{hid}","text":"{text}"}}"#
+        )
+    };
+    fs::write(
+        t.site.join("data/comments.jsonl"),
+        [
+            comment("chatgpt", "u3-c1", "u3", "From the other copy."),
+            comment("claude", "u1-c1", "u1", "Still on the host."),
+            comment("claude", "u2-c1", "u2", "Lost one."),
+            comment("claude", "u2-c2", "u2", "Lost two."),
+            comment("git", "g1", "u9", "Written in git."),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .unwrap();
+    fs::write(
+        t.site.join("data/ratings.jsonl"),
+        r#"{"author_id":"u1","book":"dune","host":"claude","host_id":"u1-dune","id":"claude:u1-dune","stars":4}"#
+            .to_string()
+            + "\n",
+    )
+    .unwrap();
+    t.commit("rows and a record");
+    t
+}
+
+/// The list reads of `comments` and `ratings` on `claude`: the host holds
+/// one comment of `u1`, whose list exists, and no rating.
+fn list_rules() -> Vec<Value> {
+    vec![
+        rule(
+            r#"{"op":"pull","copy":"claude","collection":"comments","lists":true}"#,
+            &[
+                r#"{"row":{"id":"u1-c1","at":"2026-12-14T15:04:05Z","author":{"id":"u1"},"fields":{"book":"dune","text":"Still on the host."}}}"#,
+                r#"{"list":{"author":"u1"}}"#,
+                r#"{"ok":true,"cursor":null,"complete":true,"lists":true}"#,
+            ],
+        ),
+        rule(
+            r#"{"op":"pull","copy":"claude","collection":"ratings","lists":true}"#,
+            &[r#"{"ok":true,"cursor":null,"complete":true,"lists":true}"#],
+        ),
+    ]
+}
+
+fn with_restore(mut rules: Vec<Value>) -> Vec<Value> {
+    rules.insert(0, rule(r#"{"op":"describe"}"#, &[DESCRIBE_RESTORE]));
+    rules
+}
+
+#[test]
+fn restore_refuses_adapter_without_restore() {
+    let t = restorable("restore-no-restore");
+    t.script(list_rules());
+    let o = t.with(&["plan", "--restore", "claude"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("does not say restore"), "{}", out(&o));
+    assert!(t.requests().is_empty(), "{:?}", t.requests());
+    assert!(!t.plan_file().exists());
+}
+
+#[test]
+fn restore_plan_prints_every_row() {
+    let t = restorable("restore-prints");
+    t.script(with_restore(list_rules()));
+    let o = t.with(&["plan", "--restore", "claude", "--detailed-exitcode"]);
+    assert_eq!(code(&o), 3, "{}", out(&o));
+    let text = out(&o);
+    assert!(
+        text.contains("claude: record address https://example.test/claude host_id claude-1"),
+        "{text}"
+    );
+    for line in [
+        r#"  claude:u2-c1 author u2 time 2026-12-14T15:04:05Z: {"book":"dune","text":"Lost one."}"#,
+        r#"  claude:u2-c2 author u2 time 2026-12-14T15:04:05Z: {"book":"dune","text":"Lost two."}"#,
+        r#"  claude:u1-dune author u1 time -: {"book":"dune","stars":4}"#,
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    for absent in ["claude:u1-c1 ", "chatgpt:", "git:g1"] {
+        assert!(!text.contains(absent), "{absent}\n{text}");
+    }
+    // Every request was a list read with no have.
+    let reqs = t.requests();
+    assert_eq!(reqs.len(), 2, "{reqs:?}");
+    for r in &reqs {
+        assert_eq!(get(r, "lists"), "true");
+        assert_eq!(get(r, "have"), "");
+    }
+    let plan = parse(&fs::read_to_string(t.plan_file()).unwrap());
+    let Value::Obj(p) = &plan else { panic!() };
+    let Some(Value::Arr(steps)) = p.get("restores") else {
+        panic!("{plan:?}")
+    };
+    assert_eq!(steps.len(), 2);
+    assert_eq!(get(&steps[0], "host_id"), "claude-1");
+    assert_eq!(get(&steps[0], "held"), r#"["claude:u1-c1"]"#);
+    assert_eq!(get(&steps[0], "lists"), r#"["u1"]"#);
+}
+
+#[test]
+fn restore_plan_skips_a_collection_whose_host_holds_a_row_git_lacks() {
+    let t = restorable("restore-new-row");
+    let mut rules = list_rules();
+    rules[0] = rule(
+        r#"{"op":"pull","copy":"claude","collection":"comments","lists":true}"#,
+        &[
+            r#"{"row":{"id":"u1-c9","author":{"id":"u1"},"fields":{"book":"dune","text":"New."}}}"#,
+            r#"{"list":{"author":"u1"}}"#,
+            r#"{"ok":true,"cursor":null,"complete":true,"lists":true}"#,
+        ],
+    );
+    t.script(with_restore(rules));
+    let o = t.with(&["plan", "--restore", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(
+        out(&o).contains(
+            "comments: nothing planned: the host holds claude:u1-c9, which git lacks; pull first"
+        ),
+        "{}",
+        out(&o)
+    );
+    assert!(!out(&o).contains("Lost one."), "{}", out(&o));
+}
+
+#[test]
+fn repeated_list_author_across_pages_is_refused() {
+    let t = restorable("restore-repeated-author");
+    let mut rules = vec![
+        rule(
+            r#"{"op":"pull","copy":"claude","collection":"comments","lists":true,"cursor":null}"#,
+            &[
+                r#"{"list":{"author":"u1"}}"#,
+                r#"{"ok":true,"cursor":"p2"}"#,
+            ],
+        ),
+        rule(
+            r#"{"op":"pull","copy":"claude","collection":"comments","lists":true,"cursor":"p2"}"#,
+            &[
+                r#"{"list":{"author":"u1"}}"#,
+                r#"{"ok":true,"cursor":null,"complete":true,"lists":true}"#,
+            ],
+        ),
+    ];
+    rules.extend(list_rules().into_iter().skip(1));
+    t.script(with_restore(rules));
+    let o = t.with(&["plan", "--restore", "claude"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("names reader"), "{}", out(&o));
+    assert!(!t.plan_file().exists());
+}
+
+#[test]
+fn restore_plan_refuses_a_copy_without_a_record() {
+    let t = restorable("restore-no-record");
+    fs::remove_file(t.site.join("records/claude.json")).unwrap();
+    t.commit("no record");
+    t.script(with_restore(list_rules()));
+    let o = t.with(&["plan", "--restore", "claude"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("has no record"), "{}", out(&o));
+    assert!(t.requests().is_empty(), "{:?}", t.requests());
+}
+
+#[test]
+fn restore_plan_continues_after_the_agent_step() {
+    let t = restorable("restore-agent");
+    let mut rules = list_rules();
+    for r in rules.iter_mut() {
+        *r = set(r.clone(), "round", Value::Int(1));
+    }
+    rules.insert(
+        0,
+        set(
+            rule(
+                r#"{"op":"pull","copy":"claude","lists":true}"#,
+                &[r#"{"ok":true,"needs":[{"tool":"db_list","args":{}}]}"#],
+            ),
+            "round",
+            Value::Int(0),
+        ),
+    );
+    t.script(with_restore(rules));
+    let o = t.with(&["plan", "--restore", "claude"]);
+    let order = order_of(&o);
+    assert_eq!(code(&save(&t, &order, 1, "{}")), 0);
+    let o = t.with(&["resume", &order]);
+    let order = order_of(&o);
+    assert_eq!(code(&save(&t, &order, 1, "{}")), 0);
+    let o = t.with(&["resume", &order]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains("claude:u2-c2 author u2"), "{}", out(&o));
+    assert!(out(&o).contains("2 restore steps"), "{}", out(&o));
+}
+
+#[test]
+fn apply_refuses_a_plan_with_restore_steps_for_now() {
+    let t = restorable("restore-apply");
+    t.script(with_restore(list_rules()));
+    assert_eq!(code(&t.with(&["plan", "--restore", "claude"])), 0);
+    t.clear_log();
+    let o = apply(&t);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("restore steps"), "{}", out(&o));
+    assert!(t.requests().is_empty(), "{:?}", t.requests());
+}
