@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+#MISE description="Tag the version in Cargo.toml on origin/main, push the tag, wait for the release workflow and check the release it publishes"
+# Usage: mise run release:tag
+# Run it after the release pull request from `mise run release:prepare` has
+# merged. See docs/releases.md.
+set -euo pipefail
+
+die() { printf 'release:tag: %s\n' "$*" >&2; exit 1; }
+
+git fetch --quiet --tags origin
+
+branch="$(git symbolic-ref --quiet --short HEAD || true)"
+[[ $branch == main ]] || die "check out main first; HEAD is on ${branch:-a detached commit}"
+local_main="$(git rev-parse main)"
+remote_main="$(git rev-parse origin/main)"
+if [[ $local_main != "$remote_main" ]]; then
+  behind="$(git rev-list --count main..origin/main)"
+  ahead="$(git rev-list --count origin/main..main)"
+  die "local main differs from origin/main: $behind commit(s) behind and $ahead ahead; run git pull --ff-only, or push your commits through a pull request"
+fi
+if [[ -n $(git status --porcelain) ]]; then
+  git status --short >&2
+  die "the working tree has changes; commit or set them aside first"
+fi
+
+version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml)"
+[[ -n $version ]] || die "found no version under [workspace.package] in Cargo.toml"
+tag="v$version"
+repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" ||
+  die "gh cannot name the GitHub repository of origin; run gh auth status"
+
+if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
+  printf 'release:tag: %s already exists on %s; creating no tag, checking its release\n' \
+    "$tag" "$(git rev-parse --short "$tag^{commit}")"
+else
+  git tag -a "$tag" -m "$tag" "$local_main"
+  # A tag pushed with git sends the push event the release workflow listens for.
+  git push origin "refs/tags/$tag"
+  printf 'release:tag: pushed %s on %s\n' "$tag" "$(git rev-parse --short "$local_main")"
+fi
+
+
+# The run for a tag push lists the tag as its branch.
+run_id=""
+for _ in $(seq 60); do
+  run_id="$(gh run list --repo "$repo" --workflow release.yml --event push --branch "$tag" \
+    --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+  [[ -n $run_id ]] && break
+  sleep 10
+done
+[[ -n $run_id ]] || die "no release workflow run for $tag appeared within ten minutes"
+printf 'release:tag: waiting for release workflow run %s\n' "$run_id"
+gh run watch "$run_id" --repo "$repo" --exit-status --interval 30 >/dev/null ||
+  die "release workflow run $run_id failed: gh run view $run_id --repo $repo --log-failed"
+
+# cargo-dist's host job can publish a release even when build jobs were
+# skipped, so compare the release with what `dist manifest` plans.
+expected="$(dist manifest --output-format=json --artifacts=all --no-local-paths --tag "$tag" |
+  node -e '
+    const m = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    for (const [name, a] of Object.entries(m.artifacts)) {
+      if (a.kind === "executable-zip") console.log(name + " " + a.checksum);
+    }')"
+[[ -n $expected ]] || die "dist manifest planned no archive for $tag"
+
+assets="$(gh api "repos/$repo/releases/tags/$tag" --jq '.assets[] | "\(.name) \(.digest // "")"')" ||
+  die "no GitHub Release for $tag"
+
+missing=0
+has() { awk -v n="$1" '$1 == n { found = 1 } END { exit !found }' <<<"$assets"; }
+report() { printf 'missing: %s\n' "$*" >&2; missing=$((missing + 1)); }
+while read -r archive checksum; do
+  has "$checksum" || report "$checksum"
+  if ! has "$archive"; then
+    report "$archive"
+    continue
+  fi
+  digest="$(awk -v n="$archive" '$1 == n { print $2 }' <<<"$assets")"
+  if [[ -z $digest ]]; then
+    report "GitHub's SHA-256 of $archive, needed to look up its attestation"
+    continue
+  fi
+  # GitHub lists attestations by the archive's SHA-256.
+  count="$(gh api "repos/$repo/attestations/$digest" --jq '.attestations | length' 2>/dev/null || echo 0)"
+  [[ $count -gt 0 ]] || report "attestation for $archive"
+done <<<"$expected"
+
+archives="$(wc -l <<<"$expected" | tr -d ' ')"
+((missing == 0)) || die "$tag is missing $missing item(s) listed above"
+printf 'release:tag: %s holds all %s archives, each with a checksum and an attestation\n' "$tag" "$archives"
