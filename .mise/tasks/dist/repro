@@ -9,7 +9,10 @@ set -euo pipefail
 repo="$(git rev-parse --show-toplevel)"
 git_dir="$(git rev-parse --absolute-git-dir)"
 target="${1:-$(rustc -vV | sed -n 's/^host: //p')}"
-work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sitesync-repro.XXXXXX")"
+tmp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+# rustc sees the real path, such as /private/var on macOS, so the remap
+# flags must name it.
+work="$(cd "$(mktemp -d "${tmp%/}/sitesync-repro.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$work"' EXIT
 
 # Two folders whose paths differ in name and length.
@@ -19,7 +22,9 @@ second="$work/second-build/b"
 build() {
   local dir="$1"
   mkdir -p "$dir"
-  git -C "$repo" archive --format=tar HEAD | tar -x -C "$dir"
+  # mise would refuse the copied mise.toml as untrusted; the build reads
+  # only Cargo's files and rust-toolchain.toml.
+  git -C "$repo" archive --format=tar HEAD | tar -x -C "$dir" --exclude=mise.toml --exclude=mise.lock
   # git archive leaves out .git, so the flags script reads the commit time
   # from this checkout's git folder.
   local env_lines

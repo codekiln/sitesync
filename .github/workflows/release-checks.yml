@@ -19,3 +19,5 @@ jobs:
       # Install the pinned toolchain once, before the checks run in parallel.
       - run: rustup toolchain install
       - run: mise run ci
+  repro:
+    uses: ./.github/workflows/repro.yml
