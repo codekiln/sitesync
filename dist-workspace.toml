@@ -1,0 +1,26 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+# The cargo-dist version the generated release workflow downloads.
+cargo-dist-version = "0.32.0"
+ci = "github"
+hosting = "github"
+# A person installs from the archive or with mise's github: backend.
+installers = []
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+# Attest where each archive was built, for `gh attestation verify`.
+github-attestations = true
+# CI already runs on pull requests; release builds run only for a tag.
+pr-run-mode = "skip"
+# No shared cache feeds a release build.
+cache-builds = false
+# Run every CI check before any release build.
+plan-jobs = ["./release-checks"]
+
+# Pin every action the generated release workflow uses to a commit.
+[dist.github-action-commits]
+"actions/checkout" = "d23441a48e516b6c34aea4fa41551a30e30af803" # v6.1.0
+"actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+"actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+"actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6" # v4.2.2

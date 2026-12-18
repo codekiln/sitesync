@@ -10,6 +10,10 @@ lefthook = "latest"
 rumdl = "latest"
 "npm:@fission-ai/openspec" = "latest"
 "npm:rulesync" = "latest"
+# Release tools, pinned so a release PR and a release build use the versions
+# the release tooling was checked with.
+release-plz = "0.3.169"
+cargo-dist = "0.32.0"
 
 # Install the git hooks whenever mise enters this checkout.
 [hooks]

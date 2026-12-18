@@ -4,7 +4,7 @@
 
 ## 2. Release build
 
-- [ ] 2.1 Pin `release-plz` and `cargo-dist` in `mise.toml`; add `dist-workspace.toml` with the five targets, `installers = []`, `github-attestations = true`, `pr-run-mode = "skip"`, `github-action-commits`, `cache-builds = false` and `plan-jobs = ["./release-checks"]`, the `release-checks` workflow running `rustup toolchain install` and `mise run ci`, and `[profile.dist]` in `Cargo.toml`; verified by `deps:check` passing
+- [x] 2.1 Pin `release-plz` and `cargo-dist` in `mise.toml`; add `dist-workspace.toml` with the five targets, `installers = []`, `github-attestations = true`, `pr-run-mode = "skip"`, `github-action-commits`, `cache-builds = false` and `plan-jobs = ["./release-checks"]`, the `release-checks` workflow running `rustup toolchain install` and `mise run ci`, and `[profile.dist]` in `Cargo.toml`; verified by `deps:check` passing
 - [ ] 2.2 List the shipped programs with cargo-dist's per-package `binaries` setting for `sitesync` and `sitesync-live`; verified by `dist plan` listing only the five programs for each target and `dist build` for the local target producing archives that hold no test program
 - [ ] 2.3 Add the build setup step that sets `RUSTFLAGS` with `--remap-path-prefix` and `SOURCE_DATE_EPOCH`, generate `.github/workflows/release.yml` with `dist generate`, and add `mise run dist:check` to `mise run ci`; verified by `dist:check` failing after a hand edit of `release.yml`
 - [ ] 2.4 Record in `docs/releases.md` which actions and downloads the generated workflow uses and their pins
