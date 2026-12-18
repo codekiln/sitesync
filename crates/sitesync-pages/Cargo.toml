@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 # The library for the strict JSON reader, SHA-256 and the protocol's
 # patterns; it adds nothing to the dependency tree.
-sitesync-sdk = { path = "../sitesync-sdk", version = "0.0.0" }
+sitesync-sdk = { path = "../sitesync-sdk" }
 
 [lints]
 workspace = true

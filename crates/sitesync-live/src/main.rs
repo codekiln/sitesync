@@ -25,6 +25,7 @@ Options:
   test      --hosts LIST  --keep  --full  --yes
   resume    ORDER
   teardown  --run RUN | --all
+  -V, --version  Print the version
 
 LIST is a comma-separated list of pages, claude and chatgpt. Every command
 keeps its state under $XDG_STATE_HOME/sitesync (~/.local/state/sitesync)
@@ -215,6 +216,10 @@ fn main_inner(args: Vec<String>) -> Result<u8, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("-V" | "--version")) {
+        println!("sitesync-live {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     match main_inner(args) {
         Ok(c) => ExitCode::from(c),
         Err(e) => {

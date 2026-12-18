@@ -9,6 +9,10 @@ use std::io::{Read, Write};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("-V" | "--version")) {
+        println!("sitesync-pages {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if args.first().map(String::as_str) == Some("digests") {
         match sitesync_pages::workflow::digests_command(&args[1..]) {
             Ok(out) => println!("{out}"),

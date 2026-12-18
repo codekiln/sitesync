@@ -4,21 +4,21 @@ version = 4
 
 [[package]]
 name = "sitesync"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "sitesync-sdk",
 ]
 
 [[package]]
 name = "sitesync-agent-step"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "sitesync-sdk",
 ]
 
 [[package]]
 name = "sitesync-chatgpt"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "sitesync-agent-step",
  "sitesync-sdk",
@@ -26,7 +26,7 @@ dependencies = [
 
 [[package]]
 name = "sitesync-claude"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "sitesync-agent-step",
  "sitesync-sdk",
@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "sitesync-live"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "sitesync-chatgpt",
  "sitesync-claude",
@@ -44,11 +44,11 @@ dependencies = [
 
 [[package]]
 name = "sitesync-pages"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "sitesync-sdk",
 ]
 
 [[package]]
 name = "sitesync-sdk"
-version = "0.0.0"
+version = "0.1.0"

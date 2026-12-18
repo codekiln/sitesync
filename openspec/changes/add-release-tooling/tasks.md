@@ -1,6 +1,6 @@
 ## 1. Versions and programs
 
-- [ ] 1.1 Set the workspace version to `0.1.0`, drop the `version` keys from the path dependencies between crates, and give `sitesync-pages`, `sitesync-claude`, `sitesync-chatgpt` and `sitesync-live` a `--version` that prints it; verified by a test per program that runs it with `--version`
+- [x] 1.1 Set the workspace version to `0.1.0`, drop the `version` keys from the path dependencies between crates, and give `sitesync-pages`, `sitesync-claude`, `sitesync-chatgpt` and `sitesync-live` a `--version` that prints it; verified by a test per program that runs it with `--version`
 
 ## 2. Release build
 
