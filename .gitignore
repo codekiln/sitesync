@@ -20,3 +20,5 @@ rulesync.local.jsonc
 
 # Site builds
 dist/
+# The mise tasks that check cargo-dist output
+!.mise/tasks/dist/
