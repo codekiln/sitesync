@@ -1,6 +1,72 @@
 # Releases
 
-A release of sitesync is a GitHub release with one archive per target, a SHA-256 checksum for each archive, and an attestation of where each archive was built. cargo-dist generates the workflow that builds them, `.github/workflows/release.yml`, and runs it only when a `v<version>` tag is pushed.
+A release of sitesync is a GitHub release with one archive for each program on each target, a SHA-256 checksum for each archive, and an attestation of where each archive was built. cargo-dist generates the workflow that builds them, `.github/workflows/release.yml`, and runs it only when a `v<version>` tag is pushed.
+
+Each archive holds one program, its licenses and the README. The archive is named for the program and the target, such as `sitesync-x86_64-unknown-linux-gnu.tar.xz` or `sitesync-pages-aarch64-apple-darwin.tar.xz`; the Windows archives are `.zip` files. The programs are `sitesync`, the adapters `sitesync-pages`, `sitesync-claude` and `sitesync-chatgpt`, and `sitesync-live`, which runs live tests in your own accounts. The targets are:
+
+| Target | System |
+| --- | --- |
+| `aarch64-apple-darwin` | macOS on Apple silicon |
+| `x86_64-apple-darwin` | macOS on Intel |
+| `x86_64-unknown-linux-gnu` | Linux on x86-64 |
+| `aarch64-unknown-linux-gnu` | Linux on ARM64 |
+| `x86_64-pc-windows-msvc` | Windows on x86-64 |
+
+## Install a release with mise
+
+To pin sitesync in a project, add it to the project's `mise.toml` with [mise's `github:` backend](https://mise.jdx.dev/dev-tools/backends/github.html). That backend installs one archive per tool, so each program gets its own name under `[tool_alias]`, pointing at this repository, and a `matching_regex` that picks its archive. mise picks the target for the machine it runs on:
+
+```toml
+[tool_alias]
+sitesync = "github:codekiln/sitesync"
+sitesync-pages = "github:codekiln/sitesync"
+sitesync-claude = "github:codekiln/sitesync"
+sitesync-chatgpt = "github:codekiln/sitesync"
+
+[tools.sitesync]
+version = "0.1.0"
+matching_regex = "^sitesync-(aarch64|x86_64)-"
+
+[tools.sitesync-pages]
+version = "0.1.0"
+matching_regex = "^sitesync-pages-"
+
+[tools.sitesync-claude]
+version = "0.1.0"
+matching_regex = "^sitesync-claude-"
+
+[tools.sitesync-chatgpt]
+version = "0.1.0"
+matching_regex = "^sitesync-chatgpt-"
+```
+
+Keep only the adapters for the hosts you publish to. `sitesync`'s pattern names the CPU so that it skips the adapters' archives, whose names also start with `sitesync-`. Run `mise install`, then `sitesync --version` prints `sitesync 0.1.0`. mise checks each download against the digest GitHub lists for it and against the archive's attestation before it installs the program.
+
+## Download and check an archive
+
+Download an archive and its checksum with the [GitHub CLI](https://cli.github.com/), for example the Linux x86-64 `sitesync` from release `v0.1.0`:
+
+```sh
+gh release download v0.1.0 --repo codekiln/sitesync \
+  --pattern 'sitesync-x86_64-unknown-linux-gnu.tar.xz*'
+sha256sum --check sitesync-x86_64-unknown-linux-gnu.tar.xz.sha256
+gh attestation verify sitesync-x86_64-unknown-linux-gnu.tar.xz --repo codekiln/sitesync
+tar -xf sitesync-x86_64-unknown-linux-gnu.tar.xz
+```
+
+On macOS, use `shasum -a 256 --check` in place of `sha256sum --check`. Each release also holds `sha256.sum`, which lists the checksum of every archive in it.
+
+`sha256sum --check` shows that the archive matches the checksum the release lists. `gh attestation verify` shows that GitHub Actions built the archive from this repository, at the tagged commit, in the release workflow. An attestation says where an archive was built. It says nothing about who reviewed the source; for that, read the commits between two release tags.
+
+## Cut a release
+
+The maintainer cuts a release from an up-to-date `main` with no uncommitted changes. Both tasks refuse any other checkout.
+
+1. Run `mise run release:prepare`. It uses [release-plz](https://release-plz.dev/) to read the commit titles merged since the last `v<version>` tag, choose the next version, and open or update the pull request `🔖 release: prepare v<version>`. The pull request sets the version in `Cargo.toml` and adds the new section of `CHANGELOG.md`. The task signs in with `gh auth token`, which needs the `repo` scope.
+2. Read the pull request, wait for CI to pass, and merge it.
+3. Update local `main` with `git pull --ff-only` and run `mise run release:tag`. It pushes the annotated tag `v<version>` on that commit, which starts the release workflow. It waits for the workflow to finish, then checks that the release holds every archive cargo-dist planned, each with its checksum and its attestation, and lists anything missing.
+
+When the release workflow fails, the tag stays. Fix the cause in a pull request; the fix ships as the next patch version. When the version already has a tag, `release:tag` creates none and checks the existing release.
 
 ## What the release workflow downloads
 

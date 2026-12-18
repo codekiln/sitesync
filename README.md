@@ -27,6 +27,8 @@ cargo build --release --locked
 
 To check your own app, pass its folder: a folder with a `sitesync.json` manifest, and a `data/` folder once it holds submissions. [The manifest](docs/manifest.md) lists every key a manifest may hold.
 
+From the first release, `v0.1.0`, you can install sitesync and its adapters without building them: download them from a [GitHub release](https://github.com/codekiln/sitesync/releases) or pin them in your project's `mise.toml`. `v0.1.0` is not published yet. [Releases](docs/releases.md) shows both ways, and how to check a downloaded archive.
+
 ## Bring a submission back to git
 
 On GitHub Pages, a reader of the chat demo posts a message through a GitHub issue form. `sitesync pull` reads the issue and adds the message to the app's files. You can try the merge without an issue by saving the submission yourself. The message below is a made-up sample:
