@@ -15,3 +15,8 @@ unsafe_code = "forbid"
 
 [profile.release]
 strip = true
+
+# The profile cargo-dist builds release archives with.
+[profile.dist]
+inherits = "release"
+lto = "thin"
