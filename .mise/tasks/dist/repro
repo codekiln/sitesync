@@ -29,6 +29,8 @@ build() {
   # from this checkout's git folder.
   local env_lines
   env_lines="$(GIT_DIR="$git_dir" bash "$repo/.github/build-flags.sh" "$dir")"
+  # TEMPORARY: drop the remap flags from the second build to see the check fail.
+  if [ "$dir" = "$second" ]; then env_lines="$(printf '%s\n' "$env_lines" | sed 's/ *--remap-path-prefix=[^ ]*//g')"; fi
   echo "Building $target in $dir"
   (
     cd "$dir"
