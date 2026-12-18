@@ -1,6 +1,6 @@
 # Releases
 
-A release of sitesync is a GitHub release with one archive per target, a SHA-256 checksum for each archive, and an attestation of where each archive was built. cargo-dist generates the workflow that builds them, `.github/workflows/release.yml`, and runs it only when a `v<version>` tag is pushed.
+A release of sitesync is a GitHub release with one archive for each program on each target, a SHA-256 checksum for each archive, and an attestation of where each archive was built. cargo-dist generates the workflow that builds them, `.github/workflows/release.yml`, and runs it only when a `v<version>` tag is pushed.
 
 Each archive holds one program, its licenses and the README. The archive is named for the program and the target, such as `sitesync-x86_64-unknown-linux-gnu.tar.xz` or `sitesync-pages-aarch64-apple-darwin.tar.xz`; the Windows archives are `.zip` files. The programs are `sitesync`, the adapters `sitesync-pages`, `sitesync-claude` and `sitesync-chatgpt`, and `sitesync-live`, which runs live tests in your own accounts. The targets are:
 
