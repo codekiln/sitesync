@@ -289,6 +289,7 @@ fn publish(
     let caps = artifact::wanted_caps(Some(&shown.capabilities), uses);
     match shown.set {
         Set::Connector => {
+            artifact::fits_one_call(&st)?;
             // An existing artifact whose declaration changes: declare
             // first, then publish on the version the declare returned, so
             // the publish stays conditional on what was read.
@@ -303,16 +304,22 @@ fn publish(
             Ok(answer_at(p.url, p.slug))
         }
         Set::Builtin => {
-            // One write that declares too, then a read that decides: the
-            // result's wording is not relied on to say what happened.
-            let call = artifact::builtin_republish_call(&shown, &st, caps.clone());
-            let said = match sess.ask_one_lenient(call)? {
-                Ok(out) => {
-                    artifact::check_republished(&out, &shown.url)?;
-                    None
+            // One write per batch, each declaring too, then a read that
+            // decides: the results' wording is not relied on to say what
+            // happened.
+            let batches = artifact::builtin_batches(&st, &shown.paths)?;
+            check_rounds(sess, batches.len())?;
+            let mut said = None;
+            for (i, b) in batches.iter().enumerate() {
+                let call = artifact::builtin_republish_call(&shown.url, b, caps.clone());
+                match sess.ask_one_lenient(call)? {
+                    Ok(out) => artifact::check_republished(&out, &shown.url)?,
+                    Err(e) => {
+                        said = Some(call_failed(i, batches.len(), &e));
+                        break;
+                    }
                 }
-                Err(e) => Some(e),
-            };
+            }
             let t = Target {
                 slug: Some(shown.slug.clone()),
                 url: Some(shown.url.clone()),
@@ -320,12 +327,41 @@ fn publish(
             match artifact::confirm(sess, &t, cfg, Some(&shown), &build, &caps) {
                 Ok(c) => Ok(answer_at(c.url, c.slug)),
                 Err(Flow::Fail(e)) => Err(Flow::Fail(match said {
-                    Some(s) => format!("the publish failed ({s}), and {e}"),
+                    Some(s) => format!("{s}, and {e}"),
                     None => e,
                 })),
                 Err(f) => Err(f),
             }
         }
+    }
+}
+
+/// The rounds a built-in publish's confirming read takes: the artifact and
+/// its listing, then its files' SHA-256 values.
+const CONFIRM_ROUNDS: usize = 2;
+
+/// Refuse before any write a built-in publish whose calls and confirming
+/// read would pass the rounds one request may take.
+fn check_rounds(sess: &Session, calls: usize) -> Result<(), Flow> {
+    let max = sitesync_sdk::protocol::MAX_ROUNDS;
+    let need = sess.used() + calls + CONFIRM_ROUNDS;
+    if need > max {
+        return Err(Flow::Fail(format!(
+            "the build goes up in {calls} publish calls, which with the reads before and after need {need} agent rounds, over the {max} one request may take; nothing was published"
+        )));
+    }
+    Ok(())
+}
+
+/// What a failed built-in publish call said, naming which call it was.
+fn call_failed(i: usize, n: usize, e: &str) -> String {
+    if n == 1 {
+        format!("the publish failed ({e})")
+    } else {
+        format!(
+            "publish call {} of {n} failed ({e}), so no later call was made",
+            i + 1
+        )
     }
 }
 
@@ -357,6 +393,7 @@ fn create(
     let caps = artifact::wanted_caps(None, uses);
     match found.set {
         Set::Connector => {
+            artifact::fits_one_call(st)?;
             // Publish first, then declare on the version the publish
             // returned.
             let out = sess.ask(vec![artifact::create_call(cfg, st)])?;
@@ -370,7 +407,9 @@ fn create(
             Ok(answer_at(p.url, p.slug))
         }
         Set::Builtin => {
-            let call = artifact::builtin_create_call(cfg, st, caps.clone());
+            let batches = artifact::builtin_batches(st, &[])?;
+            check_rounds(sess, batches.len())?;
+            let call = artifact::builtin_create_call(cfg, &batches[0], caps.clone());
             let out = match sess.ask_one_lenient(call)? {
                 Ok(out) => out,
                 Err(e) => {
@@ -381,6 +420,17 @@ fn create(
                 }
             };
             let url = artifact::created_address(&out, &found.seen)?;
+            let mut said = None;
+            for (i, b) in batches.iter().enumerate().skip(1) {
+                let call = artifact::builtin_republish_call(&url, b, caps.clone());
+                match sess.ask_one_lenient(call)? {
+                    Ok(out) => artifact::check_republished(&out, &url)?,
+                    Err(e) => {
+                        said = Some(call_failed(i, batches.len(), &e));
+                        break;
+                    }
+                }
+            }
             let t = Target {
                 slug: None,
                 url: Some(url.clone()),
@@ -388,7 +438,8 @@ fn create(
             match artifact::confirm(sess, &t, cfg, None, build, &caps) {
                 Ok(c) => Ok(answer_at(c.url, c.slug)),
                 Err(Flow::Fail(e)) => Err(Flow::Fail(format!(
-                    "published {url}, but {e}. Nothing was recorded; set SITESYNC_CLAUDE_URL to {url} and run plan again"
+                    "published {url}, but {}{e}. Nothing was recorded; set SITESYNC_CLAUDE_URL to {url} and run plan again",
+                    said.map_or(String::new(), |s| format!("{s}, and "))
                 ))),
                 Err(f) => Err(f),
             }

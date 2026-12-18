@@ -174,6 +174,11 @@ struct Host {
     refuse_publish: bool,
     /// The text a built-in publish stores before and after `index.html`.
     wrap: Option<(String, String)>,
+    /// Fail the built-in publish call with this number, counting from 1,
+    /// with an error that changes nothing.
+    fail_publish: Option<usize>,
+    /// The built-in publish calls made so far.
+    publishes: usize,
     /// Each reader document's version, 1 when not listed.
     versions: BTreeMap<String, i64>,
     /// A reader who creates this document, empty, just before the next
@@ -323,10 +328,20 @@ impl Host {
                     }
                 }
             }
+            "publish_artifact" if self.fail_publish == Some(self.publishes + 1) => {
+                self.publishes += 1;
+                return (false, "The publish failed: the upload was interrupted.".to_string());
+            }
             "publish_artifact" if self.refuse_publish => {
                 "This artifact changed since this conversation last read it; the publish was refused. Read it again first.".to_string()
             }
             "publish_artifact" => {
+                self.publishes += 1;
+                // The built-in tool takes at most 255 files a call, the page
+                // included.
+                if let Some(Value::Obj(m)) = field(b, "files") {
+                    assert!(m.len() < 255, "a publish call of {} files", m.len() + 1);
+                }
                 let page_path = text_of(b, "file_path");
                 let mut page_bytes = fs::read(page_path).unwrap();
                 if let Some((head, tail)) = &self.wrap {
@@ -2318,4 +2333,108 @@ fn a_forged_record_slug_on_a_builtin_copy_is_refused_by_pull() {
     let o = w.drive(o);
     assert_ne!(o.status.code(), Some(0), "{}", text(&o));
     assert!(text(&o).contains("refusing it"), "{}", text(&o));
+}
+
+/// Add files to the built-in world's build until it holds `n`.
+fn grow_build(w: &World, n: usize) {
+    let dist = w.site.join("dist/claude");
+    fs::create_dir_all(dist.join("pages")).unwrap();
+    for i in 2..n {
+        fs::write(
+            dist.join(format!("pages/p{i:03}.json")),
+            format!("{{\"n\":{i}}}"),
+        )
+        .unwrap();
+    }
+}
+
+/// The `files` of each built-in publish call the host saw, in order.
+fn publish_files(w: &World) -> Vec<BTreeMap<String, Value>> {
+    w.host
+        .args
+        .iter()
+        .filter(|(t, _)| t == "builtin:publish_artifact")
+        .map(
+            |(_, a)| match field(&json::parse(a, json::LIMITS).unwrap(), "files") {
+                Some(Value::Obj(m)) => m.clone(),
+                _ => panic!("a publish without files"),
+            },
+        )
+        .collect()
+}
+
+#[test]
+fn a_400_file_build_goes_up_in_two_built_in_publish_calls() {
+    let mut w = builtin_world("builtin-400");
+    grow_build(&w, 400);
+    w.publish();
+    let calls = publish_files(&w);
+    assert_eq!(
+        calls.iter().map(BTreeMap::len).collect::<Vec<_>>(),
+        [254, 145]
+    );
+    // The second call goes to the address the first one created.
+    let slug = Host::slug(1);
+    let second = &w
+        .host
+        .args
+        .iter()
+        .filter(|(t, _)| t == "builtin:publish_artifact")
+        .nth(1)
+        .unwrap()
+        .1;
+    assert!(
+        second.contains(&format!(r#""url":"{}""#, Host::url(&slug))),
+        "{second}"
+    );
+    assert_eq!(w.host.arts[&slug].files.len(), 400);
+    assert!(w.record().unwrap().contains(&slug));
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 0);
+
+    // A republish removes a file in the first call and sends the rest again.
+    fs::remove_file(w.site.join("dist/claude/pages/p002.json")).unwrap();
+    w.host.args.clear();
+    w.publish();
+    let calls = publish_files(&w);
+    assert_eq!(
+        calls.iter().map(BTreeMap::len).collect::<Vec<_>>(),
+        [254, 145]
+    );
+    assert_eq!(calls[0].get("pages/p002.json"), Some(&Value::Null));
+    assert_eq!(w.host.arts[&slug].files.len(), 399);
+}
+
+#[test]
+fn a_failed_second_publish_call_writes_no_record() {
+    let mut w = builtin_world("builtin-second-fails");
+    w.publish();
+    let before = w.record().unwrap();
+    grow_build(&w, 400);
+    let p = w.plan();
+    assert_eq!(p.status.code(), Some(0), "{}", text(&p));
+    assert_eq!(w.steps(), 1);
+    w.host.args.clear();
+    w.host.publishes = 0;
+    w.host.fail_publish = Some(2);
+    let a = w.apply();
+    assert_ne!(a.status.code(), Some(0), "{}", text(&a));
+    assert!(
+        text(&a).contains("publish call 2 of 2 failed"),
+        "{}",
+        text(&a)
+    );
+    assert_eq!(publish_files(&w).len(), 2, "no call after the failed one");
+    assert_eq!(w.record().unwrap(), before);
+}
+
+#[test]
+fn a_512_file_build_is_refused_with_no_call() {
+    let w = builtin_world("builtin-512");
+    grow_build(&w, 512);
+    let o = w.run(&["plan", "site", "--detailed-exitcode"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("511"), "{}", text(&o));
+    assert!(w.host.calls.is_empty(), "{:?}", w.host.calls);
 }
