@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+#MISE description="Check the version and changelog release-plz proposes, over two release cycles, in temporary repositories"
+set -euo pipefail
+
+# Each case builds a workspace with the same crate names as this one, tags
+# v0.1.0, and runs `release-plz update` with this repository's release-plz.toml
+# after one commit, then again after a second commit on top of the first release.
+root=$(git rev-parse --show-toplevel)
+config="$root/release-plz.toml"
+tmp_root=$(mktemp -d)
+trap 'rm -rf "$tmp_root"' EXIT
+members=$(sed -n 's/^members = \[\(.*\)\]/\1/p' "$root/Cargo.toml" | tr -d '", ' | tr ',' '\n' | sed 's/crates\// /g')
+failures=0
+case_index=0
+
+make_workspace() {
+  local dir=$1 list=""
+  mkdir -p "$dir"
+  for m in $members; do
+    list="$list\"crates/$m\", "
+    mkdir -p "$dir/crates/$m/src"
+    printf '[package]\nname = "%s"\nversion.workspace = true\nedition.workspace = true\npublish = false\n' "$m" >"$dir/crates/$m/Cargo.toml"
+    printf 'pub const MARKER: u32 = 0;\n' >"$dir/crates/$m/src/lib.rs"
+  done
+  printf '[workspace]\nmembers = [%s]\nresolver = "3"\n\n[workspace.package]\nversion = "0.1.0"\nedition = "2024"\n' "${list%, }" >"$dir/Cargo.toml"
+}
+
+version_of() { sed -n 's/^version = "\([^"]*\)"/\1/p' "$1/Cargo.toml" | head -n 1; }
+
+fail() { printf 'FAIL %s\n' "$*" >&2; failures=$((failures + 1)); }
+
+# commit <dir> <crate> <title>: change one crate's source and commit it.
+commit() {
+  local file="$1/crates/$2/src/lib.rs" n
+  n=$(sed -n 's/.*= \([0-9]*\);/\1/p' "$file")
+  printf 'pub const MARKER: u32 = %s;\n' "$((n + 1))" >"$file"
+  git -C "$1" add -A
+  git -C "$1" commit -qm "$3"
+}
+
+# update <dir>: run release-plz as the release pull request would, then record
+# the result as the release commit and tag it as `release:tag` would.
+update() {
+  (cd "$1" && release-plz update --config "$config" --repo-url https://github.com/codekiln/sitesync >/dev/null 2>"$tmp_root/release-plz.log") || {
+    cat "$tmp_root/release-plz.log" >&2
+    return 1
+  }
+  if [[ -n $(git -C "$1" status --porcelain) ]]; then
+    git -C "$1" add -A
+    git -C "$1" commit -qm "🔖 release: prepare v$(version_of "$1")"
+    git -C "$1" tag -a "v$(version_of "$1")" -m "v$(version_of "$1")"
+  fi
+}
+
+# run_case <crate> <title> <first version> <second version> <changelog group or ->
+run_case() {
+  local crate=$1 title=$2 first=$3 second=$4 group=$5
+  local dir="$tmp_root/case-$case_index"
+  case_index=$((case_index + 1))
+  make_workspace "$dir"
+  git -C "$dir" init -q -b main
+  git -C "$dir" config user.name "Release Impact Test"
+  git -C "$dir" config user.email "release-impact@example.invalid"
+  git -C "$dir" config commit.gpgsign false
+  git -C "$dir" config tag.gpgsign false
+  git -C "$dir" add -A
+  git -C "$dir" commit -qm "🎉 chore: start"
+  git -C "$dir" tag -a v0.1.0 -m v0.1.0
+
+  local cycle expected
+  for cycle in 1 2; do
+    commit "$dir" "$crate" "$title (cycle $cycle)"
+    update "$dir" || { fail "$title: release-plz failed in cycle $cycle"; return; }
+    expected=$first
+    [[ $cycle == 2 ]] && expected=$second
+    [[ $(version_of "$dir") == "$expected" ]] || fail "$title, cycle $cycle: expected $expected, got $(version_of "$dir")"
+  done
+
+  local extra
+  extra=$(find "$dir/crates" -name CHANGELOG.md)
+  [[ -z $extra ]] || fail "$title: a changelog outside the repository root: $extra"
+  if [[ $group == - ]]; then
+    [[ ! -e $dir/CHANGELOG.md ]] || fail "$title: CHANGELOG.md written for a commit that releases nothing"
+    [[ $(git -C "$dir" tag | wc -l | tr -d ' ') == 1 ]] || fail "$title: a tag for a commit that releases nothing"
+  else
+    local subject=${title#* }
+    subject=${subject#*: }
+    grep -q "^### $group" "$dir/CHANGELOG.md" 2>/dev/null || fail "$title: CHANGELOG.md has no \"$group\" section"
+    [[ $(grep -c -- "$subject (cycle" "$dir/CHANGELOG.md" 2>/dev/null) == 2 ]] || fail "$title: CHANGELOG.md does not list both commits"
+    [[ $(grep -c '^## \[[0-9]' "$dir/CHANGELOG.md") == 2 ]] || fail "$title: CHANGELOG.md does not hold two releases"
+  fi
+}
+
+run_case sitesync-sdk "✨ feat(sdk): read a new key" 0.2.0 0.3.0 Added
+run_case sitesync "🐛 fix: correct a message" 0.1.1 0.1.2 Fixed
+run_case sitesync-sdk "✨ feat(sdk)!: rename a manifest key" 0.2.0 0.3.0 Changed
+run_case sitesync "📝 docs: clarify usage" 0.1.0 0.1.0 -
+run_case sitesync-pages "✨ feat(pages): deploy from a workflow" 0.2.0 0.3.0 Added
+
+if ((failures > 0)); then
+  printf '%s release impact check(s) failed\n' "$failures" >&2
+  exit 1
+fi
+printf 'release impact tests passed\n'

@@ -1,0 +1,78 @@
+# release-plz prepares a release pull request from the commit titles merged
+# since the last `v<version>` tag. It runs from the maintainer's machine through
+# `mise run release:prepare`; nothing is published to crates.io. See
+# docs/releases.md.
+[workspace]
+git_only = true
+publish = false
+git_release_enable = false
+git_tag_enable = false
+git_tag_name = "v{{ version }}"
+changelog_update = false
+release_always = false
+semver_check = false
+pr_branch_prefix = "release-plz-"
+pr_name = "🔖 release: prepare v{{ version }}"
+# Before 1.0.0, a feat raises the minor version, as a breaking change does.
+features_always_increment_minor = true
+# Titles start with a gitmoji, so release-plz cannot read them as Conventional
+# Commits on its own. A breaking change is any type with `!`; a feature is feat.
+custom_major_increment_regex = '^\S+ [a-z]+(?:\([^)]*\))?!:'
+custom_minor_increment_regex = '^\S+ (?:feat(?:\([^)]*\))?|[a-z]+(?:\([^)]*\))?!):'
+# Only a feat, a fix or a breaking change opens a release pull request.
+release_commits = '^\S+ (?:(?:feat|fix)(?:\([^)]*\))?!?|[a-z]+(?:\([^)]*\))?!):'
+
+[changelog]
+protect_breaking_commits = true
+# Drop the gitmoji so the parsers below see the Conventional Commit type.
+commit_preprocessors = [
+  { pattern = '^[^a-zA-Z0-9\s]+ +', replace = "" },
+]
+commit_parsers = [
+  { message = '^[a-z]+(?:\([^)]*\))?!:', group = "Changed" },
+  { message = '^feat', group = "Added" },
+  { message = '^fix', group = "Fixed" },
+  { message = '^(?:docs|test|ci|style|refactor|perf|build|chore|revert)', skip = true },
+  { message = '^.*', group = "Changed" },
+]
+
+# Every crate shares one version. Only sitesync tags the release and writes
+# CHANGELOG.md, which also lists the commits of the other crates.
+[[package]]
+name = "sitesync"
+version_group = "sitesync"
+git_tag_enable = true
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+changelog_include = [
+  "sitesync-sdk",
+  "sitesync-pages",
+  "sitesync-claude",
+  "sitesync-agent-step",
+  "sitesync-chatgpt",
+  "sitesync-live",
+]
+
+[[package]]
+name = "sitesync-sdk"
+version_group = "sitesync"
+
+[[package]]
+name = "sitesync-pages"
+version_group = "sitesync"
+
+[[package]]
+name = "sitesync-claude"
+version_group = "sitesync"
+
+[[package]]
+name = "sitesync-agent-step"
+version_group = "sitesync"
+
+[[package]]
+name = "sitesync-chatgpt"
+version_group = "sitesync"
+
+[[package]]
+name = "sitesync-live"
+version_group = "sitesync"

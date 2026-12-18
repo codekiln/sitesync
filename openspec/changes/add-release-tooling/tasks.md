@@ -11,12 +11,12 @@
 
 ## 3. Identical builds
 
-- [ ] 3.1 Add the `repro` CI job on the runner image cargo-dist builds Linux on: build the `dist` profile for `x86_64-unknown-linux-gnu` in two folders with the release flags and compare every program's SHA-256, on pull requests that change a build input and in the release checks; verified by the job passing, and failing on a branch that drops the remap flag from one of the two builds
+- [x] 3.1 Add the `repro` CI job on the runner image cargo-dist builds Linux on: build the `dist` profile for `x86_64-unknown-linux-gnu` in two folders with the release flags and compare every program's SHA-256, on pull requests that change a build input and in the release checks; verified by the job passing, and failing on a branch that drops the remap flag from one of the two builds
 - [ ] 3.2 On a release tag, compare the `repro` programs with the programs in the published Linux x86-64 archive; verified on the first release
 
 ## 4. Release tasks
 
-- [ ] 4.1 Add `release-plz.toml` with clilint's commit parsers, `git_only`, `publish = false`, `features_always_increment_minor = true`, one `version_group`, the workspace tag name `v{{ version }}`, tags and the changelog on `sitesync` only and `changelog_include` for the other crates; verified by a mise task that runs release-plz against temporary repositories over two release cycles, for a `feat`, a `fix`, a breaking and a `docs` commit, and a `feat` that touches only an adapter crate, as clilint's release impact test does
+- [x] 4.1 Add `release-plz.toml` with clilint's commit parsers, `git_only`, `publish = false`, `features_always_increment_minor = true`, one `version_group`, the workspace tag name `v{{ version }}`, tags and the changelog on `sitesync` only and `changelog_include` for the other crates; verified by a mise task that runs release-plz against temporary repositories over two release cycles, for a `feat`, a `fix`, a breaking and a `docs` commit, and a `feat` that touches only an adapter crate, as clilint's release impact test does
 - [ ] 4.2 Add `mise run release:prepare`, running `release-plz release-pr` with `GIT_TOKEN` from `gh auth token`, and `mise run release:tag`, which fetches tags, refuses a local `main` that differs from `origin/main` or a working tree with changes, pushes an annotated `v<version>` tag with `git push` when it is missing, waits for the release workflow and checks the release holds every archive, checksum and attestation; verified by running `release:tag` one commit behind `origin/main` and seeing it refuse
 - [ ] 4.3 Write `docs/releases.md`: cutting a release, downloading and checking an archive with `sha256sum` and `gh attestation verify`, and pinning with mise's `github:` backend; link it from the README's install section
 
