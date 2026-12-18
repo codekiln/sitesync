@@ -17,6 +17,11 @@ name = "sitesync-fake-adapter"
 path = "src/bin/sitesync-fake-adapter.rs"
 test = false
 
+# Ship only the `sitesync` program in release archives; the other programs
+# in this package exist for its tests.
+[package.metadata.dist]
+binaries = { "*" = ["sitesync"] }
+
 [dependencies]
 # The library this CLI wraps; it adds nothing to the dependency tree.
 sitesync-sdk = { path = "../sitesync-sdk" }
