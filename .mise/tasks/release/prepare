@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+#MISE description="Open or update the release pull request from the commits merged since the last release tag"
+# Usage: mise run release:prepare
+# release-plz reads the commit titles since the last v<version> tag and opens
+# the pull request "🔖 release: prepare v<version>" from the maintainer's
+# account, so CI runs on it. See docs/releases.md.
+set -euo pipefail
+
+die() { printf 'release:prepare: %s\n' "$*" >&2; exit 1; }
+
+git fetch --quiet --tags origin
+branch="$(git symbolic-ref --quiet --short HEAD || true)"
+[[ $branch == main ]] || die "check out main first; HEAD is on ${branch:-a detached commit}"
+[[ $(git rev-parse main) == "$(git rev-parse origin/main)" ]] ||
+  die "local main differs from origin/main; run git pull --ff-only first"
+[[ -z $(git status --porcelain) ]] || die "the working tree has changes; commit or set them aside first"
+
+# release-plz opens the pull request with this token, which needs the repo scope.
+GIT_TOKEN="$(gh auth token)" || die "gh is not signed in; run gh auth login"
+export GIT_TOKEN
+release-plz release-pr --config release-plz.toml
