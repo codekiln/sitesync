@@ -17,6 +17,8 @@ pr-run-mode = "skip"
 cache-builds = false
 # Run every CI check before any release build.
 plan-jobs = ["./release-checks"]
+# Steps that set RUSTFLAGS and SOURCE_DATE_EPOCH before each release build.
+github-build-setup = "../build-setup.yml"
 
 # Pin every action the generated release workflow uses to a commit.
 [dist.github-action-commits]

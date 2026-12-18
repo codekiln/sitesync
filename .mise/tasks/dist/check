@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Fail when .github/workflows/release.yml differs from what cargo-dist generates from dist-workspace.toml"
+set -euo pipefail
+# To change the release workflow, edit dist-workspace.toml or
+# .github/build-setup.yml and run `dist generate --mode=ci`.
+dist generate --mode=ci --check
