@@ -22,3 +22,4 @@ inherits = "release"
 lto = "thin"
 # TEMPORARY: debug info writes the build folder into each program.
 debug = "line-tables-only"
+strip = false
