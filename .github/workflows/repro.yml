@@ -1,0 +1,32 @@
+name: Identical builds
+
+# Build the release programs for Linux x86-64 twice, in two folders, and fail
+# when any program's SHA-256 differs. It runs on the runner image cargo-dist
+# builds x86_64-unknown-linux-gnu on, since the linker and the C library come
+# from the image. The release checks call it before any release build.
+on:
+  pull_request:
+    paths:
+      - "**/Cargo.toml"
+      - Cargo.lock
+      - rust-toolchain.toml
+      - dist-workspace.toml
+      - .github/build-flags.sh
+      - .github/build-setup.yml
+      - .github/workflows/repro.yml
+      - .mise/tasks/dist/repro
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      # The task needs only git, cargo and the shell, so mise is not installed.
+      - run: .mise/tasks/dist/repro x86_64-unknown-linux-gnu
