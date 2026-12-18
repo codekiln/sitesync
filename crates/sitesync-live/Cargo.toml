@@ -26,14 +26,14 @@ test = false
 [dependencies]
 # The core: every plan, apply, pull and check the harness makes, the strict
 # JSON reader and the work order writer. It adds nothing to the tree.
-sitesync-sdk = { path = "../sitesync-sdk", version = "0.0.0" }
+sitesync-sdk = { path = "../sitesync-sdk" }
 # The Pages adapter's issue form reader, so the test's form rows are
 # written the way the adapter reads them.
-sitesync-pages = { path = "../sitesync-pages", version = "0.0.0" }
+sitesync-pages = { path = "../sitesync-pages" }
 # The Claude and ChatGPT adapters' result readers and id patterns, so the
 # harness reads a saved result the way the adapters do.
-sitesync-claude = { path = "../sitesync-claude", version = "0.0.0" }
-sitesync-chatgpt = { path = "../sitesync-chatgpt", version = "0.0.0" }
+sitesync-claude = { path = "../sitesync-claude" }
+sitesync-chatgpt = { path = "../sitesync-chatgpt" }
 
 [lints]
 workspace = true

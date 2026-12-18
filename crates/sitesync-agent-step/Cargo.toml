@@ -10,7 +10,7 @@ repository.workspace = true
 [dependencies]
 # The library for the strict JSON reader and the protocol's types; it adds
 # nothing to the dependency tree.
-sitesync-sdk = { path = "../sitesync-sdk", version = "0.0.0" }
+sitesync-sdk = { path = "../sitesync-sdk" }
 
 [lints]
 workspace = true
