@@ -1,0 +1,87 @@
+# Static site builds
+
+A static site generator, such as Quartz, writes a folder of HTML pages, scripts and images. sitesync publishes that folder to each host as the site's own build wrote it, and checks first that the host can serve it. GitHub Pages and a ChatGPT Site serve a generator's output unchanged. A Claude artifact usually needs a post-build step in the site's repository, and a large site needs one artifact for each section.
+
+Check a site's builds against its hosts before you publish:
+
+```sh
+sitesync check site/garden --adapters ~/.local/state/sitesync/adapters.json
+```
+
+`sitesync plan` makes the same checks before it asks any host for anything, and stops with exit 2 when a build doesn't fit. Each problem names up to 20 files or links and counts the rest.
+
+## One build per copy
+
+Each copy publishes `SITE/dist/<copy>/`, or `DIR/dist/<copy>/` with `--state DIR`. The site's own build writes each folder, so a copy can hold a build made for its host: a Claude copy with rewritten links and no preview images, beside a Pages copy that holds the generator's output as it is. sitesync records the digest of the folder it published, and never adds, drops or rewrites a file.
+
+## What sitesync checks
+
+An adapter's `describe` answer may report what its host can serve. sitesync checks each copy's build against what that copy's adapter reports:
+
+- the number of files in the build, against `limits.files`;
+- the size of each file, against `limits.file_bytes`;
+- the size of the whole build, against `limits.bytes`;
+- each file's type, its extension, against `limits.types`;
+- on a host that reports `"paths":"exact"`, every link in the build's HTML.
+
+The link check reads the `href` and `src` values of each `.html` file. It resolves each address against the file's folder, without its query or fragment, and reports one that names no file in the build. An address that ends in `/` must name a folder that holds `index.html`. The check also reports a root-relative address, such as `/notes/a.html`, and one that climbs above the build. It skips an address with a scheme, such as `https:`, one that starts with `//`, and one that is only a fragment. The check reads only the build's files and fetches nothing.
+
+Of the adapters shipped with sitesync, only the Claude artifact adapter reports limits and `"paths":"exact"`. The ChatGPT Sites and GitHub Pages adapters report neither, so sitesync checks only its own limits on their copies: 1 GiB and 100,000 files.
+
+## How each host finds a path
+
+A generator usually writes a link to the page `notes/b.html` as `notes/b`. GitHub Pages and a ChatGPT Site serve `notes/b.html` for it. A Claude artifact serves a file only at its own path:
+
+| Request | Claude artifact | ChatGPT Site | GitHub Pages |
+| --- | --- | --- | --- |
+| `a/b` where `a/b.html` exists | 404 | serves `a/b.html` | serves `a/b.html` |
+| `a/b.html` | serves it | redirects to `a/b`, then serves it | serves it |
+| `a/b` where `a/b/index.html` exists | redirects to `a/b/` | serves `a/b/index.html` | redirects to `a/b/` |
+| `/a/b.html`, root-relative | a wrong address: the artifact serves the build below a path of its own, `/_f/<version>/` | serves it | serves it on a user site; a project site is served below `/<repository>/` |
+
+A redirect from `a/b` to `a/b/` breaks a page whose links are relative, because the browser then resolves them from inside `a/b/`. So on a Claude artifact a link to a folder ends in `/`, and a link to a page names its `.html` file.
+
+These results were observed on 2026-12-17 with a test artifact, a test ChatGPT Site and a public Pages site.
+
+## A post-build step for a Claude artifact
+
+The step runs after the generator, in the site's repository, and writes `dist/claude/`. It depends on the generator: which attributes hold links, which scripts make links in the browser, and what the search index holds. For a Quartz garden, a step that did the following made every link on a test artifact open its page, including the explorer, links in the text, breadcrumbs, backlinks and the home link:
+
+- Rewrite each internal `href` and `src` to name a real file: `x` becomes `x.html`, and a folder `x` becomes `x/`.
+- Load one small script first on every page. It finds the copy's real root from the page's own address, and corrects the links the generator's scripts make in the browser before they are followed or fetched, including root-relative ones. Quartz's explorer, search and graph make their links in the browser from `static/contentIndex.json`, so rewriting the HTML alone leaves those links broken.
+- Leave out the preview images. Quartz writes one Open Graph image for each page, used only when another site shows a preview of a link. A reader inside an artifact never sees them, and in the test garden they were 650 of 1,584 files. Turn them off for the Claude build (`@quartz-community/og-image` with `enabled: false`) or delete them in the step.
+- Drop files whose type the host doesn't serve, such as `.vtt` subtitles. The Claude adapter lists the types it reports in `SERVED_TYPES` in `crates/sitesync-claude/src/artifact.rs`.
+
+A build made this way also works on a ChatGPT Site and on Pages, because both serve `x.html` when a link names it. Quartz has no setting that writes links with `.html`; its own path functions remove the extension.
+
+## Split a large site into sections
+
+A Claude artifact holds at most 511 files. The test garden still held 921 files after the step above, so it became one artifact for each section a reader needs on Claude:
+
+1. Make each section its own sitesync site, with its own `sitesync.json` and a Claude copy.
+2. Have the post-build step's section mode copy only that section's pages and the files every page shares, such as the generator's CSS, scripts and fonts.
+3. Filter the search index to the section's pages.
+4. Point each link to another section at the Pages copy, which holds the whole site.
+5. Make the build's `index.html` open the section.
+
+In the test, one section of 17 pages built to 89 files: 50 shared files and 39 of the section's own. That leaves room for about 460 more files of the section's own before the artifact is full.
+
+A link to the Pages copy opens only for a reader who can read the Pages site. On a Pages site published privately, a reader without access to the repository sees a GitHub sign-in page.
+
+## What each host takes
+
+| Limit | Claude artifact | ChatGPT Site | GitHub Pages |
+| --- | --- | --- | --- |
+| Files | 511 in a version; 255 in one publish call | none published | none published |
+| One file | 23 MB | none published | 100 MiB, the largest file github.com accepts in a push |
+| Whole copy | 256 MB in a version; 64 MB in one publish call | none published | 1 GB published site |
+| File types | a fixed list of web types | any | any |
+| Paths | exact | `x` finds `x.html` and `x/index.html` | `x` finds `x.html`; `x/index.html` through a redirect to `x/` |
+
+The Claude adapter publishes a build of more than 255 files or 64 MB in several calls to the same artifact, and writes the copy's record only after a read shows the whole build. sitesync itself takes a build of at most 1 GiB and 100,000 files on any host.
+
+Sources:
+
+- Claude artifact: the description of Claude Code's built-in `Artifact` tool, read on 2026-12-17. The limit for one file read 15 MB for binary files and 16 MB for text earlier the same day, so the values can change without notice. The Claude adapter keeps them in `crates/sitesync-claude/src/artifact.rs`.
+- ChatGPT Site: OpenAI's [Creating and using ChatGPT Sites](https://help.openai.com/en/articles/20001339) states no limit on files or size. Sites run on Cloudflare Workers, whose [limits](https://developers.cloudflare.com/workers/platform/limits/) allow 20,000 static files in a version and 25 MiB in one file, but OpenAI doesn't say those limits apply to a Site.
+- GitHub Pages: [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) and [About large files on GitHub](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github). A Pages deploy must also finish within 10 minutes.

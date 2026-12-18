@@ -21,6 +21,6 @@
 
 ## 4. Documentation
 
-- [ ] 4.1 Write `docs/static-sites.md`: one build per copy, what a post-build step for an exact-path host must do (rewrite links to name files, correct links made in the browser, leave out preview images, drop types the host does not serve), splitting a large site into one Claude site per section with links out to the Pages copy, and the three hosts' limits with their sources
-- [ ] 4.2 Describe the new `describe` keys in `docs/adapters.md`, and the build-fit step in `docs/architecture.md`
-- [ ] 4.3 Run `rumdl check` on the changed Markdown and `mise run ci`
+- [x] 4.1 Write `docs/static-sites.md`: one build per copy, what a post-build step for an exact-path host must do (rewrite links to name files, correct links made in the browser, leave out preview images, drop types the host does not serve), splitting a large site into one Claude site per section with links out to the Pages copy, and the three hosts' limits with their sources
+- [x] 4.2 Describe the new `describe` keys in `docs/adapters.md`, and the build-fit step in `docs/architecture.md`
+- [x] 4.3 Run `rumdl check` on the changed Markdown and `mise run ci`
