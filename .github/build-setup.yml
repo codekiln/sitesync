@@ -1,23 +1,6 @@
 # cargo-dist inserts these steps into each release build job, before the
 # build, so two builds of one commit in different folders make the same
-# programs. rustc writes source and dependency paths into panic messages and
-# debug data; the remap flags replace those folders with fixed names.
+# programs. `mise run dist:repro` checks this on Linux with the same script.
 - name: Set flags for identical builds
   shell: bash
-  run: |
-    set -euo pipefail
-    workspace="$GITHUB_WORKSPACE"
-    cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-    # On Windows, bash's $HOME is a /c/... path; rustc sees C:\... paths.
-    if command -v cygpath > /dev/null 2>&1; then
-      cargo_home="$(cygpath -w "$cargo_home")"
-    fi
-    sysroot="$(rustc --print sysroot)"
-    for dir in "$workspace" "$cargo_home" "$sysroot"; do
-      case "$dir" in
-        *[[:space:]]*) echo "RUSTFLAGS cannot hold a path with a space: $dir" >&2; exit 1 ;;
-      esac
-    done
-    flags="--remap-path-prefix=$workspace=/sitesync --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$sysroot=/rustc"
-    echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }$flags" >> "$GITHUB_ENV"
-    echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+  run: bash .github/build-flags.sh "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"

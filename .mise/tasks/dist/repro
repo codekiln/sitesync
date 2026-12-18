@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+#MISE description="Build the dist profile twice, in two folders, with the release flags, and fail when any program's SHA-256 differs"
+# Usage: mise run dist:repro [target]
+# The target defaults to the host's. CI runs this on the runner image
+# cargo-dist builds x86_64-unknown-linux-gnu on, since the linker and the C
+# library come from the image.
+set -euo pipefail
+
+repo="$(git rev-parse --show-toplevel)"
+git_dir="$(git rev-parse --absolute-git-dir)"
+target="${1:-$(rustc -vV | sed -n 's/^host: //p')}"
+work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sitesync-repro.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+
+# Two folders whose paths differ in name and length.
+first="$work/a"
+second="$work/second-build/b"
+
+build() {
+  local dir="$1"
+  mkdir -p "$dir"
+  git -C "$repo" archive --format=tar HEAD | tar -x -C "$dir"
+  # git archive leaves out .git, so the flags script reads the commit time
+  # from this checkout's git folder.
+  local env_lines
+  env_lines="$(GIT_DIR="$git_dir" bash "$repo/.github/build-flags.sh" "$dir")"
+  echo "Building $target in $dir"
+  (
+    cd "$dir"
+    while IFS= read -r line; do export "${line?}"; done <<< "$env_lines"
+    CARGO_TARGET_DIR="$dir/target" cargo build --quiet --locked --profile dist --target "$target"
+  )
+}
+
+build "$first"
+build "$second"
+
+# Every program the build wrote: the top level of the profile folder holds
+# the programs, beside cargo's own folders and files.
+list_programs() {
+  find "$1/target/$target/dist" -maxdepth 1 -type f -perm -u+x ! -name '*.d' ! -name '*.pdb' -exec basename {} \; | sort
+}
+programs="$(list_programs "$first")"
+if [ -z "$programs" ]; then
+  echo "dist:repro: the build wrote no program to $first/target/$target/dist" >&2
+  exit 1
+fi
+if [ "$programs" != "$(list_programs "$second")" ]; then
+  echo "dist:repro: the two builds wrote different programs" >&2
+  exit 1
+fi
+
+sum() { if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+status=0
+while IFS= read -r program; do
+  a="$(sum "$first/target/$target/dist/$program")"
+  b="$(sum "$second/target/$target/dist/$program")"
+  if [ "$a" = "$b" ]; then
+    echo "same      $a  $program"
+  else
+    echo "different $a $b  $program"
+    status=1
+  fi
+done <<< "$programs"
+
+if [ "$status" -ne 0 ]; then
+  echo "dist:repro: two builds of one commit made different programs for $target" >&2
+fi
+exit "$status"
