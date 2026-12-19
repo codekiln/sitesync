@@ -1,0 +1,69 @@
+:root {
+  color-scheme: light dark;
+  color: light-dark(#28231e, #efdfcb);
+  background: light-dark(#faf5ec, #201c18);
+  font: 1rem/1.65 system-ui, sans-serif;
+}
+
+main {
+  max-width: 38rem;
+  margin: 0 auto;
+  padding: clamp(1rem, 5vw, 3rem);
+}
+
+h1,
+h2 {
+  font-family: Georgia, serif;
+  line-height: 1.15;
+}
+
+h1 {
+  font-size: clamp(2.25rem, 6vw, 3.5rem);
+}
+
+a {
+  color: light-dark(#8a3243, #ffabb8);
+  text-underline-offset: 0.2em;
+}
+
+.sketch {
+  margin-top: 2.5rem;
+  padding: 1.25rem;
+  border: 1px solid light-dark(#a8927f, #8b7564);
+  border-radius: 0.5rem;
+}
+
+.sketch h2 {
+  margin-top: 0;
+}
+
+.bridge {
+  height: 9rem;
+  border-radius: 0.3rem;
+  background:
+    linear-gradient(105deg, transparent 38%, #18171d 38% 62%, transparent 62%),
+    linear-gradient(#1b222b, #2c3541);
+}
+
+.bridge.lit {
+  background:
+    radial-gradient(circle at 32% 72%, #ffe5a1, transparent 26%),
+    linear-gradient(105deg, transparent 38%, #785032 38% 62%, transparent 62%),
+    linear-gradient(#1b222b, #2c3541);
+}
+
+button {
+  min-height: 2.75rem;
+  padding: 0.3rem 1rem;
+  border: 0;
+  border-radius: 0.3rem;
+  color: #fff8ed;
+  background: #743648;
+  font: inherit;
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid light-dark(#743648, #ffabb8);
+  outline-offset: 3px;
+}
