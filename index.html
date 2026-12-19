@@ -8,33 +8,51 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="shared/site.css">
   <style>
-    /*
-      VOICE work: a project's front page
-      IDEA a transit map: git is the hub, each host is a line out from it
-      PICTURE the map itself, one colored line per host
-      COLOUR white or near black, black ink, red, blue and amber lines; each demo tile in its own demo's color
-      TYPE the system sans, heavy for headings
-      LAYOUT laptop: title and lede beside the map, then four demo tiles in a row; phone: title, map, tiles stacked
-    */
     :root {
-      --bg: light-dark(#ffffff, #0e1116);
-      --surface: light-dark(#ffffff, #151920);
-      --surface-2: light-dark(#f2f2f0, #1d222b);
-      --ink: light-dark(#111111, #eef0f3);
-      --muted: light-dark(#54565c, #a3a8b3);
-      --line: light-dark(#dedfe2, #2c323d);
-      --accent: light-dark(#0a4fd6, #7ea6ff);
-      --accent-ink: light-dark(#ffffff, #0e1116);
-      --accent-soft: light-dark(#e7eeff, #18233d);
-      --line-pages: light-dark(#0a5cff, #5c93ff);
-      --line-claude: light-dark(#e6261f, #ff6a5c);
-      --line-chatgpt: light-dark(#e09a00, #ffc23d);
-      --station: light-dark(#ffffff, #0e1116);
+      --bg: light-dark(#f7f4ec, #191b16);
+      --surface: light-dark(#fffdf7, #23261d);
+      --surface-2: light-dark(#ede8d9, #2a2e22);
+      --ink: light-dark(#23291e, #f0ecdf);
+      --muted: light-dark(#50594a, #b7bfad);
+      --line: light-dark(#cfcbbd, #4b5042);
+      --accent: light-dark(#385c42, #b2d3a6);
+      --bar: var(--bg);
+      --bar-ink: var(--ink);
+      --line-pages: light-dark(#466d89, #8dbbe2);
+      --line-claude: light-dark(#a3513d, #eea18d);
+      --line-chatgpt: light-dark(#926621, #e3bb6e);
+      --station: var(--surface);
     }
-    .hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-2) var(--space-6); align-items: center; padding-block: 0 var(--space-5); }
-    .hero h1 { font-size: clamp(2rem, 1.4rem + 2vw, 2.75rem); font-weight: 800; line-height: 1.05; max-width: 16ch; margin-bottom: var(--space-5); }
-    .lede { font-size: 1.0625rem; max-width: 36rem; }
-    .map { width: 100%; max-width: 30rem; height: auto; justify-self: end; }
+    header.site-head { border-bottom: 1px solid var(--line); }
+    header.site-head a.home { font-family: var(--font-serif); font-size: 1.375rem; }
+    .site-mark { color: var(--accent); }
+    .site-head-in { min-height: 64px; }
+    h1, h2, h3 { font-family: var(--font-serif); font-weight: 600; }
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr);
+      align-items: center;
+      gap: var(--space-7);
+      padding-block: var(--space-7);
+    }
+    .hero h1 {
+      font-size: clamp(2.5rem, 1.6rem + 3.6vw, 5rem);
+      line-height: 1;
+      max-width: 15ch;
+      margin-bottom: var(--space-5);
+    }
+    .lede { font-size: 1.0625rem; max-width: 38rem; }
+    .hero .lede { color: var(--muted); }
+    .hero-nav { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); margin-top: var(--space-5); }
+    .hero-nav a { display: inline-flex; align-items: center; min-height: var(--tap); font-weight: 650; }
+    .host-map {
+      margin: 0;
+      padding: clamp(12px, 3vw, 28px);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      background: var(--surface);
+    }
+    .map { display: block; width: 100%; height: auto; }
     .map text { font: 700 19px var(--font-sans); fill: var(--ink); }
     .map .small { font-weight: 500; font-size: 15px; fill: var(--muted); }
     .map .hub { fill: var(--ink); }
@@ -42,29 +60,49 @@
     .map .ln { fill: none; stroke-width: 9; stroke-linecap: round; stroke-linejoin: round; }
     .map .back { fill: none; stroke-width: 2.5; stroke-dasharray: 2 7; stroke-linecap: round; stroke: var(--muted); }
     .map .stop { fill: var(--station); stroke-width: 6; }
-    .map-cap { grid-column: 2; justify-self: end; width: 100%; max-width: 30rem; margin: 0; }
+    .map-cap { margin: var(--space-2) 0 0; }
     @media (max-width: 48rem) {
-      .hero { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
-      .map { justify-self: start; max-width: 22rem; }
-      .map-cap { grid-column: 1; justify-self: start; margin-top: 0; }
+      .hero { grid-template-columns: minmax(0, 1fr); gap: var(--space-5); padding-block: var(--space-5) var(--space-6); }
+      .host-map { width: min(100%, 30rem); }
     }
     .demos { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); margin-bottom: var(--space-7); }
     @media (max-width: 60rem) { .demos { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-    @media (max-width: 34rem) { .demos { grid-template-columns: minmax(0, 1fr); } }
-    .demo { position: relative; display: grid; grid-template-rows: auto auto 1fr; align-content: start; gap: var(--space-2); min-height: 12rem; padding: var(--space-5); border-radius: var(--radius-lg); color: #fff; }
-    .demo h3 { margin: var(--space-3) 0 0; font-size: var(--text-xl); }
-    .demo h3 a { color: inherit; text-decoration: none; }
+    .demo {
+      position: relative;
+      display: grid;
+      align-content: start;
+      gap: var(--space-2);
+      padding: var(--space-5);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      background: var(--surface);
+    }
+    .demo h3 { margin: var(--space-2) 0 0; font-size: var(--text-lg); }
+    .demo h3 a { color: var(--ink); }
     .demo h3 a::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
     .demo h3 a:focus-visible { outline: none; }
-    .demo:has(a:focus-visible) { outline: 3px solid var(--ink); outline-offset: 3px; }
-    .demo:hover { filter: brightness(1.08); }
-    .demo p { margin: 0; font-size: var(--text-sm); color: rgb(255 255 255 / 0.86); }
-    .demo svg { width: 48px; height: 48px; }
-    @media (max-width: 34rem) { .demo { min-height: 0; grid-template-columns: 48px minmax(0, 1fr); grid-template-rows: auto auto; column-gap: var(--space-4); padding: var(--space-4); } .demo svg { grid-row: span 2; } .demo h3 { margin: 0; font-size: var(--text-lg); } }
-    .demo-chat { background: #1f5a3d; }
-    .demo-game { background: linear-gradient(160deg, #0b1d30, #14385a); }
-    .demo-docs { background: #22408f; }
-    .demo-coach { background: #0b5a5f; }
+    .demo:has(a:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; }
+    .demo:hover { border-color: var(--accent); }
+    .demo p { margin: 0; color: var(--muted); }
+    .demo svg { width: 48px; height: 48px; padding: 7px; border-radius: var(--radius); }
+    .demo-chat svg { background: #1f5a3d; }
+    .demo-game svg { background: #14385a; }
+    .demo-docs svg { background: #22408f; }
+    .demo-coach svg { background: #0b5a5f; }
+    @media (max-width: 34rem) {
+      .demos { grid-template-columns: minmax(0, 1fr); }
+      .demo { grid-template-columns: 48px minmax(0, 1fr); column-gap: var(--space-4); padding: var(--space-4); }
+      .demo svg { grid-row: span 2; }
+      .demo h3 { margin: 0; }
+    }
+    .garden {
+      margin-bottom: var(--space-7);
+      padding: var(--space-5);
+      border-left: 3px solid var(--accent);
+      background: var(--surface-2);
+    }
+    .garden p { max-width: 64ch; }
+    .garden p:last-child { margin-bottom: 0; }
     .section-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: baseline; gap: var(--space-2) var(--space-6); margin-bottom: var(--space-4); }
     @media (max-width: 48rem) { .section-head { grid-template-columns: minmax(0, 1fr); } }
     .section-head h2 { margin: 0; }
@@ -73,7 +111,7 @@
     .modes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); padding: 0; list-style: none; margin: var(--space-4) 0; }
     @media (max-width: 52rem) { .modes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     @media (max-width: 30rem) { .modes { grid-template-columns: minmax(0, 1fr); } }
-    .modes li { border-top: 4px solid var(--ink); padding-top: var(--space-2); }
+    .modes li { border-top: 1px solid var(--line); padding-top: var(--space-2); }
     .modes strong { display: block; font-size: var(--text-lg); }
     .two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-6); border-top: 1px solid var(--line); padding-top: var(--space-6); margin-top: var(--space-6); }
     @media (max-width: 48rem) { .two { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); } }
@@ -86,41 +124,46 @@
   <header class="site-head">
     <div class="site-head-in">
       <a class="home" href="./"><svg class="site-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h5l7-6.5M10 12h9M10 12l7 6.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5" cy="12" r="3.2" fill="currentColor"/></svg>sitesync</a>
-      <span class="site-head-demo">Demos</span>
       <a class="site-head-src" href="https://github.com/codekiln/sitesync">Source on GitHub</a>
     </div>
   </header>
   <main>
     <section class="hero">
       <div>
-        <h1>One web application, several hosts, readers' data in git</h1>
-        <p class="lede">sitesync publishes one web application to several hosts: GitHub Pages, Claude artifacts, ChatGPT Sites, and more later. Each published copy keeps the rows its readers write, such as messages, scores or edits. sitesync brings those rows back into the git repository through a pull request, and the next publish shows every copy's rows on every copy.</p>
+        <h1>Publish one site to several hosts</h1>
+        <p class="lede">Publish a web app from Git to GitHub Pages, Claude artifacts, and ChatGPT Sites. Bring reader submissions back to Git for review in a pull request.</p>
+        <nav class="hero-nav" aria-label="Explore sitesync">
+          <a href="#demos">Explore the demos</a>
+          <a href="#knowledge-gardens">Publishing a knowledge garden</a>
+        </nav>
       </div>
-      <svg class="map" viewBox="0 0 470 300" role="img" aria-labelledby="map-title">
-        <title id="map-title">The git repository publishes one build to GitHub Pages, a Claude artifact and a ChatGPT Site; rows readers write on a host come back to git by pull request.</title>
-        <path class="back" d="M282 52 C 200 20, 120 40, 92 118"/>
-        <path class="back" d="M282 248 C 200 280, 120 260, 92 182"/>
-        <path class="ln" stroke="var(--line-claude)" d="M110 142 H150 L235 57 H272"/>
-        <path class="ln" stroke="var(--line-pages)" d="M110 150 H272"/>
-        <path class="ln" stroke="var(--line-chatgpt)" d="M110 158 H150 L235 243 H272"/>
-        <rect class="hub" x="14" y="112" width="100" height="76" rx="14"/>
-        <text class="hub-text" x="64" y="157" text-anchor="middle">git</text>
-        <circle class="stop" stroke="var(--line-claude)" cx="282" cy="57" r="13"/>
-        <circle class="stop" stroke="var(--line-pages)" cx="282" cy="150" r="13"/>
-        <circle class="stop" stroke="var(--line-chatgpt)" cx="282" cy="243" r="13"/>
-        <text x="306" y="52">Claude artifact</text>
-        <text class="small" x="306" y="74">stores rows</text>
-        <text x="306" y="145">GitHub Pages</text>
-        <text class="small" x="306" y="167">issue forms</text>
-        <text x="306" y="238">ChatGPT Site</text>
-        <text class="small" x="306" y="260">stores rows</text>
-      </svg>
-      <p class="map-cap sitesync-muted">Solid lines: every publish sends the same build to each host. Dotted lines: rows readers write on a host come back to git through a pull request.</p>
+      <figure class="host-map">
+        <svg class="map" viewBox="0 0 470 300" role="img" aria-labelledby="map-title">
+          <title id="map-title">The git repository publishes one build to GitHub Pages, a Claude artifact and a ChatGPT Site; rows readers write on a host come back to git by pull request.</title>
+          <path class="back" d="M282 52 C 200 20, 120 40, 92 118"/>
+          <path class="back" d="M282 248 C 200 280, 120 260, 92 182"/>
+          <path class="ln" stroke="var(--line-claude)" d="M110 142 H150 L235 57 H272"/>
+          <path class="ln" stroke="var(--line-pages)" d="M110 150 H272"/>
+          <path class="ln" stroke="var(--line-chatgpt)" d="M110 158 H150 L235 243 H272"/>
+          <rect class="hub" x="14" y="112" width="100" height="76" rx="14"/>
+          <text class="hub-text" x="64" y="157" text-anchor="middle">git</text>
+          <circle class="stop" stroke="var(--line-claude)" cx="282" cy="57" r="13"/>
+          <circle class="stop" stroke="var(--line-pages)" cx="282" cy="150" r="13"/>
+          <circle class="stop" stroke="var(--line-chatgpt)" cx="282" cy="243" r="13"/>
+          <text x="306" y="52">Claude artifact</text>
+          <text class="small" x="306" y="74">stores rows</text>
+          <text x="306" y="145">GitHub Pages</text>
+          <text class="small" x="306" y="167">issue forms</text>
+          <text x="306" y="238">ChatGPT Site</text>
+          <text class="small" x="306" y="260">stores rows</text>
+        </svg>
+        <figcaption class="map-cap sitesync-muted">Solid lines show where a build goes. Dotted lines show how reader submissions return to Git.</figcaption>
+      </figure>
     </section>
 
     <div class="section-head">
-      <h2>Demos</h2>
-      <p>Each demo is a different kind of web application, built as a sitesync site. This is the GitHub Pages copy of each, so every feature that needs a store shows its declared fallback.</p>
+      <h2 id="demos">Explore the demos</h2>
+      <p>These demos run on GitHub Pages. Features that need a database show what readers can do on this host.</p>
     </div>
     <div class="demos">
       <section class="demo demo-chat">
@@ -144,6 +187,12 @@
         <p>Practice negotiating with an AI seller. The model, speech and dictation run on a Claude artifact copy; this copy shows a scripted practice.</p>
       </section>
     </div>
+
+    <section class="garden" aria-labelledby="knowledge-gardens">
+      <h2 id="knowledge-gardens">Publish a knowledge garden</h2>
+      <p>Build your linked notes as a static site, then publish the generated files with sitesync. Keep the notes in Git and review reader corrections or suggested links in a pull request before they appear in the garden.</p>
+      <p><a href="docs/">See how readers suggest edits</a> or <a href="https://github.com/codekiln/sitesync/blob/main/docs/make-your-own-copy.md">set up publishing in your own accounts</a>.</p>
+    </section>
 
     <h2>What a reader can do on each copy</h2>
     <p class="lede">Hosts differ in what they can store. GitHub Pages serves files and stores nothing; a Claude artifact or a ChatGPT Site can keep rows. So each site has one manifest, <code>sitesync.json</code>, that says, for every kind of row and every copy, what a reader can do there:</p>
