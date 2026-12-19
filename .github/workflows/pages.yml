@@ -124,7 +124,9 @@ jobs:
             [ "$state" = errored ] && { echo "The Pages build failed." >&2; exit 1; }
           done
           url=$(gh api "$pages" --jq .html_url)
-          for path in "" chat/ docs/ game/; do
+          for path in "" chat/ docs/ game/ \
+            garden/notes/lantern.html garden/notes/materials.html \
+            garden/notes/notes.css garden/notes/sketch.js garden/notes/assets/lantern.json; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors -o /dev/null "$url$path"
             echo "200 $url$path"
           done

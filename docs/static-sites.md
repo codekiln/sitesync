@@ -14,6 +14,36 @@ sitesync check site/garden --adapters ~/.local/state/sitesync/adapters.json
 
 Each copy publishes `SITE/dist/<copy>/`, or `DIR/dist/<copy>/` with `--state DIR`. The site's own build writes each folder, so a copy can hold a build made for its host: a Claude copy with rewritten links and no preview images, beside a Pages copy that holds the generator's output as it is. sitesync records the digest of the folder it published, and never adds, drops or rewrites a file.
 
+## Publish a selected section
+
+Set `SITE` to the absolute path of a directory with your `sitesync.json`. For a copy named `pages`, hand sitesync the generated files in `$SITE/dist/pages/`. Start with an empty output directory for each build so that files from a previous selection cannot be published again.
+
+### Logseq and logseq-gardener
+
+In a graph that uses triple-lowbar file names, `--include Field Notes` selects `Field Notes` and its child pages. Use `--filename-format legacy` for a graph with legacy file names. The generator applies the graph's publishing settings and each page's `public::` property. See [Publish part of a garden](https://github.com/codekiln/logseq-gardener#publish-part-of-a-garden-as-a-website).
+
+```sh
+lsg publish --graph ~/notes --filename-format triple-lowbar \
+  --include "Field Notes" --output "$SITE/dist/pages"
+```
+
+### Quartz
+
+From your Quartz project, prepare a content directory with the selected notes, an `index.md` entry page, and their assets. Quartz can also filter Markdown using `ExplicitPublish` and `publish: true`. Its Markdown filter still emits other files, including attachments. Keep the input directory limited to files intended for the section, or exclude other files with `ignorePatterns`. See [Private Pages](https://quartz.jzhao.xyz/features/private-pages).
+
+```sh
+npx quartz build --directory ./selected-content --output "$SITE/dist/pages"
+```
+
+### Check the copy that readers will open
+
+1. Inspect the generated directory for the section's entry page, its linked notes and their assets. Run `sitesync check "$SITE" --adapters "$ADAPTERS"`, where `ADAPTERS` is the path to your adapters file.
+2. Run `sitesync plan "$SITE" --copy pages --adapters "$ADAPTERS"`, then apply the plan with the same adapters file. Open the deployed URL, follow links in both directions and try the sketch. Use relative paths under the project's Pages prefix.
+3. For a ChatGPT Site, check the same links and assets on its deployed URL. For Claude, prepare the exact-path build described below and check the same routes inside the artifact. The [host test in #123](https://github.com/codekiln/sitesync/issues/123) found that `notes/example` returned 404 on Claude while `notes/example.html` opened.
+4. Edit the Markdown at its source, rebuild and publish. Check that the note changed and repeat the interaction. Review reader corrections in Git before applying them to the source notes.
+
+The [footbridge sketch](https://codekiln.github.io/sitesync/garden/notes/lantern.html) uses the home copy. Run `mise run site:build --site site` from this repository. The example generator reads `examples/garden/` and writes the note, its companion, the script and its asset under `site/dist/pages/garden/notes/`. The Pages workflow publishes the home copy with sitesync.
+
 ## What sitesync checks
 
 An adapter's `describe` answer may report what its host can serve. sitesync checks each copy's build against what that copy's adapter reports:
@@ -26,7 +56,7 @@ An adapter's `describe` answer may report what its host can serve. sitesync chec
 
 The link check reads the `href` and `src` values of each `.html` file. It resolves each address against the file's folder, without its query or fragment, and reports one that names no file in the build. An address that ends in `/` must name a folder that holds `index.html`. The check also reports a root-relative address, such as `/notes/a.html`, and one that climbs above the build. It skips an address with a scheme, such as `https:`, one that starts with `//`, and one that is only a fragment. The check reads only the build's files and fetches nothing.
 
-Of the adapters shipped with sitesync, only the Claude artifact adapter reports limits and `"paths":"exact"`. The ChatGPT Sites and GitHub Pages adapters report neither, so sitesync checks only its own limits on their copies: 1 GiB and 100,000 files.
+The Claude artifact adapter reports file count, size, type and exact-path limits. The ChatGPT Sites adapter reports a copy size limit of 1 GiB, which matches the core limit. The GitHub Pages adapter adds no checks for static build limits. The core also checks its file count limit of 100,000 for every copy.
 
 ## How each host finds a path
 
