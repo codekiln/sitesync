@@ -156,6 +156,10 @@ build() {
     echo "$out: a file above loads a file from outside the build" >&2
     exit 1
   fi
+  if [[ $site == site ]]; then
+    # The garden generator writes its own publish-ready files.
+    node examples/garden/build.mjs "$out/garden/notes"
+  fi
   echo "built $root/$name"
 }
 shopt -s nullglob
