@@ -138,6 +138,7 @@ pub fn write(
         state: site.state.clone(),
         default_branch: None,
         site_dir: std::fs::canonicalize(&site.dir).map_err(|e| e.to_string())?,
+        adapters: None,
         copy: kind.host().into(),
         command: "harness".into(),
         request: obj([("op", s("harness")), ("kind", s(kind.name()))]),

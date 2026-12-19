@@ -561,6 +561,7 @@ impl<'a> Ctx<'a> {
                     state: self.site.state.clone(),
                     default_branch: self.default_branch.clone(),
                     site_dir: self.site_dir.clone(),
+                    adapters: Some(self.adapters.path.clone()),
                     copy: copy.to_string(),
                     command: command.to_string(),
                     request: request.clone(),
@@ -695,6 +696,9 @@ pub struct Order {
     /// The `--default-branch` the command ran with.
     pub default_branch: Option<String>,
     pub site_dir: PathBuf,
+    /// The adapters file the command loaded, or `None` for a harness
+    /// order. `resume` refuses any other file.
+    pub adapters: Option<PathBuf>,
     pub copy: String,
     pub command: String,
     pub request: Value,
@@ -722,6 +726,10 @@ impl Order {
             ),
             ("default_branch", opt(&self.default_branch)),
             ("site", Value::Str(self.site_dir.display().to_string())),
+            (
+                "adapters",
+                opt(&self.adapters.as_ref().map(|p| p.display().to_string())),
+            ),
             ("copy", Value::Str(self.copy.clone())),
             ("command", Value::Str(self.command.clone())),
             ("round", Value::Int(self.rounds.len() as i64 + 1)),
@@ -779,6 +787,11 @@ impl Order {
             Some(Value::Str(s)) => Ok(s.clone()),
             _ => Err(bad(k)),
         };
+        let command = s("command")?;
+        let adapters = opt("adapters")?;
+        if (command == "harness") == adapters.is_some() {
+            return Err(bad("adapters"));
+        }
         let arr = |k: &str| match o.get(k) {
             Some(Value::Arr(a)) => Ok(a.clone()),
             _ => Err(bad(k)),
@@ -799,8 +812,9 @@ impl Order {
             state: opt("state")?.map(PathBuf::from),
             default_branch: opt("default_branch")?,
             site_dir: PathBuf::from(s("site")?),
+            adapters: adapters.map(PathBuf::from),
             copy: s("copy")?,
-            command: s("command")?,
+            command,
             request: o.get("request").cloned().ok_or_else(|| bad("request"))?,
             rounds: arr("rounds")?
                 .iter()
@@ -823,9 +837,9 @@ impl Order {
     }
 }
 
-/// The order format's version. Version 1 orders, written before an order
-/// named who resumes it, are refused.
-const ORDER_VERSION: i64 = 2;
+/// The order format's version. Older orders are refused: version 1 did not
+/// name who resumes it, and version 2 did not name its adapters file.
+const ORDER_VERSION: i64 = 3;
 
 const ORDER_LIMITS: Limits = Limits {
     max_bytes: 1 << 30,
@@ -841,6 +855,7 @@ pub fn write_order(
     mut order: Order,
     files: &[(String, Vec<u8>)],
 ) -> Result<PathBuf, String> {
+    utf8_adapters(&order)?;
     let work = state_sub(site, "work")?;
     let orders = state_sub(site, "orders")?;
     let dir = work.join(&order.id);
@@ -862,6 +877,18 @@ pub fn write_order(
         &hash,
     )?;
     Ok(fs::canonicalize(&dir).unwrap_or(dir))
+}
+
+/// Refuse an order whose adapters file has a path that is not UTF-8, since
+/// the order's text could not record it as loaded.
+fn utf8_adapters(order: &Order) -> Result<(), String> {
+    match &order.adapters {
+        Some(p) if p.to_str().is_none() => Err(format!(
+            "{}: the adapters file's path is not UTF-8, so a work order cannot record it",
+            p.display()
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The state folder that holds a work order's folder (`<state>/work/<id>`),
@@ -1440,6 +1467,75 @@ mod tests {
             agent_for(&[c("read_artifact", "{}"), c("list_sites", "{}")]),
             "unknown"
         );
+    }
+
+    fn order(command: &str, adapters: Option<&str>) -> Order {
+        Order {
+            id: "0".repeat(32),
+            by: By::core(),
+            state: None,
+            default_branch: None,
+            site_dir: PathBuf::from("/fake/site"),
+            adapters: adapters.map(PathBuf::from),
+            copy: "claude".into(),
+            command: command.into(),
+            request: obj([("op", Value::Str("status".into()))]),
+            rounds: Vec::new(),
+            calls: Vec::new(),
+            writes: Vec::new(),
+            progress: Value::Null,
+            files: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn order_records_its_adapters_file() {
+        let o = order("plan", Some("/fake/config/sitesync/adapters.json"));
+        let back = Order::from_value(&o.to_value()).unwrap();
+        assert_eq!(back.adapters, o.adapters);
+    }
+
+    #[test]
+    fn order_v2_refused_with_run_again() {
+        let Value::Obj(mut v) = order("plan", Some("/fake/adapters.json")).to_value() else {
+            unreachable!()
+        };
+        v.insert("v".into(), Value::Int(2));
+        v.remove("adapters");
+        let e = Order::from_value(&Value::Obj(v)).unwrap_err();
+        assert!(e.contains("run the command that wrote it again"), "{e}");
+    }
+
+    #[test]
+    fn harness_order_with_adapters_refused() {
+        let v = order("harness", Some("/fake/adapters.json")).to_value();
+        let e = Order::from_value(&v).unwrap_err();
+        assert!(e.contains("adapters"), "{e}");
+        Order::from_value(&order("harness", None).to_value()).unwrap();
+    }
+
+    #[test]
+    fn core_order_without_adapters_refused() {
+        let e = Order::from_value(&order("plan", None).to_value()).unwrap_err();
+        assert!(e.contains("adapters"), "{e}");
+        let Value::Obj(mut v) = order("plan", Some("/fake/adapters.json")).to_value() else {
+            unreachable!()
+        };
+        v.insert("adapters".into(), Value::Int(1));
+        assert!(Order::from_value(&Value::Obj(v)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_adapters_path_refused_when_the_order_is_written() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut o = order("plan", None);
+        o.adapters = Some(PathBuf::from(std::ffi::OsStr::from_bytes(
+            b"/fake/\xff.json",
+        )));
+        let e = utf8_adapters(&o).unwrap_err();
+        assert!(e.contains("not UTF-8"), "{e}");
+        utf8_adapters(&order("plan", Some("/fake/adapters.json"))).unwrap();
     }
 
     #[test]
