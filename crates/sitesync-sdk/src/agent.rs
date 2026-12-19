@@ -1184,6 +1184,16 @@ pub fn resume(
             dir.display()
         ));
     }
+    if o.adapters.as_deref() != Some(adapters.path.as_path()) {
+        return Err(format!(
+            "{}: the order was written with the adapters file {}, but resume loaded {}; run the command that wrote the order again",
+            dir.display(),
+            o.adapters
+                .as_ref()
+                .map_or_else(|| "(none)".to_string(), |p| p.display().to_string()),
+            adapters.path.display()
+        ));
+    }
     let writes = o.command == "apply";
     let entry = adapters.entry(&o.site_dir, &o.copy).ok_or_else(|| {
         format!(

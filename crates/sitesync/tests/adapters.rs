@@ -2210,6 +2210,51 @@ fn an_order_whose_state_folder_was_edited_is_refused() {
     assert_eq!(code(&o), 2, "{}", out(&o));
 }
 
+/// The `"adapters":"…"` text an order holds for `t`'s adapters file.
+fn adapters_field(t: &T) -> String {
+    format!("\"adapters\":\"{}\"", t.adapters_path().display())
+}
+
+#[test]
+fn forged_order_names_other_adapters_file() {
+    let (t, _, _, order) = applied_with_state("forged-adapters");
+    let forged = t.cfg.parent().unwrap().join("elsewhere/adapters.json");
+    rewrite_order(&order, |s| {
+        assert!(s.contains(&adapters_field(&t)), "{s}");
+        s.replace(
+            &adapters_field(&t),
+            &format!("\"adapters\":\"{}\"", forged.display()),
+        )
+    });
+    save(&t, &order, 1, "{\"slug\":\"abc\"}");
+    t.clear_log();
+    let o = t.with(&["resume", &order]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    let e = out(&o);
+    assert!(e.contains(forged.to_str().unwrap()), "{e}");
+    assert!(e.contains(t.adapters_path().to_str().unwrap()), "{e}");
+    assert!(t.log_lines().is_empty(), "an adapter started");
+}
+
+#[test]
+fn resume_refuses_adapters_flag_naming_another_file() {
+    let (t, _, _, order) = applied_with_state("resume-other-adapters");
+    save(&t, &order, 1, "{\"slug\":\"abc\"}");
+    let other_dir = t.cfg.parent().unwrap().join("other-cfg");
+    fs::create_dir_all(&other_dir).unwrap();
+    private(&other_dir, 0o755);
+    let other = other_dir.join("adapters.json");
+    fs::copy(t.adapters_path(), &other).unwrap();
+    private(&other, 0o644);
+    t.clear_log();
+    let o = t.run(&["resume", &order, "--adapters", other.to_str().unwrap()]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    let e = out(&o);
+    assert!(e.contains(other.to_str().unwrap()), "{e}");
+    assert!(e.contains(t.adapters_path().to_str().unwrap()), "{e}");
+    assert!(t.log_lines().is_empty(), "an adapter started");
+}
+
 #[test]
 fn order_show_prints_the_calls_and_which_are_missing() {
     let (t, _, _, order) = applied_with_state("order-show");
