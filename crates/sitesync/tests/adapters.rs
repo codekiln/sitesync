@@ -2263,6 +2263,7 @@ fn order_show_prints_the_calls_and_which_are_missing() {
     let v = parse(String::from_utf8_lossy(&o.stdout).trim());
     assert_eq!(get(&v, "by"), "sitesync");
     assert_eq!(get(&v, "agent"), "claude-code");
+    assert_eq!(get(&v, "adapters"), t.adapters_path().to_str().unwrap());
     assert_eq!(
         get(&v, "calls"),
         r#"[{"args":{"dir":"stage"},"missing":true,"n":1,"tool":"publish_files","write":true}]"#
