@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFile, cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { appendFile, cp, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -76,7 +76,8 @@ async function checkBuild(t, output, expectedText) {
 }
 
 test("the home build keeps the sketch and relative links after a Markdown edit", async (t) => {
-  const fixture = await mkdtemp(join(tmpdir(), "sitesync-garden-"));
+  // On macOS the temp folder is a symbolic link; the sketch resolves the real path.
+  const fixture = await realpath(await mkdtemp(join(tmpdir(), "sitesync-garden-")));
   t.after(() => rm(fixture, { recursive: true, force: true }));
   for (const path of ["site/index.html", "site/sitesync.json", "site/shared", "examples/garden"]) {
     await cp(path, join(fixture, path), { recursive: true });
