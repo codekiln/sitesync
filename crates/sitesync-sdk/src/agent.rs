@@ -685,6 +685,24 @@ pub fn state_sub(site: &Site, name: &str) -> Result<PathBuf, String> {
     Ok(d)
 }
 
+/// The person's order-hash folder, where the core keeps each work order's
+/// hash: `$XDG_STATE_HOME/sitesync/orders` when `XDG_STATE_HOME` is an
+/// absolute path, else `$HOME/.local/state/sitesync/orders`. Only the
+/// environment chooses it, so text in a repository cannot point sitesync at
+/// a hash it wrote. `None` when neither gives an absolute path.
+pub fn locate_orders(xdg_state_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    if let Some(x) = xdg_state_home.filter(|x| x.starts_with('/')) {
+        return Some(Path::new(x).join("sitesync").join("orders"));
+    }
+    home.filter(|h| h.starts_with('/')).map(|h| {
+        Path::new(h)
+            .join(".local")
+            .join("state")
+            .join("sitesync")
+            .join("orders")
+    })
+}
+
 /// A work order.
 #[derive(Debug, Clone)]
 pub struct Order {
@@ -1564,5 +1582,39 @@ mod tests {
         );
         let t = json::to_string(&claude_tools(claude_op("read_artifact_files").unwrap()));
         assert!(t.contains(r#""connector":null"#), "{t}");
+    }
+
+    #[test]
+    fn locate_orders_prefers_an_absolute_xdg_state_home() {
+        assert_eq!(
+            locate_orders(Some("/fake/state"), Some("/fake/home")),
+            Some(PathBuf::from("/fake/state/sitesync/orders"))
+        );
+    }
+
+    #[test]
+    fn locate_orders_falls_back_to_home() {
+        assert_eq!(
+            locate_orders(None, Some("/fake/home")),
+            Some(PathBuf::from("/fake/home/.local/state/sitesync/orders"))
+        );
+    }
+
+    #[test]
+    fn locate_orders_ignores_a_relative_xdg_state_home() {
+        assert_eq!(
+            locate_orders(Some("site/.sitesync"), Some("/fake/home")),
+            Some(PathBuf::from("/fake/home/.local/state/sitesync/orders"))
+        );
+        assert_eq!(
+            locate_orders(Some(""), Some("/fake/home")),
+            Some(PathBuf::from("/fake/home/.local/state/sitesync/orders"))
+        );
+    }
+
+    #[test]
+    fn locate_orders_without_an_absolute_home_finds_nothing() {
+        assert_eq!(locate_orders(Some("state"), Some("home")), None);
+        assert_eq!(locate_orders(None, None), None);
     }
 }
