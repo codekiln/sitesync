@@ -9,7 +9,7 @@
 ## 2. CLI and live harness
 
 - [x] 2.1 Make the exit-4 line `{"order":"…","adapters":"…"}` in `crates/sitesync/src/main.rs`, and update `resume` help. Verify with `resume_with_exit_line_adapters_ignores_xdg_config_home`: a plan with `--adapters` stops, `resume --adapters` with another `XDG_CONFIG_HOME` finishes, and `resume` without the flag exits 2.
-- [ ] 2.2 Check that `sitesync-live resume` refuses an order whose adapters file differs from its run's, for `live:test` and `demo:deploy`. Verify with a test in `crates/sitesync-live/tests/` that reports the run stopped and starts no adapter.
+- [x] 2.2 Check that `sitesync-live resume` refuses an order whose adapters file differs from its run's, for `live:test` and `demo:deploy`. Verify with a test in `crates/sitesync-live/tests/` that reports the run stopped and starts no adapter.
 
 ## 3. Skill and docs
 

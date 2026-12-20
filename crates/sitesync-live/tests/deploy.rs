@@ -76,12 +76,21 @@ fn files_under(d: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-#[test]
-fn deploy_publishes_each_copy_outside_the_checkout_and_lists_the_slug() {
+/// A checkout with one site, a local bare repository for its Pages copy,
+/// and an adapters file with a Pages and a Claude entry.
+struct World {
+    home: PathBuf,
+    remote: PathBuf,
+    checkout: PathBuf,
+    host: PathBuf,
+    env: Env,
+}
+
+fn world(name: &str) -> World {
     let root = std::env::temp_dir()
         .canonicalize()
         .unwrap()
-        .join(format!("sitesync-live-deploy-{}", std::process::id()));
+        .join(format!("sitesync-live-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let home = root.join("home");
     let bin = home.join("bin");
@@ -173,7 +182,37 @@ fn deploy_publishes_each_copy_outside_the_checkout_and_lists_the_slug() {
     f.add(&format!("{}#pages", site.display()), p);
     f.add(&format!("{}#claude", site.display()), c);
     f.write(&env.adapters_file()).unwrap();
+    World {
+        home,
+        remote,
+        checkout,
+        host,
+        env,
+    }
+}
 
+/// Save an empty result for each call of the order.
+fn answer_calls(dir: &Path) {
+    let l = agent::read_order(dir).unwrap();
+    let (site_dir, state) = agent::order_site(dir).unwrap();
+    let s = sitesync_sdk::site::Site::open(&site_dir)
+        .unwrap()
+        .with_state(state.as_deref())
+        .unwrap();
+    for n in 1..=l.order.calls.len() {
+        let _ = agent::save_result(&s, dir, n, b"{}", false);
+    }
+}
+
+#[test]
+fn deploy_publishes_each_copy_outside_the_checkout_and_lists_the_slug() {
+    let World {
+        home,
+        remote,
+        checkout,
+        env,
+        ..
+    } = world("deploy");
     let mut input: &[u8] = b"";
     let (mut exit, mut out) = deploy::start(&env, &checkout, None, true, &mut input).unwrap();
     let mut stops = 0;
@@ -181,16 +220,14 @@ fn deploy_publishes_each_copy_outside_the_checkout_and_lists_the_slug() {
         let dir = dir.clone();
         stops += 1;
         assert!(stops < 10, "{out:?}");
-        let l = agent::read_order(&dir).unwrap();
-        let (site_dir, state) = agent::order_site(&dir).unwrap();
-        let s = sitesync_sdk::site::Site::open(&site_dir)
+        answer_calls(&dir);
+        let id = agent::read_order(&dir)
             .unwrap()
-            .with_state(state.as_deref())
+            .order
+            .by
+            .run
+            .clone()
             .unwrap();
-        for n in 1..=l.order.calls.len() {
-            let _ = agent::save_result(&s, &dir, n, b"{}", false);
-        }
-        let id = l.order.by.run.clone().unwrap();
         (exit, out) = deploy::resume(&env, &dir, &id).unwrap();
     }
     assert_eq!(exit, Exit::Pass, "{out:?}");
@@ -220,6 +257,72 @@ fn deploy_publishes_each_copy_outside_the_checkout_and_lists_the_slug() {
     }
     let ids = fs::read_to_string(env.ids_file()).unwrap();
     assert!(ids.contains(SLUG), "{ids}");
+}
+
+#[test]
+fn deploy_resume_refuses_an_order_naming_another_adapters_file() {
+    let w = world("deploy-forged-adapters");
+    let mut input: &[u8] = b"";
+    let (exit, out) = deploy::start(&w.env, &w.checkout, None, true, &mut input).unwrap();
+    let Exit::Agent(dir) = exit else {
+        panic!("the Claude copy needs the agent: {out:?}")
+    };
+    answer_calls(&dir);
+    let forged = w.host.parent().unwrap().join("elsewhere/adapters.json");
+    let recorded = forge_adapters(&dir, &forged);
+    let started = starts(&w.host);
+    assert!(started > 0, "the plan started no adapter");
+    let id = agent::read_order(&dir)
+        .unwrap()
+        .order
+        .by
+        .run
+        .clone()
+        .unwrap();
+    let (exit, out) = deploy::resume(&w.env, &dir, &id).unwrap();
+    assert_eq!(starts(&w.host), started, "an adapter started");
+    assert_eq!(exit, Exit::Fail, "{out:?}");
+    let text = out.join("\n");
+    assert!(text.contains("claude: failed"), "{text}");
+    assert!(text.contains(forged.to_str().unwrap()), "{text}");
+    assert!(text.contains(&recorded), "{text}");
+}
+
+/// Point an order's `adapters` at `other` and write the matching hash, as
+/// someone who can write the state folder could. Returns the path the
+/// order named before.
+fn forge_adapters(dir: &Path, other: &Path) -> String {
+    use sitesync_sdk::digest::{hex, sha256};
+    use sitesync_sdk::json::{self, Value};
+    let p = dir.join("order.json");
+    let text = fs::read_to_string(&p).unwrap();
+    let Value::Obj(o) = json::parse(&text, json::LIMITS).unwrap() else {
+        panic!("{text}")
+    };
+    let Some(Value::Str(was)) = o.get("adapters").cloned() else {
+        panic!("{text}")
+    };
+    let field = |s: &str| format!("\"adapters\":{}", json::to_string(&Value::Str(s.into())));
+    assert!(text.contains(&field(&was)), "{text}");
+    let text = text.replace(&field(&was), &field(other.to_str().unwrap()));
+    fs::write(&p, &text).unwrap();
+    let hash = dir
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("orders")
+        .join(dir.file_name().unwrap());
+    fs::write(hash, format!("sha256:{}\n", hex(&sha256(text.as_bytes())))).unwrap();
+    was
+}
+
+/// How many times the stand-in agent adapter has started.
+fn starts(host: &Path) -> usize {
+    fs::read_to_string(host.join("starts"))
+        .unwrap_or_default()
+        .lines()
+        .count()
 }
 
 /// A test program by its real path: the core refuses a program path that

@@ -403,6 +403,20 @@ impl Hosts {
 /// Carry out an order as an agent would: save a result for each call that
 /// has none, then resume. Returns the agent the order named.
 fn act(env: &Env, hosts: &mut Hosts, dir: &Path) -> (String, (Exit, Vec<String>)) {
+    let who = answer_calls(hosts, dir);
+    let run = agent::read_order(dir)
+        .unwrap()
+        .order
+        .by
+        .run
+        .clone()
+        .unwrap();
+    (who, run::resume(env, dir, &run).unwrap())
+}
+
+/// Save a result for each call of the order that has none. Returns the
+/// agent the order named.
+fn answer_calls(hosts: &mut Hosts, dir: &Path) -> String {
     let l = agent::read_order(dir).unwrap();
     let shown = agent::show(&l).unwrap();
     let who = str_arg(&shown, "agent");
@@ -433,8 +447,7 @@ fn act(env: &Env, hosts: &mut Hosts, dir: &Path) -> (String, (Exit, Vec<String>)
         let (ok, out) = hosts.answer(&tool, &args);
         agent::save_result(&site, dir, i + 1, out.as_bytes(), !ok).unwrap();
     }
-    let run = l.order.by.run.clone().unwrap();
-    (who, run::resume(env, dir, &run).unwrap())
+    who
 }
 
 fn agents_world(name: &str) -> (World, Hosts) {
@@ -567,6 +580,83 @@ fn a_declined_delete_leaves_the_run_for_teardown() {
         "the artifact was left"
     );
     assert!(run::leftovers(&w.env).unwrap().is_empty());
+}
+
+#[test]
+fn a_forged_order_naming_another_adapters_file_stops_the_run() {
+    let (w, mut hosts) = agents_world("agents-forged-adapters");
+    let o = TestOpts {
+        hosts: Some(vec!["claude".into()]),
+        keep: false,
+        full: false,
+        yes: true,
+    };
+    let mut input: &[u8] = b"";
+    let (mut exit, _) = run::start(&w.env, &w.checkout, &o, &mut input).unwrap();
+    let forged = w.root.join("elsewhere/adapters.json");
+    let mut recorded = None;
+    let mut stops = 0;
+    while let Exit::Agent(dir) = &exit {
+        let dir = dir.clone();
+        stops += 1;
+        assert!(stops < 60, "the run did not end");
+        let l = agent::read_order(&dir).unwrap();
+        if recorded.is_some() || l.order.command == "harness" {
+            exit = act(&w.env, &mut hosts, &dir).1.0;
+            continue;
+        }
+        // The first core order: a repository that holds the state folder
+        // rewrites it, and its hash, to name another adapters file.
+        answer_calls(&mut hosts, &dir);
+        recorded = Some(forge_adapters(&dir, &forged));
+        let started = starts(&hosts);
+        assert!(started > 0, "the plan started no adapter");
+        let run = l.order.by.run.clone().unwrap();
+        let (e, _) = run::resume(&w.env, &dir, &run).unwrap();
+        assert_eq!(starts(&hosts), started, "an adapter started");
+        exit = e;
+    }
+    let recorded = recorded.expect("the run wrote no core order");
+    let report = w.report();
+    let log = w.log();
+    assert!(matches!(exit, Exit::Fail), "{report}{log}");
+    assert!(report.contains("host-error"), "{report}");
+    assert!(log.contains(forged.to_str().unwrap()), "{log}");
+    assert!(log.contains(&recorded), "{log}");
+    assert!(run::leftovers(&w.env).unwrap().is_empty());
+}
+
+/// Point an order's `adapters` at `other` and write the matching hash, as
+/// someone who can write the state folder could. Returns the path the
+/// order named before.
+fn forge_adapters(dir: &Path, other: &Path) -> String {
+    use sitesync_sdk::digest::{hex, sha256};
+    let p = dir.join("order.json");
+    let text = fs::read_to_string(&p).unwrap();
+    let v = json::parse(&text, json::LIMITS).unwrap();
+    let was = str_arg(&v, "adapters");
+    assert!(!was.is_empty(), "{text}");
+    let field = |s: &str| format!("\"adapters\":{}", json::to_string(&Value::Str(s.into())));
+    assert!(text.contains(&field(&was)), "{text}");
+    let text = text.replace(&field(&was), &field(other.to_str().unwrap()));
+    fs::write(&p, &text).unwrap();
+    let hash = dir
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("orders")
+        .join(dir.file_name().unwrap());
+    fs::write(hash, format!("sha256:{}\n", hex(&sha256(text.as_bytes())))).unwrap();
+    was
+}
+
+/// How many times the stand-in agent adapter has started.
+fn starts(hosts: &Hosts) -> usize {
+    fs::read_to_string(hosts.dir.join("starts"))
+        .unwrap_or_default()
+        .lines()
+        .count()
 }
 
 /// A test program by its real path: the core refuses a program path that
