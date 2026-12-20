@@ -15,7 +15,7 @@
 
 - [x] 3.1 Update `.rulesync/skills/sitesync-agent-step/SKILL.md` to pass the exit line's `adapters` to `resume --adapters`, and to stop and show the person a refusal when it has no exit line; run `rulesync generate`. Verify with `rulesync generate --check`.
 - [x] 3.2 Update "The agent step" in `docs/adapters.md` (exit line, `order show` fields, the refusal) and say in `docs/security.md` that the order hash shows a change but not who wrote the order. Verify with `rumdl check` and `mise run ci`.
-- [ ] 3.3 File an issue for keeping the order hash outside the repository, so a forged order cannot reach `order show`. Verify by linking it from the pull request.
+- [x] 3.3 File an issue for keeping the order hash outside the repository, so a forged order cannot reach `order show`: [#166 Keep each work order's hash outside the repository](https://github.com/codekiln/sitesync/issues/166). Verify by linking it from the pull request.
 
 ## Workflow follow-up
 
