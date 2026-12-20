@@ -107,3 +107,7 @@ To turn the route off, remove the secret, and the route answers 503, or change t
 ## The coach demo
 
 `site/coach` is a worked example: a reader practices buying a used touring bike from a made-up seller. The Claude copy uses `ai`, `speech` and `dictation`; the ChatGPT and Pages copies link to it for the coach and show a scripted practice instead.
+
+## The photos demo
+
+`site/photos` shows uploads: its `photos` collection has an `image` field, the Claude copy writes rows and uses `upload`, and the ChatGPT and Pages copies link to it. The sample photo is a git row whose file is in `site/photos/data/files/`.

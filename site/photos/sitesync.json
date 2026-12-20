@@ -1,0 +1,29 @@
+{
+  "site": "photos",
+  "copies": ["claude", "chatgpt", "pages"],
+  "collections": {
+    "photos": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {
+        "photo": {"type": "image", "required": true, "max_bytes": 1048576},
+        "caption": {"type": "text", "max": 200}
+      },
+      "on": {
+        "claude": "write",
+        "chatgpt": {"link": "claude", "reason": "Photos are uploaded on the Claude copy, which stores the file with the artifact."},
+        "pages": {"link": "claude", "reason": "A static page cannot take an upload, so photos are added on the Claude copy."}
+      }
+    }
+  },
+  "features": {
+    "upload": {
+      "needs": "upload",
+      "on": {
+        "claude": "use",
+        "chatgpt": {"link": "claude", "reason": "Photos are uploaded on the Claude copy, which stores the file with the artifact."},
+        "pages": {"link": "claude", "reason": "A static page cannot take an upload, so photos are added on the Claude copy."}
+      }
+    }
+  }
+}
