@@ -18,4 +18,11 @@ branch="$(git symbolic-ref --quiet --short HEAD || true)"
 # release-plz opens the pull request with this token, which needs the repo scope.
 GIT_TOKEN="$(gh auth token)" || die "gh is not signed in; run gh auth login"
 export GIT_TOKEN
+
+# release-plz runs cargo in a temporary copy of the repository. A mise shim or
+# command wrapper in front of cargo would read that copy's untrusted mise.toml
+# and refuse, so the pinned toolchain's own cargo goes first on PATH.
+toolchain_cargo="$(rustup which cargo)" || die "rustup has no cargo for the toolchain in rust-toolchain.toml"
+PATH="$(dirname "$toolchain_cargo"):$PATH"
+export PATH
 release-plz release-pr --config release-plz.toml
