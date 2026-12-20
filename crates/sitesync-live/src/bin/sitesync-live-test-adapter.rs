@@ -2,7 +2,8 @@
 //! A stand-in agent adapter for this crate's tests. Like the Claude and
 //! ChatGPT adapters, it answers each request with a tool call first, and
 //! answers from a host folder (`SITESYNC_TEST_HOST`) once the call's result
-//! is saved. It serves no host.
+//! is saved, and adds a line to `starts` in that folder each time it starts.
+//! It serves no host.
 
 use sitesync_sdk::json::{self, Value};
 use std::collections::BTreeMap;
@@ -172,6 +173,15 @@ fn main() {
     let _ = std::io::stdin().take(1 << 20).read_to_end(&mut input);
     let env: BTreeMap<String, String> = std::env::vars().collect();
     let host = env.get("SITESYNC_TEST_HOST").cloned().unwrap_or_default();
+    // Each start adds a line to `starts`, so a test can tell none happened.
+    if !host.is_empty()
+        && let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(Path::new(&host).join("starts"))
+    {
+        let _ = writeln!(f, "start");
+    }
     let lines = answer(&String::from_utf8_lossy(&input), Path::new(&host), &env);
     let mut out = std::io::stdout().lock();
     for l in lines {
