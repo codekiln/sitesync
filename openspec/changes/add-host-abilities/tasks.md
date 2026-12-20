@@ -36,7 +36,8 @@
 - [x] 4.4 ChatGPT backend for `ai`: same-origin `POST /sitesync/ai/<feature>` with only `messages`; map 401, 404, 413, 429 and 503; verify with tests that check the body and each status's code.
 - [x] 4.5 Add `featureFallback` and extend `modelTable` to features, with a message per code and a link to another copy that uses the feature; verify with tests against a stand-in document that a `link`, a `none` and a `not_granted` render text only.
 - [x] 4.6 Add `untrustedBlock` with per-call markers and size limits, and accept only `https:` host URLs; verify with tests named for a tip that gives orders, a tip holding a marker, and a `javascript:` upload URL.
-- [ ] 4.7 Write the `sitesync-host` tag in the per-copy build that #45 adds; verify each build's `index.html` holds the tag for its host. Partly done: `mise run site:build` writes `static` into each Pages build; the `claude` and `chatgpt` tags wait for #45's per-copy builds, as does wiring `site/coach/worker/ai.js` into the ChatGPT build.
+- [x] 4.7 Write the `sitesync-host` tag in the per-copy build that #45 adds; verify each build's `index.html` holds the tag for its host. `mise run site:build-test` checks that every page of the `claude`, `chatgpt` and `pages` builds, and of a copy named for no host, holds exactly one tag naming its host.
+- [ ] 4.8 Wire `site/coach/worker/ai.js` into the coach's ChatGPT build, which `site:build` now writes as a static Sites project with no server code; verify on a test Site that `POST /sitesync/ai/coach` answers 503 without a key.
 
 ## 5. ChatGPT route
 

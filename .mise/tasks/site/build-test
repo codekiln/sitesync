@@ -11,12 +11,27 @@ fail() {
 }
 before=$(git status --porcelain)
 
+# Every page in a build names its host exactly once, so the browser module
+# picks that host's backend.
+host_is() {
+  local dir=$1 host=$2 page count n=0
+  while IFS= read -r -d '' page; do
+    count=$(grep -c '<meta name="sitesync-host"' "$page" || true)
+    [[ $count == 1 ]] || fail "$page holds $count sitesync-host tags"
+    grep -qF "<meta name=\"sitesync-host\" content=\"$host\">" "$page" ||
+      fail "$page does not name the host $host"
+    n=$((n + 1))
+  done < <(find "$dir" -type f -name '*.html' -print0)
+  [[ $n -gt 0 ]] || fail "$dir holds no page"
+}
+
 forms=https://github.com/example-person/sitesync/issues/new
 "$build" --site site/chat --copy claude --forms "$forms" --out "$out" >/dev/null
 page=$out/claude/index.html
 grep -qF '<meta name="sitesync-copy" content="claude">' "$page" || fail "$page lacks the claude copy tag"
 grep -qF "<meta name=\"sitesync-forms\" content=\"$forms\">" "$page" || fail "$page lacks the forms address"
 [[ -f $out/claude/shared/sitesync.js ]] || fail "the claude build lacks the shared files"
+host_is "$out/claude" claude
 
 "$build" --site site/chat --copy chatgpt --project-id appgprj_fake0000example --out "$out" >/dev/null
 hosting=$(cat "$out/chatgpt/.openai/hosting.json")
@@ -24,6 +39,13 @@ hosting=$(cat "$out/chatgpt/.openai/hosting.json")
   fail "the chatgpt build's hosting.json is $hosting"
 grep -qF '<meta name="sitesync-copy" content="chatgpt">' "$out/chatgpt/dist/index.html" ||
   fail "the chatgpt build lacks its page under dist/"
+host_is "$out/chatgpt/dist" chatgpt
+
+# The Pages build, and a copy named for no host, use no host's backend.
+"$build" --site site/coach --out "$out" >/dev/null
+host_is "$out/pages" static
+"$build" --site site/coach --copy mirror --out "$out" >/dev/null
+host_is "$out/mirror" static
 
 # Uploaded files: only a hash-named file a row names reaches files/.
 src=$(mktemp -d)
