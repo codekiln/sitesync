@@ -2,7 +2,7 @@
 
 ## 1. SDK
 
-- [ ] 1.1 Add `agent::locate_orders(xdg_state_home, home)` beside `adapter::locate`, returning `$XDG_STATE_HOME/sitesync/orders` for an absolute `XDG_STATE_HOME`, else `$HOME/.local/state/sitesync/orders`. Verify with unit tests for each case and for a relative `XDG_STATE_HOME`.
+- [x] 1.1 Add `agent::locate_orders(xdg_state_home, home)` beside `adapter::locate`, returning `$XDG_STATE_HOME/sitesync/orders` for an absolute `XDG_STATE_HOME`, else `$HOME/.local/state/sitesync/orders`. Verify with unit tests for each case and for a relative `XDG_STATE_HOME`.
 - [ ] 1.2 Make `write_order`, `read_order`, `order_site`, `load_order`, `save_result`, `resume` and `Loaded::finish` take the order-hash folder; write and read `<orders>/<id>`; run `check_trusted` on it with the site's working tree, refuse it inside the order's state folder, and require the hash file to be a regular file. Verify with `cargo test -p sitesync-sdk`.
 - [ ] 1.3 Name the folder looked in, and the older-sitesync hint, in the missing-hash refusal. Verify with a test `order_from_older_sitesync_refused_with_run_again`.
 
