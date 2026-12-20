@@ -54,6 +54,10 @@ A feature lets a page ask its host for a model, speech, uploads or a reader's co
 - **The key sitesync never holds.** The owner adds the model key as a Site secret with the Sites plugin. sitesync never sets, reads or asks for it, and a publish changes only its own two marker variables.
 - **Grants widened in a pull request.** A change to `features` can grant a copy more connector tools. `plan` prints every grant of each publish, `apply` publishes only the plan, and one copy's grants are bounded to 8 servers and 32 tools per server.
 
+### A work order's hash
+
+sitesync keeps the SHA-256 of each work order beside it, and `order show` and `resume` refuse an order that no longer matches. The hash shows that an order changed after it was written. It does not show that sitesync wrote it: the state folder is `SITE/.sitesync/` unless `--state` names another, so a repository can hold a forged order with a matching hash. `order show` prints a forged order's calls like any other, so check each call's tool against the operations the adapter uses before you make it; the `sitesync-agent-step` skill refuses any other. A forged order cannot choose which adapter runs, because `resume` refuses an order whose adapters file differs from the one it loaded. Use `--state` with a folder outside the repository to keep work orders out of the checkout; see [Keep the state outside the repository](adapters.md#keep-the-state-outside-the-repository).
+
 ### A secret in a work order
 
 The ChatGPT adapter reads the Site's environment variables to find its marker. If a saved `get_environment_variables` result shows the value of a secret, the value is already in the work order folder and in the agent's session. The adapter stops, names the folder, and never repeats the value. Then:

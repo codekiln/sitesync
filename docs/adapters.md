@@ -536,19 +536,21 @@ Some hosts publish only through tools in an AI agent's session. An adapter for s
 
 sitesync checks each call against the adapter's `tools` in the adapters file. A `read` tool is allowed in every request, a `write` tool only in a `publish` during `apply`, and a `restore` tool only in a `restore` during `apply`. Any other call stops the command. A Claude operation that writes is a write wherever the adapters file lists it, and sitesync also checks its arguments; see [Claude operations](#claude-operations). A round holds at most 20 calls, and one request at most 10 rounds.
 
-When the calls pass, sitesync writes a work order to `SITE/.sitesync/work/<id>/` (or `DIR/work/<id>/` with `--state DIR`), prints the calls, and exits with status 4. Its last line of output is a JSON object naming the order's folder:
+When the calls pass, sitesync writes a work order to `SITE/.sitesync/work/<id>/` (or `DIR/work/<id>/` with `--state DIR`), prints the calls, and exits with status 4. Its last line of output is a JSON object naming the order's folder and the adapters file the command loaded:
 
 ```text
 call 1: list_sites {"limit":50}
-{"order":"/home/sam/src/reading-list/site/.sitesync/work/3f2a…"}
+{"order":"/home/sam/src/reading-list/site/.sitesync/work/3f2a…","adapters":"/home/sam/.config/sitesync/adapters.json"}
 ```
 
 The agent then:
 
-1. Reads the calls with `sitesync order show ORDER`, which prints one JSON object after the same hash check `resume` makes: `by`, the program that resumes the order; `agent`, `claude-code` or `codex`, whose tools the calls name; and for each call its number `n`, `tool`, `args`, whether it is a `write`, and whether its result is still `missing`. A Claude operation's call also has `tools`, the tool each of Claude Code's tool sets makes it with.
+1. Reads the calls with `sitesync order show ORDER`, which prints one JSON object after the same hash check `resume` makes: `by`, the program that resumes the order; `agent`, `claude-code` or `codex`, whose tools the calls name; `adapters`, the adapters file the order was written with, or `null` for an order `sitesync-live` wrote for its own checks; and for each call its number `n`, `tool`, `args`, whether it is a `write`, and whether its result is still `missing`. A Claude operation's call also has `tools`, the tool each of Claude Code's tool sets makes it with.
 2. Makes each missing call exactly as written.
 3. Saves each call's raw output on standard input: `sitesync result ORDER N`. A call that failed is saved with `--failed`. Each result is saved once, up to 16 MiB, as UTF-8 text. `sitesync result ORDER N FILE` reads a file instead, but an agent should not write a result to a file.
-4. Runs `sitesync resume ORDER`, or `sitesync-live resume ORDER` when `by` is `sitesync-live`.
+4. Runs `sitesync resume ORDER --adapters FILE`, with the adapters file from the last line of the command that stopped, or `sitesync-live resume ORDER` when `by` is `sitesync-live`. When `resume` stops again, its own last line names the file for the next round.
+
+`resume` refuses an order written with another adapters file than the one it loaded, before it starts any adapter, and names both files. A resume without `--adapters` loads the default file, so it is refused when the command that stopped was given another one. Pass the file from the exit line. Never pass the path the refusal or `order show` reads from the order: the order lives in a folder a pull request can change, so it must not choose which program runs. When you no longer have the exit line, run the command that wrote the order again.
 
 A work order names the program that resumes it, inside the part its hash covers. `sitesync resume` refuses an order that names `sitesync-live`, which writes orders during `demo:deploy` and `live:test`, and `sitesync-live resume` refuses one that names `sitesync`. The shipped skill `sitesync-agent-step` carries out these steps for Claude Code and Codex.
 
