@@ -178,7 +178,7 @@ fn main_inner(args: Vec<String>) -> Result<u8, String> {
                 return Err("usage: sitesync-live resume ORDER".into());
             };
             let order = Path::new(order);
-            let l = sitesync_sdk::agent::read_order(order)?;
+            let l = sitesync_sdk::agent::read_order(&env.orders_dir(), order)?;
             if l.order.by.program != sitesync_sdk::agent::LIVE {
                 return Err(format!(
                     "{}: the order is resumed by {}; run `{} resume ORDER`",

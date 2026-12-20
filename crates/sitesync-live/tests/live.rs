@@ -403,8 +403,8 @@ impl Hosts {
 /// Carry out an order as an agent would: save a result for each call that
 /// has none, then resume. Returns the agent the order named.
 fn act(env: &Env, hosts: &mut Hosts, dir: &Path) -> (String, (Exit, Vec<String>)) {
-    let who = answer_calls(hosts, dir);
-    let run = agent::read_order(dir)
+    let who = answer_calls(&env.orders_dir(), hosts, dir);
+    let run = agent::read_order(&env.orders_dir(), dir)
         .unwrap()
         .order
         .by
@@ -416,11 +416,11 @@ fn act(env: &Env, hosts: &mut Hosts, dir: &Path) -> (String, (Exit, Vec<String>)
 
 /// Save a result for each call of the order that has none. Returns the
 /// agent the order named.
-fn answer_calls(hosts: &mut Hosts, dir: &Path) -> String {
-    let l = agent::read_order(dir).unwrap();
+fn answer_calls(orders: &Path, hosts: &mut Hosts, dir: &Path) -> String {
+    let l = agent::read_order(orders, dir).unwrap();
     let shown = agent::show(&l).unwrap();
     let who = str_arg(&shown, "agent");
-    let (site_dir, state) = agent::order_site(dir).unwrap();
+    let (site_dir, state) = agent::order_site(orders, dir).unwrap();
     let site = sitesync_sdk::site::Site::open(&site_dir)
         .unwrap()
         .with_state(state.as_deref())
@@ -445,7 +445,7 @@ fn answer_calls(hosts: &mut Hosts, dir: &Path) -> String {
             }
         }
         let (ok, out) = hosts.answer(&tool, &args);
-        agent::save_result(&site, dir, i + 1, out.as_bytes(), !ok).unwrap();
+        agent::save_result(&site, orders, dir, i + 1, out.as_bytes(), !ok).unwrap();
     }
     who
 }
@@ -600,15 +600,15 @@ fn a_forged_order_naming_another_adapters_file_stops_the_run() {
         let dir = dir.clone();
         stops += 1;
         assert!(stops < 60, "the run did not end");
-        let l = agent::read_order(&dir).unwrap();
+        let l = agent::read_order(&w.env.orders_dir(), &dir).unwrap();
         if recorded.is_some() || l.order.command == "harness" {
             exit = act(&w.env, &mut hosts, &dir).1.0;
             continue;
         }
         // The first core order: a repository that holds the state folder
         // rewrites it, and its hash, to name another adapters file.
-        answer_calls(&mut hosts, &dir);
-        recorded = Some(forge_adapters(&dir, &forged));
+        answer_calls(&w.env.orders_dir(), &mut hosts, &dir);
+        recorded = Some(forge_adapters(&w.env.orders_dir(), &dir, &forged));
         let started = starts(&hosts);
         assert!(started > 0, "the plan started no adapter");
         let run = l.order.by.run.clone().unwrap();
@@ -629,7 +629,7 @@ fn a_forged_order_naming_another_adapters_file_stops_the_run() {
 /// Point an order's `adapters` at `other` and write the matching hash, as
 /// someone who can write the state folder could. Returns the path the
 /// order named before.
-fn forge_adapters(dir: &Path, other: &Path) -> String {
+fn forge_adapters(orders: &Path, dir: &Path, other: &Path) -> String {
     use sitesync_sdk::digest::{hex, sha256};
     let p = dir.join("order.json");
     let text = fs::read_to_string(&p).unwrap();
@@ -640,13 +640,7 @@ fn forge_adapters(dir: &Path, other: &Path) -> String {
     assert!(text.contains(&field(&was)), "{text}");
     let text = text.replace(&field(&was), &field(other.to_str().unwrap()));
     fs::write(&p, &text).unwrap();
-    let hash = dir
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("orders")
-        .join(dir.file_name().unwrap());
+    let hash = orders.join(dir.file_name().unwrap());
     fs::write(hash, format!("sha256:{}\n", hex(&sha256(text.as_bytes())))).unwrap();
     was
 }

@@ -536,7 +536,7 @@ Some hosts publish only through tools in an AI agent's session. An adapter for s
 
 sitesync checks each call against the adapter's `tools` in the adapters file. A `read` tool is allowed in every request, a `write` tool only in a `publish` during `apply`, and a `restore` tool only in a `restore` during `apply`. Any other call stops the command. A Claude operation that writes is a write wherever the adapters file lists it, and sitesync also checks its arguments; see [Claude operations](#claude-operations). A round holds at most 20 calls, and one request at most 10 rounds.
 
-When the calls pass, sitesync writes a work order to `SITE/.sitesync/work/<id>/` (or `DIR/work/<id>/` with `--state DIR`), prints the calls, and exits with status 4. Its last line of output is a JSON object naming the order's folder and the adapters file the command loaded:
+When the calls pass, sitesync writes a work order to `SITE/.sitesync/work/<id>/` (or `DIR/work/<id>/` with `--state DIR`), keeps its hash in `$XDG_STATE_HOME/sitesync/orders/<id>` (or `~/.local/state/sitesync/orders/<id>`), prints the calls, and exits with status 4. Its last line of output is a JSON object naming the order's folder and the adapters file the command loaded:
 
 ```text
 call 1: list_sites {"limit":50}
@@ -551,6 +551,8 @@ The agent then:
 4. Runs `sitesync resume ORDER --adapters FILE`, with the adapters file from the last line of the command that stopped, or `sitesync-live resume ORDER` when `by` is `sitesync-live`. When `resume` stops again, its own last line names the file for the next round.
 
 `resume` refuses an order written with another adapters file than the one it loaded, before it starts any adapter, and names both files. A resume without `--adapters` loads the default file, so it is refused when the command that stopped was given another one. Pass the file from the exit line. Never pass the path the refusal or `order show` reads from the order: the order lives in a folder a pull request can change, so it must not choose which program runs. When you no longer have the exit line, run the command that wrote the order again.
+
+Run every command of one order with the same `HOME` and `XDG_STATE_HOME`. An order whose hash is not in that folder is refused, and the refusal names the folder sitesync looked in; an order written by a sitesync from before the hash moved there is refused the same way, so run the command that wrote it again. [Security](security.md#a-work-orders-hash) explains why the hash lives outside the repository.
 
 A work order names the program that resumes it, inside the part its hash covers. `sitesync resume` refuses an order that names `sitesync-live`, which writes orders during `demo:deploy` and `live:test`, and `sitesync-live resume` refuses one that names `sitesync`. The shipped skill `sitesync-agent-step` carries out these steps for Claude Code and Codex.
 

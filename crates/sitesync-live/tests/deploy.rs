@@ -192,15 +192,15 @@ fn world(name: &str) -> World {
 }
 
 /// Save an empty result for each call of the order.
-fn answer_calls(dir: &Path) {
-    let l = agent::read_order(dir).unwrap();
-    let (site_dir, state) = agent::order_site(dir).unwrap();
+fn answer_calls(orders: &Path, dir: &Path) {
+    let l = agent::read_order(orders, dir).unwrap();
+    let (site_dir, state) = agent::order_site(orders, dir).unwrap();
     let s = sitesync_sdk::site::Site::open(&site_dir)
         .unwrap()
         .with_state(state.as_deref())
         .unwrap();
     for n in 1..=l.order.calls.len() {
-        let _ = agent::save_result(&s, dir, n, b"{}", false);
+        let _ = agent::save_result(&s, orders, dir, n, b"{}", false);
     }
 }
 
@@ -220,8 +220,8 @@ fn deploy_publishes_each_copy_outside_the_checkout_and_lists_the_slug() {
         let dir = dir.clone();
         stops += 1;
         assert!(stops < 10, "{out:?}");
-        answer_calls(&dir);
-        let id = agent::read_order(&dir)
+        answer_calls(&env.orders_dir(), &dir);
+        let id = agent::read_order(&env.orders_dir(), &dir)
             .unwrap()
             .order
             .by
@@ -267,12 +267,12 @@ fn deploy_resume_refuses_an_order_naming_another_adapters_file() {
     let Exit::Agent(dir) = exit else {
         panic!("the Claude copy needs the agent: {out:?}")
     };
-    answer_calls(&dir);
+    answer_calls(&w.env.orders_dir(), &dir);
     let forged = w.host.parent().unwrap().join("elsewhere/adapters.json");
-    let recorded = forge_adapters(&dir, &forged);
+    let recorded = forge_adapters(&w.env.orders_dir(), &dir, &forged);
     let started = starts(&w.host);
     assert!(started > 0, "the plan started no adapter");
-    let id = agent::read_order(&dir)
+    let id = agent::read_order(&w.env.orders_dir(), &dir)
         .unwrap()
         .order
         .by
@@ -291,7 +291,7 @@ fn deploy_resume_refuses_an_order_naming_another_adapters_file() {
 /// Point an order's `adapters` at `other` and write the matching hash, as
 /// someone who can write the state folder could. Returns the path the
 /// order named before.
-fn forge_adapters(dir: &Path, other: &Path) -> String {
+fn forge_adapters(orders: &Path, dir: &Path, other: &Path) -> String {
     use sitesync_sdk::digest::{hex, sha256};
     use sitesync_sdk::json::{self, Value};
     let p = dir.join("order.json");
@@ -306,13 +306,7 @@ fn forge_adapters(dir: &Path, other: &Path) -> String {
     assert!(text.contains(&field(&was)), "{text}");
     let text = text.replace(&field(&was), &field(other.to_str().unwrap()));
     fs::write(&p, &text).unwrap();
-    let hash = dir
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("orders")
-        .join(dir.file_name().unwrap());
+    let hash = orders.join(dir.file_name().unwrap());
     fs::write(hash, format!("sha256:{}\n", hex(&sha256(text.as_bytes())))).unwrap();
     was
 }

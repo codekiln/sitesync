@@ -420,6 +420,8 @@ pub struct Ctx<'a> {
     pub by: By,
     /// The `--default-branch` the command ran with, kept in its orders.
     pub default_branch: Option<String>,
+    /// The person's order-hash folder, from `locate_orders`.
+    pub orders: PathBuf,
     described: BTreeMap<String, Describe>,
 }
 
@@ -427,6 +429,7 @@ impl<'a> Ctx<'a> {
     pub fn new(
         site: &'a Site,
         adapters: &'a Adapters,
+        orders: &Path,
         timeout: Duration,
     ) -> Result<Ctx<'a>, String> {
         let site_dir =
@@ -438,6 +441,7 @@ impl<'a> Ctx<'a> {
             timeout,
             by: By::core(),
             default_branch: None,
+            orders: orders.to_path_buf(),
             described: BTreeMap::new(),
         })
     }
@@ -571,7 +575,7 @@ impl<'a> Ctx<'a> {
                     progress: progress(),
                     files: BTreeMap::new(),
                 };
-                let dir = write_order(self.site, order, files)?;
+                let dir = write_order(self.site, &self.orders, order, files)?;
                 Err(Stop::Agent { dir, calls })
             }
         }
@@ -866,16 +870,21 @@ const ORDER_LIMITS: Limits = Limits {
 };
 
 /// Write a work order under the site's state folder, with extra files and
-/// their digests, and keep its hash. The live harness writes its own orders
-/// with this, so they are checked like the core's.
+/// their digests, and keep its hash in `<orders>/<id>`. The live harness
+/// writes its own orders with this, so they are checked like the core's.
 pub fn write_order(
     site: &Site,
+    orders: &Path,
     mut order: Order,
     files: &[(String, Vec<u8>)],
 ) -> Result<PathBuf, String> {
     utf8_adapters(&order)?;
     let work = state_sub(site, "work")?;
-    let orders = state_sub(site, "orders")?;
+    let root = state_dir(site)?;
+    make_orders(orders)?;
+    let site_dir =
+        fs::canonicalize(&site.dir).map_err(|e| format!("{}: {e}", site.dir.display()))?;
+    check_orders(orders, &site_dir, &root)?;
     let dir = work.join(&order.id);
     fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     fs::create_dir(dir.join("results")).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -909,6 +918,41 @@ fn utf8_adapters(order: &Order) -> Result<(), String> {
     }
 }
 
+/// Make the order-hash folder and its parents when missing. A folder this
+/// makes only its owner can open.
+fn make_orders(orders: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(orders).is_ok() {
+        return Ok(());
+    }
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(orders)
+        .map_err(|e| format!("the order-hash folder {}: {e}", orders.display()))
+}
+
+/// Refuse an order-hash folder that lies inside the site's working tree or
+/// the order's state folder, passes through a link, or that another user
+/// can write. A repository could otherwise vouch for an order it carries.
+fn check_orders(orders: &Path, site_dir: &Path, state: &Path) -> Result<(), String> {
+    let tree = crate::site::worktree_of(site_dir).unwrap_or_else(|| site_dir.to_path_buf());
+    adapter::check_trusted_dir(orders, "the order-hash folder", &tree)?;
+    if let Ok(state) = fs::canonicalize(state)
+        && orders.starts_with(&state)
+    {
+        return Err(format!(
+            "the order-hash folder {}: inside the state folder {}; it must be the person's own folder",
+            orders.display(),
+            state.display()
+        ));
+    }
+    Ok(())
+}
+
 /// The state folder that holds a work order's folder (`<state>/work/<id>`),
 /// and the order's id.
 fn order_root(dir: &Path) -> Result<(PathBuf, String), String> {
@@ -933,22 +977,25 @@ pub struct Loaded {
     /// The state folder that holds the order.
     pub root: PathBuf,
     pub order: Order,
+    /// The file that keeps the order's hash, `<orders>/<id>`.
+    hash: PathBuf,
 }
 
-/// Read a work order and check it against the hash kept beside it, in
-/// `<state>/orders/<id>`. The order must name the state folder it lies in.
-/// This needs no site, so `sitesync order show` and the live harness can
-/// read an order before they open its site.
-pub fn read_order(dir: &Path) -> Result<Loaded, String> {
+/// Read a work order and check it against the hash kept in
+/// `<orders>/<id>`, the person's order-hash folder. The order must name the
+/// state folder it lies in. This needs no site, so `sitesync order show`
+/// and the live harness can read an order before they open its site.
+pub fn read_order(orders: &Path, dir: &Path) -> Result<Loaded, String> {
     let (root, id) = order_root(dir)?;
     real_dir(&root.join("work"))?;
     let dir = root.join("work").join(&id);
     real_dir(&dir)?;
-    let hash_path = root.join("orders").join(&id);
+    let hash_path = orders.join(&id);
     let kept = fs::read_to_string(&hash_path).map_err(|_| {
         format!(
-            "{}: no hash is kept for this order; it was finished already or was not written by sitesync",
-            dir.display()
+            "{}: no hash is kept for this order in {}; it was finished already, was written by an older sitesync (run the command again), or was not written by sitesync",
+            dir.display(),
+            orders.display()
         )
     })?;
     let path = dir.join("order.json");
@@ -978,19 +1025,30 @@ pub fn read_order(dir: &Path) -> Result<Loaded, String> {
             path.display()
         ));
     }
-    Ok(Loaded { dir, root, order })
+    check_orders(orders, &order.site_dir, &root)?;
+    adapter::check_trusted(
+        &hash_path,
+        "the order's hash file",
+        &crate::site::worktree_of(&order.site_dir).unwrap_or_else(|| order.site_dir.clone()),
+    )?;
+    Ok(Loaded {
+        dir,
+        root,
+        order,
+        hash: hash_path,
+    })
 }
 
 /// The site folder and state folder a work order names, after its hash
 /// check.
-pub fn order_site(dir: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
-    let l = read_order(dir)?;
+pub fn order_site(orders: &Path, dir: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let l = read_order(orders, dir)?;
     Ok((l.order.site_dir, l.order.state))
 }
 
 /// Read a work order of this site and check it against its hash.
-pub fn load_order(site: &Site, dir: &Path) -> Result<Loaded, String> {
-    let l = read_order(dir)?;
+pub fn load_order(site: &Site, orders: &Path, dir: &Path) -> Result<Loaded, String> {
+    let l = read_order(orders, dir)?;
     let here = fs::canonicalize(&site.dir).map_err(|e| format!("{}: {e}", site.dir.display()))?;
     if l.order.site_dir != here || l.order.state != site.state {
         return Err(format!("{}: not a work order of this site", dir.display()));
@@ -1125,20 +1183,20 @@ impl Loaded {
     /// Mark the order finished: its hash is removed, so it cannot be
     /// resumed twice.
     pub fn finish(&self, _site: &Site) -> Result<(), String> {
-        let p = self.root.join("orders").join(&self.order.id);
-        fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))
+        fs::remove_file(&self.hash).map_err(|e| format!("{}: {e}", self.hash.display()))
     }
 }
 
 /// Save the raw output of call `n` (counted from 1) of a work order, once.
 pub fn save_result(
     site: &Site,
+    orders: &Path,
     dir: &Path,
     n: usize,
     bytes: &[u8],
     failed: bool,
 ) -> Result<PathBuf, String> {
-    let l = load_order(site, dir)?;
+    let l = load_order(site, orders, dir)?;
     if n == 0 || n > l.order.calls.len() {
         return Err(format!(
             "the order has calls 1 to {}; there is no call {n}",
@@ -1189,10 +1247,11 @@ pub enum Resumed {
 pub fn resume(
     site: &Site,
     adapters: &Adapters,
+    orders: &Path,
     dir: &Path,
     by: &By,
 ) -> Result<(Loaded, Resumed), String> {
-    let l = load_order(site, dir)?;
+    let l = load_order(site, orders, dir)?;
     let o = &l.order;
     if o.by.program != by.program {
         return Err(format!(

@@ -9,6 +9,27 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Instant;
 
+/// The order-hash folder's state home for this test program: under the
+/// target's temp folder, at its real path, never the person's own.
+fn state_home() -> PathBuf {
+    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("state-home-adapters");
+    fs::create_dir_all(&p).unwrap();
+    fs::canonicalize(&p).unwrap()
+}
+
+/// The folder where sitesync keeps work order hashes in these tests.
+#[allow(dead_code)]
+fn orders_dir() -> PathBuf {
+    state_home().join("sitesync").join("orders")
+}
+
+/// `sitesync`, run with this test program's `XDG_STATE_HOME`.
+fn sitesync() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_sitesync"));
+    c.env("XDG_STATE_HOME", state_home());
+    c
+}
+
 const MANIFEST: &str = r#"{
   "site": "reading-list",
   "copies": ["claude", "chatgpt", "pages"],
@@ -212,7 +233,7 @@ impl T {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_sitesync"))
+        sitesync()
             .current_dir(&self.site)
             .args(args)
             .output()
@@ -590,7 +611,7 @@ fn the_adapter_sees_only_its_entrys_environment_and_starts_outside_the_checkout(
         ("pages", ""),
     ]));
     let a = t.adapters_path();
-    let o = Command::new(env!("CARGO_BIN_EXE_sitesync"))
+    let o = sitesync()
         .current_dir(&t.site)
         .env("GH_TOKEN", "secret-token-value")
         .env("GIT_DIR", "/nowhere")
@@ -822,7 +843,7 @@ fn check_passes_a_site_with_no_records_and_starts_no_adapter_without_the_flag() 
     let xdg = t.cfg.join("xdg");
     fs::create_dir_all(xdg.join("sitesync")).unwrap();
     fs::copy(t.adapters_path(), xdg.join("sitesync/adapters.json")).unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_sitesync"))
+    let o = sitesync()
         .current_dir(&t.site)
         .env("XDG_CONFIG_HOME", &xdg)
         .arg("check")
@@ -2142,14 +2163,7 @@ fn rewrite_order(order: &str, edit: impl Fn(String) -> String) {
     let p = dir.join("order.json");
     let text = edit(fs::read_to_string(&p).unwrap());
     fs::write(&p, &text).unwrap();
-    let id = dir.file_name().unwrap();
-    let hash = dir
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("orders")
-        .join(id);
+    let hash = orders_dir().join(dir.file_name().unwrap());
     fs::write(hash, format!("sha256:{}\n", hex(&sha256(text.as_bytes())))).unwrap();
 }
 
@@ -2282,7 +2296,7 @@ fn resume_with_exit_line_adapters_ignores_xdg_config_home() {
     fs::copy(t.adapters_path(), other.join("adapters.json")).unwrap();
     private(&other.join("adapters.json"), 0o644);
     let resume = |extra: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_sitesync"))
+        sitesync()
             .current_dir(&t.site)
             .args(["resume", &order])
             .args(extra)
@@ -2316,7 +2330,7 @@ fn order_show_prints_the_calls_and_which_are_missing() {
         .unwrap()
         .count();
     // A result saved from standard input.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sitesync"))
+    let mut child = sitesync()
         .args(["result", &order, "1"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -4113,4 +4127,91 @@ fn check_with_adapters_passes_a_copy_not_built_yet() {
     t.script(vec![rule(r#"{"op":"describe"}"#, &[EXACT_DESCRIBE])]);
     let o = t.with(&["check"]);
     assert_eq!(code(&o), 0, "{}", out(&o));
+}
+
+/// An apply stopped for an agent, its order under `<site>/.sitesync/`.
+fn stopped_apply(name: &str) -> (T, String) {
+    let (t, d) = publishable(name);
+    let mut rules = vec![set(
+        rule(
+            r#"{"op":"publish"}"#,
+            &[r#"{"ok":true,"needs":[{"tool":"get_artifact","args":{"slug":"a"}}]}"#],
+        ),
+        "round",
+        Value::Int(0),
+    )];
+    rules.extend(publish_rules(&d, false));
+    t.script(rules);
+    assert_eq!(code(&t.with(&["plan"])), 0);
+    let o = apply(&t);
+    assert_eq!(code(&o), 4, "{}", out(&o));
+    (t, order_of(&o))
+}
+
+/// Move an order's kept hash from the person's folder to `to`.
+fn move_hash(order: &str, to: &Path) {
+    let id = Path::new(order).file_name().unwrap();
+    fs::create_dir_all(to).unwrap();
+    fs::rename(orders_dir().join(id), to.join(id)).unwrap();
+}
+
+/// Refused with exit 2, with no tool call printed and no adapter started.
+fn refused_quietly(t: &T, o: &Output) -> String {
+    assert_eq!(code(o), 2, "{}", out(o));
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(!stdout.contains("get_artifact"), "{stdout}");
+    assert!(t.log_lines().is_empty(), "an adapter started");
+    out(o)
+}
+
+#[test]
+fn order_show_refuses_a_forged_order_with_its_hash_committed_in_the_site_folder() {
+    let (t, order) = stopped_apply("forged-order-hash-in-site");
+    // The repository carries the order and a matching hash beside it.
+    move_hash(&order, &t.site.join(".sitesync").join("orders"));
+    t.clear_log();
+    let o = t.run(&["order", "show", &order]);
+    let text = refused_quietly(&t, &o);
+    assert!(text.contains(orders_dir().to_str().unwrap()), "{text}");
+    t.clear_log();
+    let o = t.with(&["resume", &order, "--default-branch", "main"]);
+    let text = refused_quietly(&t, &o);
+    assert!(text.contains("no hash is kept"), "{text}");
+}
+
+#[test]
+fn order_from_older_sitesync_refused_with_run_again() {
+    let (t, order) = stopped_apply("older-order-hash");
+    // An older sitesync kept the hash in <state>/orders/<id>.
+    let state = Path::new(&order).parent().unwrap().parent().unwrap();
+    move_hash(&order, &state.join("orders"));
+    t.clear_log();
+    let o = t.with(&["resume", &order, "--default-branch", "main"]);
+    let text = refused_quietly(&t, &o);
+    assert!(text.contains(orders_dir().to_str().unwrap()), "{text}");
+    assert!(text.contains("older sitesync"), "{text}");
+    assert!(text.contains("run the command again"), "{text}");
+}
+
+#[test]
+fn order_show_refuses_a_hash_folder_inside_the_checkout() {
+    let (t, order) = stopped_apply("order-hash-folder-in-checkout");
+    // XDG_STATE_HOME points inside the checkout, at a matching hash.
+    let xdg = t.repo.join("xdg");
+    let inside = xdg.join("sitesync").join("orders");
+    move_hash(&order, &inside);
+    for d in [&xdg, &xdg.join("sitesync"), &inside] {
+        private(d, 0o755);
+    }
+    let id = Path::new(&order).file_name().unwrap();
+    private(&inside.join(id), 0o644);
+    t.clear_log();
+    let o = Command::new(env!("CARGO_BIN_EXE_sitesync"))
+        .current_dir(&t.site)
+        .env("XDG_STATE_HOME", &xdg)
+        .args(["order", "show", &order])
+        .output()
+        .unwrap();
+    let text = refused_quietly(&t, &o);
+    assert!(text.contains("inside the working tree"), "{text}");
 }

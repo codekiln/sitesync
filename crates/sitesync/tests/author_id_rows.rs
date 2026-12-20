@@ -5,6 +5,27 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+/// The order-hash folder's state home for this test program: under the
+/// target's temp folder, at its real path, never the person's own.
+fn state_home() -> PathBuf {
+    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("state-home-author_id_rows");
+    fs::create_dir_all(&p).unwrap();
+    fs::canonicalize(&p).unwrap()
+}
+
+/// The folder where sitesync keeps work order hashes in these tests.
+#[allow(dead_code)]
+fn orders_dir() -> PathBuf {
+    state_home().join("sitesync").join("orders")
+}
+
+/// `sitesync`, run with this test program's `XDG_STATE_HOME`.
+fn sitesync() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_sitesync"));
+    c.env("XDG_STATE_HOME", state_home());
+    c
+}
+
 const MANIFEST: &str = r#"{
   "site": "notes",
   "copies": ["claude"],
@@ -29,7 +50,7 @@ fn check(name: &str, author_id: &str) -> Output {
         ),
     )
     .unwrap();
-    Command::new(env!("CARGO_BIN_EXE_sitesync"))
+    sitesync()
         .args(["check", dir.to_str().unwrap()])
         .output()
         .unwrap()

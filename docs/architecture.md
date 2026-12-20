@@ -187,7 +187,7 @@ The plan puts back only rows whose `host` is the copy and that have an author id
 
 Claude artifacts and ChatGPT Sites publish only through tools in an AI agent's session. An adapter for one of them answers a request with the exact tool calls it needs. The core checks each call against the tools the user allowed for that adapter, writes a work order, and exits with code 4. The agent makes the calls, saves each raw result with `sitesync result`, and runs `sitesync resume`, which repeats the checks and continues the command. The agent never interprets instructions; it makes listed calls and saves what they return. [Adapters](adapters.md) describes the work order.
 
-A work order records, inside its hash, the program that resumes it (`by`: `sitesync`, or `sitesync-live` with its run or deploy id), its state folder and its default branch. `sitesync order show ORDER` prints its calls, which agent's tools they need, and which results are still missing; the `sitesync-agent-step` skill tells an agent to work from that output alone.
+A work order records, inside its hash, the program that resumes it (`by`: `sitesync`, or `sitesync-live` with its run or deploy id), its state folder and its default branch. The hash lives in the person's order-hash folder, which `agent::locate_orders` finds from `XDG_STATE_HOME` and `HOME` alone; the CLI and `sitesync-live` pass it to every order function. `sitesync order show ORDER` prints its calls, which agent's tools they need, and which results are still missing; the `sitesync-agent-step` skill tells an agent to work from that output alone.
 
 ## Where the rules are enforced
 

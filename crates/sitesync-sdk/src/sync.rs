@@ -853,7 +853,7 @@ pub fn resume(
     default_branch: Option<&str>,
 ) -> Result<ResumeDone, Stop> {
     let site: &Site = ctx.site;
-    let (loaded, state) = agent::resume(site, ctx.adapters, dir, &ctx.by)?;
+    let (loaded, state) = agent::resume(site, ctx.adapters, &ctx.orders, dir, &ctx.by)?;
     if ctx.by.run.is_some() && loaded.order.by.run != ctx.by.run {
         return Err(Stop::Failed(format!(
             "{}: the order belongs to another run",
@@ -930,7 +930,7 @@ pub fn resume(
 
 /// The site a work order belongs to, opened with the state folder the
 /// order recorded, which is checked again.
-pub fn order_site(dir: &Path) -> Result<Site, String> {
-    let (site_dir, state) = agent::order_site(dir)?;
+pub fn order_site(orders: &Path, dir: &Path) -> Result<Site, String> {
+    let (site_dir, state) = agent::order_site(orders, dir)?;
     Site::open(&site_dir)?.with_state(state.as_deref())
 }

@@ -344,7 +344,12 @@ impl<'a> Runner<'a> {
                 let site = self.site()?;
                 let adapters = self.adapters()?;
                 let git = self.git();
-                let mut ctx = Ctx::new(&site, &adapters, Duration::from_secs(300))?;
+                let mut ctx = Ctx::new(
+                    &site,
+                    &adapters,
+                    &self.env.orders_dir(),
+                    Duration::from_secs(300),
+                )?;
                 ctx.by = By::live(&self.st.run);
                 ctx.default_branch = Some("main".into());
                 f(&mut ctx, &git)
@@ -467,6 +472,7 @@ impl<'a> Runner<'a> {
         let site = self.site()?;
         let o = harness::write(
             &site,
+            &self.env.orders_dir(),
             &self.st.run,
             kind,
             rounds,
@@ -1498,7 +1504,7 @@ pub fn resume(env: &Env, order: &Path, run: &str) -> Result<(Exit, Vec<String>),
             order.display()
         ));
     }
-    let l = sitesync_sdk::agent::read_order(order)?;
+    let l = sitesync_sdk::agent::read_order(&env.orders_dir(), order)?;
     // Every saved result is read for private ids before anything else
     // writes a record, state or report.
     if let Ok(results) = l.results() {
@@ -1529,12 +1535,23 @@ pub fn resume(env: &Env, order: &Path, run: &str) -> Result<(Exit, Vec<String>),
         } else {
             r.targets(&host)?
         };
-        r.harness = Some(harness::resume(&site, order, &r.st.run, &target)?);
+        r.harness = Some(harness::resume(
+            &site,
+            &env.orders_dir(),
+            order,
+            &r.st.run,
+            &target,
+        )?);
     } else {
         let site = r.site()?;
         let adapters = r.adapters()?;
         let git = r.git();
-        let mut ctx = Ctx::new(&site, &adapters, Duration::from_secs(300))?;
+        let mut ctx = Ctx::new(
+            &site,
+            &adapters,
+            &env.orders_dir(),
+            Duration::from_secs(300),
+        )?;
         ctx.by = By::live(&r.st.run);
         r.resumed = Some(sync::resume(&mut ctx, &git, order, None));
     }

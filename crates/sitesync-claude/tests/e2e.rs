@@ -786,6 +786,7 @@ impl World {
             }
             let r = Command::new(sitesync())
                 .env_clear()
+                .env("HOME", &self.root)
                 .current_dir(&self.repo)
                 .args(&args)
                 .output()
