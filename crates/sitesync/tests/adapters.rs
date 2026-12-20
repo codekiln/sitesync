@@ -2256,6 +2256,50 @@ fn resume_refuses_adapters_flag_naming_another_file() {
 }
 
 #[test]
+fn resume_with_exit_line_adapters_ignores_xdg_config_home() {
+    let t = T::new("exit-line-adapters");
+    let d = t.dist("claude", "a");
+    let mut rules = vec![set(
+        rule(r#"{"op":"status","copy":"claude"}"#, &[NEEDS_READ]),
+        "round",
+        Value::Int(0),
+    )];
+    rules.extend(status_rules(&[("claude", &d)]));
+    t.script(rules);
+    let o = t.with(&["plan", "--copy", "claude"]);
+    let order = order_of(&o);
+    let text = String::from_utf8_lossy(&o.stdout).to_string();
+    let last = parse(text.lines().last().unwrap());
+    let named = get(&last, "adapters");
+    assert_eq!(named, t.adapters_path().to_str().unwrap(), "{text}");
+    assert_eq!(code(&save(&t, &order, 1, "{}")), 0);
+    // The agent's shell points XDG_CONFIG_HOME at another adapters file.
+    let xdg = t.cfg.parent().unwrap().join("agent-xdg");
+    let other = xdg.join("sitesync");
+    fs::create_dir_all(&other).unwrap();
+    private(&xdg, 0o755);
+    private(&other, 0o755);
+    fs::copy(t.adapters_path(), other.join("adapters.json")).unwrap();
+    private(&other.join("adapters.json"), 0o644);
+    let resume = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_sitesync"))
+            .current_dir(&t.site)
+            .args(["resume", &order])
+            .args(extra)
+            .env("XDG_CONFIG_HOME", &xdg)
+            .output()
+            .unwrap()
+    };
+    t.clear_log();
+    let o = resume(&[]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains(&named), "{}", out(&o));
+    assert!(t.log_lines().is_empty(), "an adapter started");
+    let o = resume(&["--adapters", &named]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+}
+
+#[test]
 fn order_show_prints_the_calls_and_which_are_missing() {
     let (t, _, _, order) = applied_with_state("order-show");
     let o = t.run(&["order", "show", &order]);
