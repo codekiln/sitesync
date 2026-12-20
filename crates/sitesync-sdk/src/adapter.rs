@@ -75,6 +75,35 @@ pub fn locate(
 /// symbolic link, lies inside the working tree, or that a user other than
 /// its owner can write, and the same for the folder that holds it.
 pub fn check_trusted(p: &Path, what: &str, worktree: &Path) -> Result<(), String> {
+    let real = trusted_path(p, what, worktree)?;
+    let shown = p.display();
+    let meta = fs::metadata(&real).map_err(|e| format!("{what} {shown}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{what} {shown}: not a regular file"));
+    }
+    writable_by_others(&real, what)?;
+    if let Some(parent) = real.parent() {
+        writable_by_others(parent, &format!("the folder of {what}"))?;
+    }
+    Ok(())
+}
+
+/// Refuse a folder that is relative, has `.` or `..` in it, passes through
+/// a symbolic link, lies inside the working tree, or that a user other than
+/// its owner can write.
+pub fn check_trusted_dir(p: &Path, what: &str, worktree: &Path) -> Result<(), String> {
+    let real = trusted_path(p, what, worktree)?;
+    let shown = p.display();
+    let meta = fs::metadata(&real).map_err(|e| format!("{what} {shown}: {e}"))?;
+    if !meta.is_dir() {
+        return Err(format!("{what} {shown}: not a folder"));
+    }
+    writable_by_others(&real, what)
+}
+
+/// The checks `check_trusted` and `check_trusted_dir` share; the path,
+/// which has no link in it.
+fn trusted_path(p: &Path, what: &str, worktree: &Path) -> Result<PathBuf, String> {
     let shown = p.display();
     if !p.is_absolute() {
         return Err(format!("{what} {shown}: not an absolute path"));
@@ -99,15 +128,7 @@ pub fn check_trusted(p: &Path, what: &str, worktree: &Path) -> Result<(), String
             tree.display()
         ));
     }
-    let meta = fs::metadata(&real).map_err(|e| format!("{what} {shown}: {e}"))?;
-    if !meta.is_file() {
-        return Err(format!("{what} {shown}: not a regular file"));
-    }
-    writable_by_others(&real, what)?;
-    if let Some(parent) = real.parent() {
-        writable_by_others(parent, &format!("the folder of {what}"))?;
-    }
-    Ok(())
+    Ok(real)
 }
 
 #[cfg(unix)]

@@ -64,6 +64,12 @@ impl Env {
             .join("sitesync")
     }
 
+    /// Where the core keeps work order hashes: `orders` under
+    /// `state_root`, the folder `agent::locate_orders` finds.
+    pub fn orders_dir(&self) -> PathBuf {
+        self.state_root().join("orders")
+    }
+
     /// `$XDG_CONFIG_HOME/sitesync`, or `~/.config/sitesync`.
     pub fn config_dir(&self) -> PathBuf {
         self.config_home

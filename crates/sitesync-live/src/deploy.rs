@@ -188,7 +188,12 @@ impl<'a> Deploy<'a> {
                         .clone()
                         .unwrap_or_else(|| self.env.child_env()),
                 );
-                let mut ctx = Ctx::new(&site, &adapters, Duration::from_secs(300))?;
+                let mut ctx = Ctx::new(
+                    &site,
+                    &adapters,
+                    &self.env.orders_dir(),
+                    Duration::from_secs(300),
+                )?;
                 ctx.by = By::live(&self.id);
                 f(&mut ctx, &git)
             }
@@ -453,7 +458,7 @@ pub fn resume(env: &Env, order: &Path, id: &str) -> Result<(Exit, Vec<String>), 
             order.display()
         ));
     }
-    let l = sitesync_sdk::agent::read_order(order)?;
+    let l = sitesync_sdk::agent::read_order(&env.orders_dir(), order)?;
     if let Ok(Ok(results)) = l.results() {
         let found: Vec<String> = results.iter().flat_map(|r| ids::scan(&r.output)).collect();
         ids::add(&env.ids_file(), &found)?;
@@ -470,7 +475,12 @@ pub fn resume(env: &Env, order: &Path, id: &str) -> Result<(Exit, Vec<String>), 
         &j.site_dir,
         adapters.git_env.clone().unwrap_or_else(|| env.child_env()),
     );
-    let mut ctx = Ctx::new(&site, &adapters, Duration::from_secs(300))?;
+    let mut ctx = Ctx::new(
+        &site,
+        &adapters,
+        &env.orders_dir(),
+        Duration::from_secs(300),
+    )?;
     ctx.by = By::live(&d.id);
     d.resumed = Some(sync::resume(&mut ctx, &git, order, None));
     d.pending = None;

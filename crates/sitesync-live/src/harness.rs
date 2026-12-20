@@ -121,8 +121,10 @@ pub fn guard(kind: Kind, calls: &[Call], target: &[String]) -> Result<(), String
 }
 
 /// Write a harness order for the run's test site.
+#[allow(clippy::too_many_arguments)]
 pub fn write(
     site: &Site,
+    orders: &Path,
     run: &str,
     kind: Kind,
     rounds: &[Round],
@@ -151,7 +153,7 @@ pub fn write(
         progress,
         files: BTreeMap::new(),
     };
-    agent::write_order(site, order, &[])
+    agent::write_order(site, orders, order, &[])
 }
 
 /// A harness order whose results are all saved: its kind, every round
@@ -164,8 +166,14 @@ pub struct Resumed {
 
 /// Read a harness order of this run, check its calls against the fixed
 /// list again, and take its results.
-pub fn resume(site: &Site, dir: &Path, run: &str, target: &[String]) -> Result<Resumed, String> {
-    let l = agent::load_order(site, dir)?;
+pub fn resume(
+    site: &Site,
+    orders: &Path,
+    dir: &Path,
+    run: &str,
+    target: &[String],
+) -> Result<Resumed, String> {
+    let l = agent::load_order(site, orders, dir)?;
     let o = &l.order;
     if o.command != "harness" || o.by != By::live(run) {
         return Err(format!(

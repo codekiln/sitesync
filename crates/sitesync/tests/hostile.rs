@@ -6,6 +6,27 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+/// The order-hash folder's state home for this test program: under the
+/// target's temp folder, at its real path, never the person's own.
+fn state_home() -> PathBuf {
+    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("state-home-hostile");
+    fs::create_dir_all(&p).unwrap();
+    fs::canonicalize(&p).unwrap()
+}
+
+/// The folder where sitesync keeps work order hashes in these tests.
+#[allow(dead_code)]
+fn orders_dir() -> PathBuf {
+    state_home().join("sitesync").join("orders")
+}
+
+/// `sitesync`, run with this test program's `XDG_STATE_HOME`.
+fn sitesync() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_sitesync"));
+    c.env("XDG_STATE_HOME", state_home());
+    c
+}
+
 const MANIFEST: &str = r#"{
   "site": "t",
   "copies": ["claude", "chatgpt", "pages"],
@@ -66,7 +87,7 @@ impl Site {
         p
     }
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_sitesync"))
+        sitesync()
             .current_dir(&self.dir)
             .args(args)
             .output()
@@ -643,7 +664,7 @@ fn an_empty_read_of_a_host_with_one_row_is_stopped() {
 #[test]
 fn check_on_a_site_folder_given_as_an_argument_reads_that_folder() {
     let s = Site::new("check-arg");
-    let o = Command::new(env!("CARGO_BIN_EXE_sitesync"))
+    let o = sitesync()
         .args(["check", s.dir.to_str().unwrap()])
         .output()
         .unwrap();

@@ -191,7 +191,12 @@ Arguments:
 Options:
   --failed  The call failed; FILE holds its error
 
-A result is saved once. Save the output exactly as the tool returned it.";
+A result is saved once. Save the output exactly as the tool returned it.
+
+sitesync keeps each work order's hash in $XDG_STATE_HOME/sitesync/orders, or
+~/.local/state/sitesync/orders, and accepts an order only when its hash
+there matches. Run every command of one order with the same HOME and
+XDG_STATE_HOME.";
 
 const RESUME_HELP: &str = "\
 Continue a command that stopped for an agent
@@ -222,7 +227,12 @@ it loads, before it starts any adapter, and names both files. It never
 loads the file an order names.
 
 An order names the program that resumes it. resume refuses an order that
-names sitesync-live: continue it with `sitesync-live resume ORDER`.";
+names sitesync-live: continue it with `sitesync-live resume ORDER`.
+
+sitesync keeps each work order's hash in $XDG_STATE_HOME/sitesync/orders, or
+~/.local/state/sitesync/orders, and accepts an order only when its hash
+there matches. Run every command of one order with the same HOME and
+XDG_STATE_HOME.";
 
 const ORDER_HELP: &str = "\
 Show a work order's calls as JSON, for an agent
@@ -239,7 +249,12 @@ agent is claude-code or codex, the agent whose tools the calls name.
 adapters is the adapters file the order was written with; resume refuses
 the order with any other file. It is null for a live harness order.
 missing is true for a call whose result is not saved yet. order show
-changes nothing.";
+changes nothing.
+
+sitesync keeps each work order's hash in $XDG_STATE_HOME/sitesync/orders, or
+~/.local/state/sitesync/orders, and accepts an order only when its hash
+there matches. Run every command of one order with the same HOME and
+XDG_STATE_HOME.";
 
 fn kind_text(k: Kind) -> &'static str {
     match k {
@@ -282,6 +297,16 @@ fn git_for(dir: &Path, adapters: Option<&Adapters>) -> Git {
     Git::new(dir, env)
 }
 
+/// The person's order-hash folder, from `XDG_STATE_HOME` and `HOME` alone.
+fn orders_dir() -> Result<PathBuf, String> {
+    let xdg = std::env::var("XDG_STATE_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    agent::locate_orders(xdg.as_deref(), home.as_deref()).ok_or_else(|| {
+        "no folder for work order hashes: set HOME or XDG_STATE_HOME to an absolute folder"
+            .to_string()
+    })
+}
+
 fn load_adapters(dir: &Path, opts: &AdapterOpts) -> Result<Adapters, String> {
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     let home = std::env::var("HOME").ok();
@@ -298,7 +323,7 @@ fn check(dir: &Path, adapters: bool, opts: &AdapterOpts) -> Result<Done, String>
     let mut r = site::check(&s)?;
     if adapters {
         let a = load_adapters(dir, opts)?;
-        let mut ctx = Ctx::new(&s, &a, opts.timeout)?;
+        let mut ctx = Ctx::new(&s, &a, &orders_dir()?, opts.timeout)?;
         r.problems.extend(sync::check_adapters(&mut ctx));
     }
     println!("check {}: copies {}", r.site, r.copies.join(", "));
@@ -582,7 +607,7 @@ fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
     )?;
     let adapters = load_adapters(&a.dir, opts)?;
     let git = git_for(&a.dir, Some(&adapters));
-    let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
+    let mut ctx = Ctx::new(&s, &adapters, &orders_dir()?, opts.timeout)?;
     ctx.default_branch = a.default_branch.clone();
     let r = sync::pull(
         &mut ctx,
@@ -615,7 +640,7 @@ fn plan(a: &PlanArgs, opts: &AdapterOpts) -> Result<Done, String> {
         None => publish::default_plan_path(&s)?,
     };
     let (detailed, only) = (a.detailed, &a.only);
-    let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
+    let mut ctx = Ctx::new(&s, &adapters, &orders_dir()?, opts.timeout)?;
     if let Some(copy) = &a.restore {
         return Ok(
             match stopped(
@@ -658,7 +683,7 @@ fn apply(
     let s = open_site(dir, opts)?;
     let adapters = load_adapters(dir, opts)?;
     let git = git_for(dir, Some(&adapters));
-    let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
+    let mut ctx = Ctx::new(&s, &adapters, &orders_dir()?, opts.timeout)?;
     ctx.default_branch = default_branch.map(str::to_string);
     Ok(
         match stopped(
@@ -678,7 +703,8 @@ fn result(order: &Path, n: &str, file: Option<&Path>, failed: bool) -> Result<Do
     let n: usize = n
         .parse()
         .map_err(|_| format!("{}: not a call number", quoted(n)))?;
-    let s = sync::order_site(order)?;
+    let orders = orders_dir()?;
+    let s = sync::order_site(&orders, order)?;
     let cap = sitesync_sdk::protocol::MAX_RESULT as u64 + 1;
     let mut bytes = Vec::new();
     match file {
@@ -694,13 +720,13 @@ fn result(order: &Path, n: &str, file: Option<&Path>, failed: bool) -> Result<Do
                 .map_err(|e| format!("standard input: {e}"))?;
         }
     }
-    let p = agent::save_result(&s, order, n, &bytes, failed)?;
+    let p = agent::save_result(&s, &orders, order, n, &bytes, failed)?;
     println!("saved {}", p.display());
     Ok(Done::Ok)
 }
 
 fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Result<Done, String> {
-    let s = sync::order_site(order)?;
+    let s = sync::order_site(&orders_dir()?, order)?;
     if let Some(given) = &opts.state
         && Some(given) != s.state.as_ref()
     {
@@ -712,7 +738,7 @@ fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Res
     let dir = s.dir.clone();
     let adapters = load_adapters(&dir, opts)?;
     let git = git_for(&dir, Some(&adapters));
-    let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
+    let mut ctx = Ctx::new(&s, &adapters, &orders_dir()?, opts.timeout)?;
     Ok(
         match stopped(
             sync::resume(&mut ctx, &git, order, default_branch),
@@ -740,7 +766,7 @@ fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Res
 }
 
 fn order_show(order: &Path) -> Result<Done, String> {
-    let l = agent::read_order(order)?;
+    let l = agent::read_order(&orders_dir()?, order)?;
     println!("{}", json::to_string(&agent::show(&l)?));
     Ok(Done::Ok)
 }
