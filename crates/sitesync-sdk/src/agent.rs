@@ -1027,6 +1027,13 @@ pub fn show(l: &Loaded) -> Result<Value, String> {
     Ok(obj([
         ("by", Value::Str(l.order.by.program.clone())),
         ("agent", Value::Str(agent_for(&l.order.calls).into())),
+        (
+            "adapters",
+            l.order
+                .adapters
+                .as_ref()
+                .map_or(Value::Null, |p| Value::Str(p.display().to_string())),
+        ),
         ("calls", Value::Arr(calls)),
     ]))
 }

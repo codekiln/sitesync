@@ -4,7 +4,7 @@
 
 - [x] 1.1 Add `adapters` to `Order` in `crates/sitesync-sdk/src/agent.rs`, written from `Adapters.path` and `null` for harness orders, refuse a non-UTF-8 path at write time, require a string exactly when `command` is not `harness` in `from_value`, and raise `ORDER_VERSION` to 3. Verify with tests `order_v2_refused_with_run_again` and `harness_order_with_adapters_refused` in `cargo test -p sitesync-sdk`.
 - [x] 1.2 In `agent::resume`, refuse an order whose `adapters` is not `ctx.adapters.path` before any entry lookup or program start, naming both files. Verify with `forged_order_names_other_adapters_file` and `resume_refuses_adapters_flag_naming_another_file` in `crates/sitesync/tests/`, each checking that no adapter started.
-- [ ] 1.3 Print `adapters` in `sitesync order show`. Verify with the existing `order show` test extended.
+- [x] 1.3 Print `adapters` in `sitesync order show`. Verify with the existing `order show` test extended.
 
 ## 2. CLI and live harness
 

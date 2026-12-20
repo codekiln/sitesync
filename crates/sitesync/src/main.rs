@@ -227,9 +227,11 @@ Arguments:
   <ORDER>  The work order's folder
 
 After the same hash check resume makes, prints one JSON object:
-{\"by\":…,\"agent\":…,\"calls\":[{\"n\":1,\"tool\":…,\"args\":{…},\"write\":…,\"missing\":…},…]}
+{\"by\":…,\"agent\":…,\"adapters\":…,\"calls\":[{\"n\":1,\"tool\":…,\"args\":{…},\"write\":…,\"missing\":…},…]}
 by is the program that resumes the order, sitesync or sitesync-live.
 agent is claude-code or codex, the agent whose tools the calls name.
+adapters is the adapters file the order was written with; resume refuses
+the order with any other file. It is null for a live harness order.
 missing is true for a call whose result is not saved yet. order show
 changes nothing.";
 
