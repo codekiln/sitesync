@@ -196,14 +196,14 @@ A result is saved once. Save the output exactly as the tool returned it.";
 const RESUME_HELP: &str = "\
 Continue a command that stopped for an agent
 
-Usage: sitesync resume <ORDER> [--default-branch <NAME>]
+Usage: sitesync resume <ORDER> [--adapters <FILE>] [--default-branch <NAME>]
 
 Arguments:
   <ORDER>  The work order's folder
 
 Options:
+  --adapters <FILE>          The adapters file the stopped command's last line names
   --default-branch <NAME>    The default branch, for a resumed apply whose order recorded none
-  --adapters <FILE>          The adapters file
   --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
   --state <DIR>              Must be the state folder the order recorded; resume uses
                              that folder without it
@@ -214,6 +214,12 @@ repeats every check apply makes. When a call has no saved result it lists
 the missing calls; when a write call has none it asks the host for status
 before anything is written again. Then it sends the results to the
 adapter and continues plan, apply or pull where it stopped.
+
+When a command stops for an agent, its last line is
+{\"order\":…,\"adapters\":…}. Pass that adapters file to --adapters.
+resume refuses an order written with another adapters file than the one
+it loads, before it starts any adapter, and names both files. It never
+loads the file an order names.
 
 An order names the program that resumes it. resume refuses an order that
 names sitesync-live: continue it with `sitesync-live resume ORDER`.";
@@ -501,12 +507,12 @@ fn print_apply(r: &publish::ApplyReport) {
 }
 
 /// Print the calls an agent must make, then, as the last line, the work
-/// order's folder as a JSON object.
-fn print_agent(dir: &Path, calls: &[sitesync_sdk::protocol::Call]) {
+/// order's folder and the adapters file the command loaded, as a JSON object.
+fn print_agent(dir: &Path, adapters: &Path, calls: &[sitesync_sdk::protocol::Call]) {
     println!("An agent must make these tool calls exactly as written (`sitesync order show ORDER`");
     println!("prints them as JSON), save each raw output on standard input with");
     println!("`sitesync result ORDER N` (add --failed for a call that failed), then run");
-    println!("`sitesync resume ORDER`.");
+    println!("`sitesync resume ORDER --adapters FILE` with the adapters file the last line names.");
     for (n, c) in calls.iter().enumerate() {
         println!(
             "call {}: {} {}",
@@ -517,15 +523,19 @@ fn print_agent(dir: &Path, calls: &[sitesync_sdk::protocol::Call]) {
     }
     let mut o = BTreeMap::new();
     o.insert("order".to_string(), Value::Str(dir.display().to_string()));
+    o.insert(
+        "adapters".to_string(),
+        Value::Str(adapters.display().to_string()),
+    );
     println!("{}", printable(&json::to_string(&Value::Obj(o))));
 }
 
-fn stopped<T>(r: Result<T, Stop>) -> Result<Result<T, Done>, String> {
+fn stopped<T>(r: Result<T, Stop>, adapters: &Adapters) -> Result<Result<T, Done>, String> {
     match r {
         Ok(t) => Ok(Ok(t)),
         Err(Stop::Failed(e)) => Err(e),
         Err(Stop::Agent { dir, calls }) => {
-            print_agent(&dir, &calls);
+            print_agent(&dir, &adapters.path, &calls);
             Ok(Err(Done::Agent))
         }
     }
@@ -586,7 +596,7 @@ fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
         },
         None,
     );
-    Ok(match stopped(r)? {
+    Ok(match stopped(r, &adapters)? {
         Ok(r) => {
             print_adapter_pull(&r);
             Done::Ok
@@ -608,7 +618,10 @@ fn plan(a: &PlanArgs, opts: &AdapterOpts) -> Result<Done, String> {
     let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
     if let Some(copy) = &a.restore {
         return Ok(
-            match stopped(restore_plan::plan(&mut ctx, &git, &out, copy, None))? {
+            match stopped(
+                restore_plan::plan(&mut ctx, &git, &out, copy, None),
+                &adapters,
+            )? {
                 Ok(r) => {
                     print_restore_plan(&r.plan, &r.out);
                     if detailed && !r.plan.restores.is_empty() {
@@ -622,7 +635,7 @@ fn plan(a: &PlanArgs, opts: &AdapterOpts) -> Result<Done, String> {
         );
     }
     Ok(
-        match stopped(publish::plan(&mut ctx, &git, &out, only, None))? {
+        match stopped(publish::plan(&mut ctx, &git, &out, only, None), &adapters)? {
             Ok((p, out)) => {
                 print_plan(&s, &p, &out);
                 if detailed && !p.steps.is_empty() {
@@ -648,13 +661,10 @@ fn apply(
     let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
     ctx.default_branch = default_branch.map(str::to_string);
     Ok(
-        match stopped(publish::apply(
-            &mut ctx,
-            &git,
-            plan_file,
-            default_branch,
-            None,
-        ))? {
+        match stopped(
+            publish::apply(&mut ctx, &git, plan_file, default_branch, None),
+            &adapters,
+        )? {
             Ok(r) => {
                 print_apply(&r);
                 Done::Ok
@@ -704,7 +714,10 @@ fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Res
     let git = git_for(&dir, Some(&adapters));
     let mut ctx = Ctx::new(&s, &adapters, opts.timeout)?;
     Ok(
-        match stopped(sync::resume(&mut ctx, &git, order, default_branch))? {
+        match stopped(
+            sync::resume(&mut ctx, &git, order, default_branch),
+            &adapters,
+        )? {
             Ok(ResumeDone::Plan(p, out)) => {
                 print_plan(&s, &p, &out);
                 Done::Ok
