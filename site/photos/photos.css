@@ -1,0 +1,7 @@
+.photos { list-style: none; padding: 0; margin: 0 0 var(--space-5); display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: var(--space-4); }
+.photos figure { margin: 0; }
+.photos img { display: block; width: 100%; height: auto; border-radius: var(--radius-lg); background: var(--surface-2); }
+.photos figcaption { margin-top: var(--space-2); }
+.photos-add form:not([hidden]) { display: grid; gap: var(--space-2); max-width: 28rem; }
+.photos-add form button { justify-self: start; }
+.photos figcaption .meta { color: var(--muted); font-size: 0.875rem; }

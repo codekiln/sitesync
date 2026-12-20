@@ -49,7 +49,7 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 ## 6. The build and a demo
 
 - [x] 6.1 Copy only the files rows name into each `dist/<copy>/files/` in the demo build, and in `site/shared/sitesync.js` build `files/<name>` only from the hash form, resolve a live value only through the host's asset lookup, and show nothing for an address; verify with JS tests `image_value_holding_an_address_loads_nothing` and `hash_named_value_becomes_files_path`.
-- [ ] 6.2 Add an image collection to a demo whose Claude copy uses `upload` and whose Pages and ChatGPT copies link to it; verify `sitesync check` passes and the page shows a sample image from git.
+- [x] 6.2 Add an image collection to a demo whose Claude copy uses `upload` and whose Pages and ChatGPT copies link to it; verify `sitesync check` passes and the page shows a sample image from git.
 
 ## 7. Integration
 

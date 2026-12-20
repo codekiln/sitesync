@@ -65,6 +65,13 @@ printf '{"id":"git-photo-1","photo":"%s"}\n' "$named" >>"$src/data/messages.json
 [[ ! -e $out/claude/files/notes.txt ]] || fail "the build holds a file whose name is not a hash"
 [[ ! -e $out/claude/data/files ]] || fail "the build holds data/files/"
 
+# The photos demo ships the sample photo its git row names.
+sample=efb790461fdbc56c117239892c867be814cfe64c08a6412fbee583eff398e5b9.png
+"$build" --site site/photos --out "$out" >/dev/null
+cmp -s "site/photos/data/files/$sample" "$out/pages/files/$sample" ||
+  fail "the photos build lacks the sample photo"
+host_is "$out/pages" static
+
 # Refusals: each must exit non-zero and write nothing.
 refuse() {
   if "$build" "$@" >/dev/null 2>&1; then
