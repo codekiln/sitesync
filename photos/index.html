@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="sitesync-host" content="static">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="sitesync-copy" content="pages">
+  <meta name="sitesync-forms" content="https://github.com/codekiln/sitesync/issues/new">
+  <title>Photos - sitesync demo</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./shared/site.css">
+  <link rel="stylesheet" href="photos.css">
+</head>
+<body>
+  <header class="site-head">
+    <div class="site-head-in">
+      <a class="home" href="../"><svg class="site-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h5l7-6.5M10 12h9M10 12l7 6.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5" cy="12" r="3.2" fill="currentColor"/></svg>sitesync</a>
+      <span class="site-head-demo">Photos</span>
+      <a class="site-head-src" href="https://github.com/codekiln/sitesync/tree/main/site/photos">Source on GitHub</a>
+    </div>
+  </header>
+  <main>
+    <h1>Photos</h1>
+    <p id="load-error" class="sitesync-fallback" hidden></p>
+    <ul id="photos" class="photos" aria-live="polite"></ul>
+    <section class="card photos-add" aria-labelledby="add-heading">
+      <h2 id="add-heading">Add a photo</h2>
+      <form id="add" hidden>
+        <label for="add-file">Photo (PNG, JPEG, GIF or WebP, up to 1 MiB)</label>
+        <input id="add-file" name="photo" type="file" accept="image/png,image/jpeg,image/gif,image/webp" required>
+        <label for="add-caption">Caption</label>
+        <input id="add-caption" name="caption" type="text" maxlength="200">
+        <button type="submit">Upload</button>
+        <p id="add-status" class="sitesync-muted" aria-live="polite"></p>
+      </form>
+      <div id="add-note"></div>
+    </section>
+    <details class="model card">
+      <summary>How this demo uses sitesync</summary>
+      <p>Each photo is a row whose <code>photo</code> field is an image. A reader uploads the file on the Claude copy, and <code>sitesync pull</code> checks the file, removes its location and other metadata, and saves it in git under a name made from its contents. Every copy then shows it after the next publish.</p>
+      <p>What the manifest, <a href="sitesync.json"><code>sitesync.json</code></a>, says a reader can do on each copy:</p>
+      <div id="model"></div>
+    </details>
+  </main>
+  <script type="module" src="photos.js"></script>
+</body>
+</html>

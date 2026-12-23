@@ -1,0 +1,211 @@
+/*
+  Shared tokens and parts for the sitesync demo site.
+  Each demo's own stylesheet loads after this one and sets the palette
+  tokens (--bg, --surface, --ink, --accent and the rest) for its look.
+  Colors use light-dark(), so one line holds both themes. The page follows
+  the reader's system theme, and a host may force one with
+  data-theme="light" or data-theme="dark" on the root element.
+*/
+:root {
+  color-scheme: light dark;
+
+  /* Type: system faces only, so every host shows the page without a font download. */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-round: ui-rounded, "SF Pro Rounded", "Segoe UI Variable Display", system-ui, sans-serif;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.625rem;
+  --text-2xl: clamp(2rem, 1.5rem + 2vw, 3rem);
+
+  /* Space, on a 4px step. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+  --gutter: max(16px, 4vw);
+  --wide: 76rem;
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 16px;
+  --tap: 44px;
+
+  /* The neutral palette; each demo replaces these. */
+  --bg: light-dark(#ffffff, #101114);
+  --surface: light-dark(#ffffff, #17181c);
+  --surface-2: light-dark(#f1f1f3, #202228);
+  --ink: light-dark(#141519, #ececf0);
+  --muted: light-dark(#5b5e69, #a4a7b2);
+  --line: light-dark(#dcdde2, #30323a);
+  --accent: light-dark(#1f4fd8, #8aa8ff);
+  --accent-ink: light-dark(#ffffff, #0c1020);
+  --accent-soft: light-dark(#e8eeff, #1b2442);
+  --note: light-dark(#fff6da, #2b2613);
+  --note-line: light-dark(#ecd99a, #4d4322);
+  --bar: light-dark(#141519, #08090b);
+  --bar-ink: #f4f4f6;
+  --focus: var(--accent);
+
+  font-family: var(--font-sans);
+  font-size: 100%;
+  line-height: 1.55;
+  color: var(--ink);
+  background: var(--bg);
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); overflow-x: clip; -webkit-text-size-adjust: 100%; }
+h1, h2, h3 { line-height: 1.15; letter-spacing: -0.01em; text-wrap: balance; }
+h1 { font-size: var(--text-2xl); letter-spacing: -0.02em; margin: 0 0 var(--space-3); }
+h2 { font-size: var(--text-xl); margin: 0 0 var(--space-3); }
+h3 { font-size: var(--text-lg); margin: var(--space-4) 0 var(--space-2); }
+p, ul, ol { margin: 0 0 var(--space-3); }
+a { color: var(--accent); text-underline-offset: 0.15em; }
+a:hover { text-decoration-thickness: 2px; }
+code { font-family: var(--font-mono); font-size: 0.9em; background: var(--surface-2); border-radius: 4px; padding: 0.05em 0.3em; overflow-wrap: anywhere; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* The bar at the top of every page. */
+header.site-head { background: var(--bar); color: var(--bar-ink); }
+.site-head-in {
+  max-width: var(--wide);
+  margin: 0 auto;
+  padding: var(--space-2) var(--gutter);
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+header.site-head a { color: var(--bar-ink); }
+header.site-head a.home {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+.site-mark { width: 22px; height: 22px; flex: none; }
+.site-head-demo { color: color-mix(in srgb, var(--bar-ink) 72%, transparent); font-size: var(--text-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.site-head-demo::before { content: "/"; margin-right: var(--space-3); opacity: 0.5; }
+.site-head-src { margin-left: auto; font-size: var(--text-sm); white-space: nowrap; }
+@media (max-width: 30rem) { .site-head-demo { display: none; } }
+
+main { max-width: var(--wide); margin: 0 auto; padding: var(--space-5) var(--gutter) var(--space-7); }
+
+/* Panels. */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  margin: 0 0 var(--space-4);
+  min-width: 0;
+}
+@media (max-width: 40rem) { .card { padding: var(--space-4); border-radius: var(--radius); } }
+.sitesync-muted { color: var(--muted); font-size: var(--text-sm); }
+
+/* Controls. */
+.sitesync-button, button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--tap);
+  padding: 0 var(--space-4);
+  background: var(--accent);
+  color: var(--accent-ink);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font: inherit;
+  font-weight: 650;
+  line-height: 1.2;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.15s, transform 0.05s;
+}
+.sitesync-button:hover, button:hover { background: color-mix(in srgb, var(--accent) 86%, var(--ink)); }
+.sitesync-button:active, button:active { transform: translateY(1px); }
+button:disabled, button:disabled:hover { background: var(--surface-2); color: var(--muted); border-color: var(--line); cursor: not-allowed; transform: none; }
+textarea, input[type="text"] {
+  width: 100%;
+  font: inherit;
+  font-size: var(--text-md);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--line) 60%, var(--muted));
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3);
+}
+textarea:focus-visible, input[type="text"]:focus-visible { outline: 3px solid color-mix(in srgb, var(--focus) 45%, transparent); outline-offset: 0; border-color: var(--focus); }
+textarea:disabled { background: var(--surface-2); color: var(--muted); }
+label { font-weight: 600; }
+
+/* Where a row came from: "from the claude copy". */
+.origin {
+  display: inline-block;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 0 0.6em;
+  white-space: nowrap;
+}
+
+/* What a copy says when it cannot use a feature, from sitesync.js. */
+.sitesync-fallback {
+  background: var(--note);
+  border: 1px solid var(--note-line);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4);
+  margin: var(--space-2) 0;
+  font-size: var(--text-sm);
+}
+.sitesync-fallback p { margin: 0 0 var(--space-2); }
+.sitesync-fallback p:last-child { margin-bottom: 0; }
+.sitesync-fallback .sitesync-button { margin-top: var(--space-1); }
+
+/* "How this demo uses sitesync" and its table of what each copy can do. */
+details.model > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap);
+  cursor: pointer;
+  font-weight: 700;
+  font-size: var(--text-lg);
+  list-style: none;
+}
+details.model > summary::-webkit-details-marker { display: none; }
+details.model > summary::before {
+  content: "";
+  width: 0.55em;
+  height: 0.55em;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+  flex: none;
+}
+details.model[open] > summary::before { transform: rotate(45deg); }
+details.model > p, details.model > ul { max-width: 46rem; }
+#model { overflow-x: auto; margin-top: var(--space-3); }
+.sitesync-model { border-collapse: collapse; width: 100%; min-width: 34rem; font-size: var(--text-sm); }
+.sitesync-model th, .sitesync-model td { border-bottom: 1px solid var(--line); padding: var(--space-2) var(--space-3); text-align: left; vertical-align: top; }
+.sitesync-model thead th { border-bottom-width: 2px; }
+.sitesync-model .sitesync-here { background: var(--accent-soft); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
