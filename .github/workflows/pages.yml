@@ -85,9 +85,13 @@ jobs:
       - name: Plan and apply each site
         run: |
           set -euo pipefail
+          shopt -s nullglob
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for site in site/chat site/docs site/game site/coach site; do
+          # Publish the home page after the demos it links to.
+          for manifest in site/*/sitesync.json site/sitesync.json; do
+            jq -e '.copies | index("pages")' "$manifest" > /dev/null || continue
+            site=${manifest%/sitesync.json}
             status=0
             target/release/sitesync plan "$site" --copy pages --detailed-exitcode || status=$?
             if [ "$status" -eq 3 ]; then
@@ -111,6 +115,7 @@ jobs:
       - name: Build the branch and check the pages
         run: |
           set -euo pipefail
+          shopt -s nullglob
           pages="repos/$GITHUB_REPOSITORY/pages"
           if [ "$(gh api "$pages" --jq .build_type)" != legacy ]; then
             echo "The Pages source is not the gh-pages branch yet; nothing to build."
@@ -124,7 +129,14 @@ jobs:
             [ "$state" = errored ] && { echo "The Pages build failed." >&2; exit 1; }
           done
           url=$(gh api "$pages" --jq .html_url)
-          for path in "" chat/ docs/ game/ \
+          paths=("")
+          for manifest in site/*/sitesync.json; do
+            # The Pages adapter uses the manifest's site ID as the URL path.
+            site_id=$(jq -r 'select(.copies | index("pages")) | .site' "$manifest")
+            [[ -n "$site_id" ]] || continue
+            paths+=("$site_id/")
+          done
+          for path in "${paths[@]}" \
             garden/notes/lantern.html garden/notes/materials.html \
             garden/notes/notes.css garden/notes/sketch.js garden/notes/assets/lantern.json; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors -o /dev/null "$url$path"
