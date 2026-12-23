@@ -65,8 +65,7 @@
       .hero { grid-template-columns: minmax(0, 1fr); gap: var(--space-5); padding-block: var(--space-5) var(--space-6); }
       .host-map { width: min(100%, 30rem); }
     }
-    .demos { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); margin-bottom: var(--space-7); }
-    @media (max-width: 60rem) { .demos { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .demos { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: var(--space-4); margin-bottom: var(--space-7); }
     .demo {
       position: relative;
       display: grid;
@@ -89,6 +88,7 @@
     .demo-game svg { background: #14385a; }
     .demo-docs svg { background: #22408f; }
     .demo-coach svg { background: #0b5a5f; }
+    .demo-photos svg { background: #54385e; }
     @media (max-width: 34rem) {
       .demos { grid-template-columns: minmax(0, 1fr); }
       .demo { grid-template-columns: 48px minmax(0, 1fr); column-gap: var(--space-4); padding: var(--space-4); }
@@ -185,6 +185,11 @@
         <svg viewBox="0 0 56 56" aria-hidden="true"><path d="M6 20 24 4h24v24L30 46z" fill="#f2c230"/><circle cx="40" cy="12" r="3.5" fill="#0b5a5f"/><text x="26" y="33" font-size="13" font-weight="800" fill="#0b5a5f" font-family="system-ui, sans-serif" transform="rotate(-42 26 30)">$480</text></svg>
         <h3><a href="coach/">Bike price coach</a></h3>
         <p>Practice negotiating with an AI seller. The model, speech and dictation run on a Claude artifact copy; this copy shows a scripted practice.</p>
+      </section>
+      <section class="demo demo-photos">
+        <svg viewBox="0 0 56 56" aria-hidden="true"><rect x="5" y="9" width="46" height="38" rx="5" fill="#f5e8f6"/><circle cx="38" cy="20" r="4" fill="#b06c36"/><path d="m8 41 13-15 9 10 7-7 11 12z" fill="#54385e"/></svg>
+        <h3><a href="photos/">Photos</a></h3>
+        <p>A photo gallery with a sample image stored in Git.</p>
       </section>
     </div>
 
