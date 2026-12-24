@@ -16,6 +16,7 @@ use sitesync_sdk::protocol::obj;
 use sitesync_sdk::publish;
 use sitesync_sdk::site::Site;
 use sitesync_sdk::sync::{self, ResumeDone};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -252,17 +253,18 @@ impl<'a> Deploy<'a> {
             &self.checkout,
             &e,
         )?;
-        let have: Vec<&str> = have.lines().collect();
+        let mut have: BTreeSet<String> = have.lines().map(str::to_owned).collect();
         for (name, c) in &site.manifest.collections {
             if matches!(c.on.get("pages"), Some(Access::Form { .. })) {
                 for l in sitesync_pages::labels(&site.manifest.site, name) {
-                    if !have.contains(&l.as_str()) {
+                    if !have.contains(&l) {
                         cmd::need(
                             "gh",
                             &["label", "create", &l, "--repo", &self.repo],
                             &self.checkout,
                             &e,
                         )?;
+                        have.insert(l);
                     }
                 }
             }

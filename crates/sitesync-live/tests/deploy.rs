@@ -15,10 +15,34 @@ use std::process::Command;
 
 const SLUG: &str = "00000000-0000-4000-8000-0000000000c1";
 
+const MANIFEST: &str = r#"{
+  "site": "live-test",
+  "copies": ["pages", "claude", "chatgpt"],
+  "collections": {
+    "notes": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {"text": {"type": "text", "required": true}},
+      "on": {"pages": {"form": "test-note"}, "claude": "write", "chatgpt": "write"}
+    },
+    "marks": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {"text": {"type": "text", "required": true}},
+      "on": {"pages": {"form": "test-mark"}, "claude": "write", "chatgpt": "write"}
+    }
+  }
+}"#;
+
 const FAKE_GH: &str = r#"#!/bin/sh
 case "$1 $2" in
 "label list") cat "$HOME/labels" 2>/dev/null; true ;;
-"label create") printf '%s\n' "$3" >> "$HOME/labels" ;;
+"label create")
+  if [ -f "$HOME/labels" ] && grep -Fxq -- "$3" "$HOME/labels"; then
+    echo "label already exists: $3" >&2
+    exit 1
+  fi
+  printf '%s\n' "$3" >> "$HOME/labels" ;;
 *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
 "#;
@@ -102,11 +126,7 @@ fn world(name: &str) -> World {
     let checkout = root.join("checkout");
     let site = checkout.join("site");
     fs::create_dir_all(site.join("data")).unwrap();
-    fs::write(
-        site.join("sitesync.json"),
-        sitesync_live::testsite::MANIFEST,
-    )
-    .unwrap();
+    fs::write(site.join("sitesync.json"), MANIFEST).unwrap();
     fs::write(site.join("data/notes.jsonl"), "").unwrap();
     fs::write(site.join("data/marks.jsonl"), "").unwrap();
     git(&checkout, &["init", "--quiet"]);
@@ -240,10 +260,17 @@ fn deploy_publishes_each_copy_outside_the_checkout_and_lists_the_slug() {
     // The branch reached the stand-in for GitHub, the labels exist, the
     // checkout is unchanged, and no file under it names the slug.
     assert!(!git(&remote, &["branch", "--list"]).is_empty());
-    assert!(
-        fs::read_to_string(home.join("labels"))
-            .unwrap()
-            .contains("site:live-test")
+    let labels = fs::read_to_string(home.join("labels")).unwrap();
+    let mut labels: Vec<_> = labels.lines().collect();
+    labels.sort_unstable();
+    assert_eq!(
+        labels,
+        [
+            "collection:marks",
+            "collection:notes",
+            "site:live-test",
+            "sitesync row",
+        ]
     );
     assert_eq!(git(&checkout, &["status", "--porcelain"]), "");
     let mut files = Vec::new();
