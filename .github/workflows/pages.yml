@@ -121,13 +121,20 @@ jobs:
             echo "The Pages source is not the gh-pages branch yet; nothing to build."
             exit 0
           fi
+          commit=$(git ls-remote --exit-code origin refs/heads/gh-pages | cut -f1)
           gh api -X POST "$pages/builds" > /dev/null
           for _ in $(seq 60); do
             sleep 10
-            state=$(gh api "$pages/builds/latest" --jq .status)
+            build=$(gh api "$pages/builds/latest")
+            # GitHub can still report an earlier build after the request.
+            state=$(jq -r --arg commit "$commit" 'select(.commit == $commit) | .status' <<< "$build")
             [ "$state" = built ] && break
-            [ "$state" = errored ] && { echo "The Pages build failed." >&2; exit 1; }
+            [ "$state" = errored ] && { echo "The Pages build for $commit failed." >&2; exit 1; }
           done
+          if [ "$state" != built ]; then
+            echo "Timed out waiting for the Pages build for $commit." >&2
+            exit 1
+          fi
           url=$(gh api "$pages" --jq .html_url)
           paths=("")
           for manifest in site/*/sitesync.json; do
