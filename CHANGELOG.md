@@ -1,0 +1,43 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0](https://github.com/codekiln/sitesync/releases/tag/v0.1.0) - 2026-12-20
+
+### Added
+
+- *(cli)* name the adapters file on the exit-4 line (#162)
+- *(cli)* print the adapters file in order show (#161)
+- set version 0.1.0 and print it from every program with --version (#141)
+- *(sdk)* refuse a build its host cannot serve before plan asks for status (#135)
+- *(restore)* run restore steps in apply and check them by reading the host (#114)
+- *(restore)* plan --restore COPY reads each collection and plans restore steps (#112)
+- *(adapters)* accept tools.restore and allow each write list in one operation (#108)
+- *(pull)* refuse a rows file for a collection with an image field (#106)
+- *(pull)* resolve image values and write their files (#105)
+- *(protocol)* accept file and skipped lines in a pull answer (#104)
+- *(protocol)* send images and have in pull requests (#103)
+- *(protocol)* read files and restore in describe and refuse image writes without files (#102)
+- *(files)* check every file in data/files against the upload rules (#100)
+- *(merge)* keep only plain author ids and report others in check (#93)
+- *(check)* report image values that break the file-name form or name no file (#92)
+- *(claude)* carry a reader's author name on pulled rows (#67)
+- *(live)* deploy the demos and run the live test in your own accounts (#56)
+- host abilities in the manifest: AI chat, presence, voice, uploads, connectors (#55)
+- Claude artifact adapter that works through the agent step (#43)
+- GitHub Pages adapter, and publish the demo site with sitesync apply (#42)
+- adapter protocol, plan, apply and pull through an adapter (#39)
+- add the manifest, sitesync check and sitesync pull from a rows file (#25)
+
+### Fixed
+
+- *(sdk)* keep each work order's hash outside the repository (#171)
+- *(sdk)* refuse to resume an order written with another adapters file (#160)
+- *(claude)* compare a built-in publish with the build's host form (#84)
+- *(merge)* check a text's max and pattern after the email mask (#66)
+- *(sdk)* check a feature build's manifest in the build plan digests (#60)
