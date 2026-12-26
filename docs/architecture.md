@@ -46,6 +46,7 @@ flowchart TB
     restore_apply["restore_apply: apply's restore steps"]
     sync["sync: pull through an adapter, check with adapters, resume"]
     media["media: the verified media folder, media check, fetch, push and import"]
+    export["export: the published collections for a build"]
   end
   subgraph Hosts["Talking to adapters"]
     agent["agent: one request, and the agent step"]
@@ -97,6 +98,7 @@ flowchart TB
 | `sync` | `pull --from COPY` through an adapter, `check --adapters`, and continuing a command after an agent step. For a site with a media store, `pull` stores every file the rows newly name and reads it back before it writes a rows file. |
 | `store` | The requests to a store program, `describe`, `stat`, `list`, `put` and `get`, and the checks on every answer and on a `get` folder. No request removes an object. |
 | `media` | The verified media folder, `<state>/media/`, and `media check`, `fetch`, `push` and `import`, each file checked against its name every time it is used. |
+| `export` | For a site with `data`: `sitesync export`, which writes the published collections' rows without tombstones and the uploads they name to `<state>/export/`, and the check `plan` and `apply` make that the folder holds exactly that for the data checkout's commit. |
 
 ## How the commands flow
 
@@ -148,6 +150,8 @@ flowchart TB
 ```
 
 A rerun after a crash is safe: `plan` sees a host that already shows the new build and only writes its missing record.
+
+For a site with `data`, `plan` first requires the data checkout to be clean on its default branch, records its commit as `data_commit`, and computes the export from those rows: `export::verify` refuses a `<state>/export/` that is missing or differs. `apply` repeats both checks before it publishes. The build itself reads only that folder, so no build can be planned against rows other than the commit's or hold a private collection. [A data repository](data-repository.md#the-export-and-the-build) describes the steps.
 
 `apply` reads the copy's status before each step and refuses a copy that no longer shows the plan's `from`. An adapter whose `describe` says `checks_from: true` makes that check itself, at the start of its `publish`, so `apply` skips its own read before a publish through it; the check closest to the first write is the one that matters. A `record` step, a step `resume` restarts after a write call with no saved result, and every other adapter still get the read first. [Adapters](adapters.md#requests-and-answers) gives the promise such an adapter makes.
 
