@@ -816,6 +816,8 @@ struct Known {
 impl Place<'_> {
     /// Accept a value that names a file without carrying it.
     fn allows(&self, t: &str, ty: &Type) -> Result<(), String> {
+        // The merge trims a value before it is stored; compare that form.
+        let t = strip(t);
         match self {
             Place::Git(dir) => {
                 if files::is_file_name(t)
