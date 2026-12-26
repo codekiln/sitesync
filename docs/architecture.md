@@ -120,6 +120,8 @@ flowchart TB
 
 Given a rows file after `--from COPY`, `pull` reads the rows from the file instead of asking the adapter, then checks and merges them the same way. A `state` collection read from a file also needs `--complete`.
 
+With `--detailed-exitcode`, the command turns the report into an exit status: 3 when a file changed, 0 when none did, and 1 when a collection's read was incomplete or a row was skipped for its schema. A pull order records the flag, so `resume` ends the same way. [Pull rows on a schedule](data-sync.md) runs `pull` from a schedule.
+
 #### A reader's submission, from the page to the git diff
 
 Take a reader who sends a chat message on the Claude copy of `site/chat`, while git already holds a message written in git and one pulled from the ChatGPT copy.

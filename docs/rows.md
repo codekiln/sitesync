@@ -40,6 +40,8 @@ A rows file is a JSON list of rows, or an object `{"rows": [...], "complete": tr
 
 `pull` writes `data/<collection>.jsonl`, and the image files its rows name in `data/files/`, each through a temporary file and a rename. It refuses to run on the default branch: commit the result on a branch and merge it through a pull request, so a person or CI reviews every row before it reaches the default branch. sitesync finds the default branch from `--default-branch NAME`, or else from `refs/remotes/origin/HEAD`, and refuses when it has neither.
 
+`pull --detailed-exitcode` tells a schedule what happened. It exits 0 when it changed no file and 3 when it changed at least one, in both cases only when every collection's read was complete and no row was skipped for its schema. Otherwise it exits 1, even when it wrote rows. Exit 2, an error, and exit 4, a work order for an agent, keep their meaning. `pull` writes no time of its own into any file, so the same host rows pulled from the same commit give the same files on any day. [Pull rows on a schedule](data-sync.md) uses these statuses to push a branch and open a pull request.
+
 ### Author names
 
 `author_id` is the only identity a row carries: the adapter takes it from the host, never from the row. `author_name` is display text that the reader or the host chose, and any reader can choose another reader's name. Show it as text, never as markup, and never use it to decide who wrote a row.
