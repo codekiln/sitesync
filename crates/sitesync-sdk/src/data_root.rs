@@ -203,7 +203,16 @@ pub fn read_marker(path: &Path) -> Result<(String, u64), String> {
         return Err(format!("{shown}: larger than {MARKER_MAX} bytes"));
     }
     let bytes = fs::read(path).map_err(|e| format!("{shown}: {e}"))?;
-    let v = json::parse_bytes(&bytes, json::LIMITS).map_err(|e| format!("{shown}: {e}"))?;
+    parse_marker(&bytes, &shown.to_string())
+}
+
+/// Parse the bytes of a data root's `sitesync-data.json`, named `shown` in
+/// errors: exactly `v` 1, `id` and `schema`, a positive integer.
+pub fn parse_marker(bytes: &[u8], shown: &str) -> Result<(String, u64), String> {
+    if bytes.len() as u64 > MARKER_MAX {
+        return Err(format!("{shown}: larger than {MARKER_MAX} bytes"));
+    }
+    let v = json::parse_bytes(bytes, json::LIMITS).map_err(|e| format!("{shown}: {e}"))?;
     let Value::Obj(o) = v else {
         return Err(format!("{shown}: not an object"));
     };

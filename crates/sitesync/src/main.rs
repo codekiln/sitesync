@@ -64,9 +64,10 @@ Arguments:
   [SITE]  The site folder [default: .]
 
 Options:
-  --migrated-from <REV>      Also compare the rows and SITE/sitesync-data.json at
+  --migrated-from <REV>      Also compare the rows and sitesync-data.json at
                              commit REV with the working files, as a check of a
-                             schema migration
+                             schema migration. For a site with data, REV is a
+                             commit of the data checkout
   --retire <COLLECTION.FIELD>
                              With --migrated-from: the migration drops this
                              field's values on purpose; give it once per field
@@ -93,7 +94,8 @@ it finds a problem. Without --adapters it starts no program, opens no
 network connection and writes nothing.
 
 check reports a problem when the manifest's schema and the schema in
-SITE/sitesync-data.json differ (a site with no such file is at schema 1).
+sitesync-data.json differ: the data root's file for a site with data,
+else SITE/sitesync-data.json (a site with no such file is at schema 1).
 
 With --migrated-from REV, check also reports a schema that did not go up
 by exactly one, a row at REV missing now (unless --allow-removal), a row
@@ -101,7 +103,8 @@ or tombstone REV lacks, a tombstone at REV missing now, a row whose
 author_id, author_name, created_at or source_url changed, and a field that
 held a value at REV and holds none now unless --retire names it. It
 prints, for each collection, how many rows changed and how many rows held
-each retired field.";
+each retired field. It names the rows only for a site without data, or
+with --show-ids.";
 
 const PULL_HELP: &str = "\
 Merge one host's rows into the site's data folder
@@ -417,7 +420,7 @@ struct MigratedFrom {
     allow_removal: bool,
 }
 
-fn print_migration(r: &schema::MigrationReport) {
+fn print_migration(r: &schema::MigrationReport, show_ids: bool) {
     println!(
         "migration from {}: schema {} to {}",
         &r.commit[..r.commit.len().min(12)],
@@ -436,6 +439,9 @@ fn print_migration(r: &schema::MigrationReport) {
         );
         for (f, n) in &c.retired {
             println!("  {}.{f}: retired; {n} rows held a value", c.name);
+        }
+        if !show_ids {
+            continue;
         }
         for (label, ids) in [
             ("missing", &c.missing),
@@ -459,6 +465,7 @@ fn check(
     let s = open_site(dir, opts)?;
     let mut r = site::check(&s)?;
     if let Some(m) = migrated {
+        // check_migration moves to the data checkout for a site with data.
         let git = git_for(dir, None);
         let mr = schema::check_migration(
             &s,
@@ -469,7 +476,7 @@ fn check(
                 allow_removal: m.allow_removal,
             },
         )?;
-        print_migration(&mr);
+        print_migration(&mr, s.shows_ids());
         r.problems.extend(mr.problems);
     }
     if adapters {
@@ -595,6 +602,17 @@ fn print_pull(s: &Site, r: &PullReport) {
         };
         println!("! skipped {which}: {}", quoted(why));
     }
+    print_left_out(r);
+    match r.written {
+        Some(n) => println!("{}: wrote {n} rows", r.path.display()),
+        None => println!("{}: unchanged", r.path.display()),
+    }
+}
+
+/// The rows a pull left out: those git holds a tombstone for, and those
+/// written under another schema. Counts only, so a site with `data` may
+/// print them.
+fn print_left_out(r: &PullReport) {
     if r.left_out > 0 {
         println!(
             "left out {} removed {}: git holds a tombstone for each",
@@ -608,10 +626,6 @@ fn print_pull(s: &Site, r: &PullReport) {
             if *n == 1 { "row" } else { "rows" },
             if *n == 1 { "it" } else { "them" }
         );
-    }
-    match r.written {
-        Some(n) => println!("{}: wrote {n} rows", r.path.display()),
-        None => println!("{}: unchanged", r.path.display()),
     }
 }
 
@@ -637,6 +651,7 @@ fn print_private_pull(r: &PullReport) {
         let rows = if n == 1 { "row" } else { "rows" };
         println!("! skipped {n} {rows}: {}", quoted(reason));
     }
+    print_left_out(r);
     match r.written {
         Some(n) => println!("{}: wrote {n} rows", r.path.display()),
         None => println!("{}: unchanged", r.path.display()),

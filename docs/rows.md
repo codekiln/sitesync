@@ -79,13 +79,13 @@ A tombstone keeps the row out of git and out of every copy published from git. T
 
 ## Schema numbers and migrations
 
-The manifest's `schema` says which shape the rows follow; it is 1 when absent. The stored rows' number is in `sitesync-data.json` beside `sitesync.json`, holding exactly `{"schema":2,"v":1}`; a site without the file is at schema 1. `check` reports a problem, and `pull`, `plan` and `apply` exit 2 and write nothing, when the two numbers differ, and say which is behind.
+The manifest's `schema` says which shape the rows follow; it is 1 when absent. The stored rows' number is in `sitesync-data.json` beside `sitesync.json`, holding exactly `{"schema":2,"v":1}`; a site without the file is at schema 1. A site whose manifest says `data` keeps the number in its data root's `sitesync-data.json` instead, beside `id`. `check` reports a problem, and `pull`, `plan` and `apply` exit 2 and write nothing, when the two numbers differ, and say which is behind.
 
 To change the shape of the rows:
 
 1. On a branch, raise `schema` in the manifest by one and change its collections and fields.
 2. Rewrite the rows files with any tool you like, and raise `schema` in `sitesync-data.json` in the same commit.
-3. Run `sitesync check --migrated-from REV`, where `REV` is the commit before the migration, such as `main`.
+3. Run `sitesync check --migrated-from REV`, where `REV` is the commit before the migration, such as `main`. For a site with `data`, make steps 2 and 3 in the data checkout: add `--data DIR`, and give a commit of the data checkout as `REV`.
 
 The migration check compares the rows and `sitesync-data.json` at `REV` with the working files, writes nothing, and exits 1 when it finds a problem:
 
@@ -97,7 +97,7 @@ The migration check compares the rows and `sitesync-data.json` at `REV` with the
 - a field held a value at `REV` and holds none now, unless `--retire COLLECTION.FIELD` names it;
 - the working files break the manifest, as plain `check` reports.
 
-It prints, for each collection, how many rows changed, and for each retired field how many rows held a value. A rename such as `note` to `comment` passes with `--retire messages.note`.
+It prints, for each collection, how many rows changed, and for each retired field how many rows held a value. For a site with `data` it names the missing, added and changed rows only with `--show-ids`. A rename such as `note` to `comment` passes with `--retire messages.note`.
 
 ### Rows written by an older page
 

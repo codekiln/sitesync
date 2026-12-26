@@ -42,15 +42,26 @@ pub fn parse_marker(bytes: &[u8], what: &str) -> Result<u64, String> {
     }
 }
 
-/// The marker's path for a site without `data`: `<site>/sitesync-data.json`.
+/// The marker's path: the data root's `sitesync-data.json` for a site with
+/// `data`, else `<site>/sitesync-data.json`.
 pub fn marker_path(site: &Site) -> PathBuf {
-    site.dir.join(MARKER)
+    site.rows_root().join(MARKER)
 }
 
-/// The schema of the rows as stored: the marker's `schema`, or 1 when a
-/// site without `data` has no marker. A marker reached through a symbolic
-/// link is refused.
+/// The schema of the rows as stored. For a site with `data` it is the data
+/// root's marker, which the data root was opened with. Otherwise it is the
+/// site's marker's `schema`, or 1 when there is no marker. A marker reached
+/// through a symbolic link is refused.
 pub fn stored_schema(site: &Site) -> Result<u64, String> {
+    if let Some(d) = &site.data {
+        return Ok(d.schema);
+    }
+    if site.private() {
+        return Err(format!(
+            "site {} keeps its rows in a data repository: give --data DIR",
+            quoted(&site.manifest.site)
+        ));
+    }
     let p = marker_path(site);
     match fs::symlink_metadata(&p) {
         Err(_) => Ok(1),
@@ -64,6 +75,30 @@ pub fn stored_schema(site: &Site) -> Result<u64, String> {
             parse_marker(&bytes, &p.display().to_string())
         }
     }
+}
+
+/// The schema in the marker at `commit`, read as [`stored_schema`] reads
+/// the working one: for a site with `data`, the data root's marker, which
+/// must be there and name the manifest's data id.
+fn schema_at(site: &Site, git: &Git, commit: &str, rel: &str, rev: &str) -> Result<u64, String> {
+    let shown = format!("{rel} at {rev}");
+    let bytes = git.file_at(commit, rel, 4096)?;
+    let Some(want) = &site.manifest.data else {
+        return match bytes {
+            None => Ok(1),
+            Some(b) => parse_marker(&b, &shown),
+        };
+    };
+    let b = bytes.ok_or_else(|| {
+        format!("{shown}: missing; give a commit of the data checkout that holds the site's rows")
+    })?;
+    let (id, schema) = crate::data_root::parse_marker(&b, &shown)?;
+    if id != want.id {
+        return Err(format!(
+            "{shown}: holds the rows of another data id; give a commit of this site's data checkout"
+        ));
+    }
+    Ok(schema)
 }
 
 /// Why the manifest's schema and the stored rows' schema differ, saying
@@ -337,6 +372,10 @@ fn read_rows_at(git: &Git, commit: &str, path: &str) -> Result<Vec<Row>, String>
 /// It writes nothing. The working files' own problems are left to
 /// [`site::check`], which the caller runs as well.
 pub fn check_migration(site: &Site, git: &Git, m: &Migration) -> Result<MigrationReport, String> {
+    // A site with `data` keeps its rows, marker and history in the data
+    // checkout; the manifest stays in the site's.
+    let (git, _) = site.rows_git(git, None);
+    let git = &git;
     let commit = git.commit_at(m.rev)?;
     let top = git.toplevel()?;
     let data = site.data_dir()?;
@@ -346,15 +385,21 @@ pub fn check_migration(site: &Site, git: &Git, m: &Migration) -> Result<Migratio
         commit: commit.clone(),
         ..MigrationReport::default()
     };
-    report.from = match git.file_at(&commit, &marker_rel, 4096)? {
-        None => 1,
-        Some(b) => parse_marker(&b, &format!("{marker_rel} at {}", m.rev))?,
-    };
+    report.from = schema_at(site, git, &commit, &marker_rel, m.rev)?;
     report.to = stored_schema(site)?;
     // The manifest at REV, when the checkout holds it there, says how the
-    // rows at REV were written; otherwise the current one does.
-    let manifest_rel = relative(&top, &site.dir.join(site::MANIFEST))?;
-    let earlier = match git.file_at(&commit, &manifest_rel, json::LIMITS.max_bytes as u64)? {
+    // rows at REV were written; otherwise the current one does. A data
+    // checkout never holds the manifest.
+    let manifest_rel = match &site.data {
+        Some(_) => None,
+        None => Some(relative(&top, &site.dir.join(site::MANIFEST))?),
+    };
+    let earlier_bytes = match &manifest_rel {
+        Some(rel) => git.file_at(&commit, rel, json::LIMITS.max_bytes as u64)?,
+        None => None,
+    };
+    let manifest_rel = manifest_rel.unwrap_or_default();
+    let earlier = match earlier_bytes {
         None => None,
         Some(b) => {
             let v = json::parse_bytes(&b, json::LIMITS)

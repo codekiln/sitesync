@@ -1552,3 +1552,191 @@ fn check_of_a_media_site_with_data_hides_a_file_name_in_git() {
     let o = t.run(&["check", "--show-ids"]);
     assert!(out(&o).contains("fake-private-name"), "{}", out(&o));
 }
+
+// ---------- tombstones, schema numbers and migrations on a data root ----------
+
+const TOMB_R2: &str = r#"{"host":"claude","host_id":"r2","id":"claude:r2","removed":true}"#;
+const TEXT_FIELD: &str = r#""text": {"type": "text", "required": true, "max": 40}"#;
+
+impl T {
+    /// Give the manifest `schema` and write the data root's marker at
+    /// `stored`.
+    fn schemas(&self, schema: u64, stored: u64) {
+        let m = data_manifest().replace(
+            r#""site": "recipes","#,
+            &format!(r#""site": "recipes", "schema": {schema},"#),
+        );
+        fs::write(self.site.join("sitesync.json"), m).unwrap();
+        fs::write(
+            self.data.join("sitesync-data.json"),
+            format!(r#"{{"v":1,"id":"{ID}","schema":{stored}}}"#),
+        )
+        .unwrap();
+    }
+
+    /// `check --data` with `extra`, and no adapters file.
+    fn check_data(&self, extra: &[&str]) -> Output {
+        let mut v = vec!["check", "--data", self.data.to_str().unwrap()];
+        v.extend(extra);
+        self.bare(&v)
+    }
+}
+
+#[test]
+fn data_root_behind_the_manifest_schema_is_reported() {
+    let t = T::new("schema-behind");
+    t.schemas(2, 1);
+    let o = t.check_data(&[]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(
+        out(&o).contains("the rows are at schema 1, behind the manifest's schema 2"),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn pull_into_a_data_root_at_another_schema_starts_no_adapter() {
+    let t = T::new("schema-pull");
+    t.schemas(1, 2);
+    t.data_branch();
+    t.script(vec![t.pull_rule(&[&sent("r1", "u1", "Hi.")])]);
+    let o = t.run(&["pull", "--from", "claude"]);
+    assert_ne!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains("pull refused"), "{}", out(&o));
+    assert!(t.requests().is_empty(), "an adapter was asked to pull");
+    assert!(t.rows().is_empty(), "{}", t.rows());
+}
+
+#[test]
+fn migration_on_the_data_root_passes() {
+    let t = T::new("migrate-ok");
+    t.write_rows(&[msg("r1", "u1", "Hello."), msg("r2", "u2", "Hi.")]);
+    commit_all(&t.repo, "rows at schema 1");
+    let rev = git_in(&t.repo, &["rev-parse", "HEAD"]);
+    t.schemas(2, 2);
+    t.write_rows(&[msg("r1", "u1", "Hello!"), msg("r2", "u2", "Hi!")]);
+    let o = t.check_data(&["--migrated-from", &rev]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains("schema 1 to 2"), "{}", out(&o));
+    assert!(out(&o).contains("messages: 2 changed"), "{}", out(&o));
+}
+
+#[test]
+fn migration_on_the_data_root_that_drops_a_row_names_it_only_with_show_ids() {
+    let t = T::new("migrate-drop");
+    t.write_rows(&[msg("r1", "u1", "Hello."), msg("r2", "u2", "Hi.")]);
+    commit_all(&t.repo, "rows at schema 1");
+    let rev = git_in(&t.repo, &["rev-parse", "HEAD"]);
+    t.schemas(2, 2);
+    t.write_rows(&[msg("r1", "u1", "Hello.")]);
+    let o = t.check_data(&["--migrated-from", &rev]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(out(&o).contains("missing now"), "{}", out(&o));
+    assert!(!out(&o).contains("claude:r2"), "{}", out(&o));
+    let o = t.check_data(&["--migrated-from", &rev, "--show-ids"]);
+    assert!(out(&o).contains("claude:r2"), "{}", out(&o));
+    let o = t.check_data(&["--migrated-from", &rev, "--allow-removal"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+}
+
+#[test]
+fn migration_that_skips_a_schema_on_the_data_root_is_reported() {
+    let t = T::new("migrate-skip");
+    t.write_rows(&[msg("r1", "u1", "Hello.")]);
+    commit_all(&t.repo, "rows at schema 1");
+    let rev = git_in(&t.repo, &["rev-parse", "HEAD"]);
+    t.schemas(3, 3);
+    let o = t.check_data(&["--migrated-from", &rev]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(
+        out(&o).contains("from schema 1 to schema 3; a migration raises the schema by one"),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn migration_from_a_commit_of_another_data_root_is_refused() {
+    let t = T::new("migrate-other-id");
+    fs::write(
+        t.data.join("sitesync-data.json"),
+        format!(r#"{{"v":1,"id":"{OTHER_ID}","schema":1}}"#),
+    )
+    .unwrap();
+    commit_all(&t.repo, "another site's rows");
+    let rev = git_in(&t.repo, &["rev-parse", "HEAD"]);
+    t.schemas(2, 2);
+    let o = t.check_data(&["--migrated-from", &rev]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("another data id"), "{}", out(&o));
+}
+
+#[test]
+fn migration_from_a_commit_of_the_site_checkout_is_refused() {
+    let t = T::new("migrate-app-rev");
+    let app_rev = git_in(&t.app, &["rev-parse", "HEAD"]);
+    t.schemas(2, 2);
+    let o = t.check_data(&["--migrated-from", &app_rev]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+}
+
+#[test]
+fn host_row_tombstoned_in_the_data_root_is_left_out() {
+    let t = T::new("tomb-pull");
+    t.write_rows(&[msg("r1", "u1", "Hello."), TOMB_R2.to_string()]);
+    commit_all(&t.repo, "rows");
+    t.data_branch();
+    let before = t.rows();
+    t.script(vec![t.pull_rule(&[
+        &sent("r1", "u1", "Hello."),
+        &sent("r2", "u2", "Removed."),
+    ])]);
+    let o = t.run(&["pull", "--from", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(t.rows(), before);
+    assert!(out(&o).contains("left out 1 removed row"), "{}", out(&o));
+    assert!(!out(&o).contains("claude:r2"), "{}", out(&o));
+    // A second pull of the same page changes nothing.
+    let o = t.run(&["pull", "--from", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(t.rows(), before);
+}
+
+#[test]
+fn tombstone_problem_on_a_data_root_names_no_id() {
+    let t = T::new("tomb-check");
+    t.write_rows(&[
+        r#"{"host":"claude","host_id":"r2","id":"claude:r2","removed":true,"text":"left"}"#
+            .to_string(),
+    ]);
+    let o = t.check_data(&[]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(out(&o).contains("a tombstone holds"), "{}", out(&o));
+    assert!(!out(&o).contains("claude:r2"), "{}", out(&o));
+    let o = t.check_data(&["--show-ids"]);
+    assert!(out(&o).contains("claude:r2"), "{}", out(&o));
+}
+
+#[test]
+fn legacy_field_named_removed_on_a_data_root_keeps_working() {
+    let t = T::new("legacy-removed");
+    let m = data_manifest().replace(
+        TEXT_FIELD,
+        &format!(r#"{TEXT_FIELD}, "removed": {{"type": "bool"}}"#),
+    );
+    fs::write(t.site.join("sitesync.json"), m).unwrap();
+    t.write_rows(&[
+        r#"{"author_id":"u1","host":"claude","host_id":"r1","id":"claude:r1","removed":true,"text":"Old."}"#
+            .to_string(),
+    ]);
+    let o = t.check_data(&[]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    commit_all(&t.repo, "rows");
+    t.data_branch();
+    t.script(vec![t.pull_rule(&[&sent("r2", "u2", "New.")])]);
+    let o = t.run(&["pull", "--from", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(t.rows().lines().count(), 2, "{}", t.rows());
+    assert!(t.rows().contains("Old."), "{}", t.rows());
+}

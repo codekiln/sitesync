@@ -613,15 +613,19 @@ fn check_rows(
             "a row".to_string()
         };
         if merge::is_tombstone(r, col) {
-            check_tombstone(name, r, &id, m, &mut seen, problems);
+            check_tombstone(name, r, &id, m, &mut seen, problems, show_ids);
             continue;
         }
         *per_host.entry(host.clone()).or_default() += 1;
         if removed.contains(&id) {
             if both.insert(id.clone()) {
+                let shown = if show_ids {
+                    format!("id {}", quoted(&id))
+                } else {
+                    "an id".to_string()
+                };
                 problems.push(format!(
-                    "{name}: id {} is held by both a tombstone and a row",
-                    quoted(&id)
+                    "{name}: {shown} is held by both a tombstone and a row"
                 ));
             }
             continue;
@@ -699,7 +703,8 @@ fn check_rows(
 }
 
 /// Check one tombstone: exactly `id`, `host`, `host_id` and `"removed":
-/// true`, from a copy, and once per id.
+/// true`, from a copy, and once per id. A site with `data` names it only
+/// with --show-ids.
 fn check_tombstone(
     name: &str,
     r: &Row,
@@ -707,30 +712,33 @@ fn check_tombstone(
     m: &Manifest,
     seen: &mut BTreeSet<String>,
     problems: &mut Vec<String>,
+    show_ids: bool,
 ) {
+    let which = if show_ids {
+        format!("the tombstone for {}", quoted(id))
+    } else {
+        "a tombstone".to_string()
+    };
     if let Some(k) = r
         .keys()
         .find(|k| !matches!(k.as_str(), "id" | "host" | "host_id" | manifest::REMOVED))
     {
         problems.push(format!(
-            "{name}: the tombstone for {} holds {}; a tombstone holds only id, host, host_id and removed",
-            quoted(id),
+            "{name}: {which} holds {}; a tombstone holds only id, host, host_id and removed",
             quoted(k)
         ));
     }
     let host = row_str(r, "host");
     if host != GIT_ORIGIN && !m.copies.contains(&host) {
-        problems.push(format!(
-            "{name}: the tombstone for {} names {}, which is not a copy",
-            quoted(id),
+        let from = if show_ids {
             quoted(&host)
-        ));
+        } else {
+            "a host".to_string()
+        };
+        problems.push(format!("{name}: {which} names {from}, which is not a copy"));
     }
     if !seen.insert(format!("\0removed:{id}")) {
-        problems.push(format!(
-            "{name}: the tombstone for {} appears twice",
-            quoted(id)
-        ));
+        problems.push(format!("{name}: {which} appears twice"));
     }
 }
 
