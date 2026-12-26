@@ -402,6 +402,11 @@ pub fn verify(site: &Site, out: &Path) -> Result<Verified, String> {
         schema,
         default_branch: None,
     });
+    // A backup at another schema cannot be restored under this manifest.
+    if let Some(why) = crate::schema::mismatch(&backup)? {
+        v.problems
+            .push(format!("{}: {why}", out.join(MARKER).display()));
+    }
     let data = out.join("data");
     if fs::symlink_metadata(&data).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
         for (n, kind) in entries(&data, &mut v.problems) {

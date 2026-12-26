@@ -457,9 +457,27 @@ fn seeded(group: &str, name: &str) -> Place {
     let o = p.run(&["pull", "--from", "claude"]);
     assert_eq!(code(&o), 0, "seed pull: {}", out(&o));
     commit_all(&p.repo, "pull rows from claude");
+    // The owner removes one message for good: a tombstone takes its line.
+    let rows: Vec<String> = p
+        .rows("messages")
+        .lines()
+        .map(|l| {
+            if get(&parse(l), "id") == REMOVED {
+                TOMBSTONE.to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    fs::write(p.data.join("data/messages.jsonl"), rows.join("\n") + "\n").unwrap();
+    commit_all(&p.repo, "remove one message");
     merge_to_main(&p.repo, "pull-rows");
     p
 }
+
+/// The message the owner removed, and the tombstone in its place.
+const REMOVED: &str = "claude:u1-m2";
+const TOMBSTONE: &str = r#"{"host":"claude","host_id":"u1-m2","id":"claude:u1-m2","removed":true}"#;
 
 // ---------- 9.1 backup --out ----------
 
@@ -817,6 +835,19 @@ fn backup_of_another_site_is_reported() {
 }
 
 #[test]
+fn backup_at_another_schema_is_reported() {
+    let (p, copy) = copied_backup("other-schema");
+    fs::write(
+        copy.join("sitesync-data.json"),
+        format!(r#"{{"v":1,"id":"{ID}","schema":2}}"#),
+    )
+    .unwrap();
+    let o = p.verify(&copy);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(out(&o).contains("schema 2"), "{}", out(&o));
+}
+
+#[test]
 fn backup_missing_an_upload_is_reported() {
     let (p, copy) = copied_backup("missing-in-backup");
     let (name, _) = &seeded_photos()[1];
@@ -1012,6 +1043,25 @@ fn site_is_restored_from_a_backup_into_empty_targets() {
     assert_eq!(before, after, "the pull changed a rows file");
     assert_eq!(git_in(&new.repo, &["status", "--porcelain"]), "");
 
+    // The removed message stays removed: the backup and the restored rows
+    // hold its tombstone and no row, and no restore request carried it.
+    assert!(
+        fs::read_to_string(kept.join("data/messages.jsonl"))
+            .unwrap()
+            .contains(TOMBSTONE)
+    );
+    assert!(new.rows("messages").contains(TOMBSTONE));
+    assert!(!new.rows("messages").contains("Second of reader one."));
+    for r in new.requests().iter().filter(|r| get(r, "op") == "restore") {
+        assert!(!get(r, "rows").contains("u1-m2"), "{r:?}");
+    }
+    assert!(
+        !fs::read_to_string(new.host.join("messages.jsonl"))
+            .unwrap()
+            .contains("u1-m2"),
+        "the host was given the removed message"
+    );
+
     // Every row id, row and file is the backup's.
     for (i, c) in ["messages", "photos"].iter().enumerate() {
         assert_eq!(
@@ -1024,7 +1074,12 @@ fn site_is_restored_from_a_backup_into_empty_targets() {
             .lines()
             .map(|l| format!("claude:{}", get(&parse(l), "id")))
             .collect();
-        assert_eq!(host_ids, backup_ids[i], "the host's rows of {c}");
+        let live: BTreeSet<String> = backup_ids[i]
+            .iter()
+            .filter(|id| id.as_str() != REMOVED)
+            .cloned()
+            .collect();
+        assert_eq!(host_ids, live, "the host's rows of {c}");
     }
 
     // Done again, the restore changes nothing, and a backup of the restored
