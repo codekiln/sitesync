@@ -26,7 +26,7 @@ const MANIFEST: &str = r#"{
   "copies": ["claude"],
   "collections": {
     "messages": {
-      "kind": "append", "reach": "git",
+      "kind": "append", "reach": "git", "publish": true,
       "fields": {"text": {"type": "text", "required": true, "max": 40}},
       "on": {"claude": "write"}
     },
@@ -367,7 +367,7 @@ impl Place {
     /// Run `sitesync` with the adapters file, `--data` and `--state`.
     fn run(&self, args: &[&str]) -> Output {
         let mut v: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        if args.first() != Some(&"backup") {
+        if !matches!(args.first(), Some(&"backup" | &"export")) {
             v.extend([
                 "--adapters".into(),
                 self.cfg.join("adapters.json").display().to_string(),
@@ -508,6 +508,7 @@ fn backup_holds_private_rows_and_their_files() {
         fs::read(to.join("sitesync-data.json")).unwrap(),
         fs::read(p.data.join("sitesync-data.json")).unwrap()
     );
+    // Both the published messages and the private photos, as stored.
     for c in ["messages", "photos"] {
         assert_eq!(
             fs::read_to_string(to.join(format!("data/{c}.jsonl"))).unwrap(),
@@ -1061,6 +1062,16 @@ fn site_is_restored_from_a_backup_into_empty_targets() {
             .contains("u1-m2"),
         "the host was given the removed message"
     );
+
+    // The export, the build's only data input, holds the published
+    // messages without the removed one and without its tombstone, and no
+    // row of the private photos.
+    let o = new.run(&["export"]);
+    assert_eq!(code(&o), 0, "export: {}", out(&o));
+    let exported = fs::read_to_string(new.state.join("export/data/messages.jsonl")).unwrap();
+    assert_eq!(exported.lines().count(), 2, "{exported}");
+    assert!(!exported.contains("u1-m2"), "{exported}");
+    assert!(!new.state.join("export/data/photos.jsonl").exists());
 
     // Every row id, row and file is the backup's.
     for (i, c) in ["messages", "photos"].iter().enumerate() {

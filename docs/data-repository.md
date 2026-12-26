@@ -221,7 +221,7 @@ To move a site's rows:
 
 1. Create the data repository and, in it, a data root folder holding `sitesync-data.json` with a new id: `{"v": 1, "id": "k7q2m9x4c1v8b3n6", "schema": 1}`, with an id of your own.
 2. Move the site's `data/*.jsonl` files into the data root's `data/` unchanged, and commit.
-3. Add `"data": {"id": "k7q2m9x4c1v8b3n6"}` to the manifest and remove `data/` from the site folder.
+3. Add `"data": {"id": "k7q2m9x4c1v8b3n6"}` to the manifest, add `"publish": true` to each collection a build should see, and remove `data/` from the site folder.
 4. Run `sitesync check site/recipes --data ~/src/recipes-data/recipes`. The rows keep their ids, and the next pull writes no change for rows the host still holds.
 
 To move its images into a media store, add `"media": {"store": "photos"}` to the manifest and a `stores` entry to the adapters file, as [The media store](media-store.md) describes, then:
