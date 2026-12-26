@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Build each site under site/ into its dist/<copy>/ folder; with no flags, the GitHub Pages copy of every site"
-# Usage: mise run site:build [--site DIR] [--copy NAME] [--forms URL] [--out DIR] [--project-id ID]
+# Usage: mise run site:build [--site DIR] [--copy NAME] [--forms URL] [--out DIR] [--project-id ID] [--export DIR]
 #   --site DIR        Build only this site folder [default: every site under site/]
 #   --copy NAME       The copy the build is for; its name goes in each page's
 #                     sitesync-copy tag [default: pages, and the tag is left as committed]
@@ -9,13 +9,17 @@
 #   --out DIR         An absolute folder that receives <copy>/ [default: SITE/dist]; needs --site
 #   --project-id ID   The ChatGPT Site's project id; required for --copy chatgpt, whose
 #                     build is a static Sites project: .openai/hosting.json and dist/
+#   --export DIR      For a site whose manifest says data: the absolute folder
+#                     `sitesync export` wrote, STATE/export. The build reads rows
+#                     and uploads from it alone, never from a data checkout, and
+#                     fails without it. Needs --site.
 # The build never changes a file under version control.
 set -euo pipefail
 
-site_arg='' copy='' forms='' out_arg='' project_id=''
+site_arg='' copy='' forms='' out_arg='' project_id='' export_arg=''
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --site | --copy | --forms | --out | --project-id)
+    --site | --copy | --forms | --out | --project-id | --export)
       [[ $# -ge 2 ]] || {
         echo "site:build: $1 needs a value" >&2
         exit 2
@@ -26,6 +30,7 @@ while [[ $# -gt 0 ]]; do
         --forms) forms=$2 ;;
         --out) out_arg=$2 ;;
         --project-id) project_id=$2 ;;
+        --export) export_arg=$2 ;;
       esac
       shift 2
       ;;
@@ -70,7 +75,27 @@ if [[ -n $site_arg ]]; then
     exit 2
   }
 fi
+if [[ -n $export_arg ]]; then
+  [[ $export_arg == /* ]] || {
+    echo "site:build: --export must be an absolute path" >&2
+    exit 2
+  }
+  [[ -n $site_arg ]] || {
+    echo "site:build: --export needs --site, since an export belongs to one site" >&2
+    exit 2
+  }
+  [[ -d $export_arg && ! -L $export_arg && -d $export_arg/data && ! -L $export_arg/data && -d $export_arg/files && ! -L $export_arg/files ]] || {
+    echo "site:build: --export $export_arg holds no export; run sitesync export" >&2
+    exit 2
+  }
+fi
 name=${copy:-pages}
+
+# Whether a site's manifest says data: its rows live in a data repository,
+# and its build may read only the export of the collections it publishes.
+has_data() {
+  node -e 'const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(m !== null && typeof m === "object" && Object.hasOwn(m, "data") ? 0 : 1)' "$1/sitesync.json"
+}
 
 # Set the content of <meta name="$1" content="..."> to $2 in every page.
 set_meta() {
@@ -100,6 +125,29 @@ host_tag() {
     }
   done < <(find "$out" -type f -name '*.html' -print0)
 }
+# A site with data: the rows files and uploads of the export, and nothing
+# else. Only a regular file with a rows file's or an upload's name is copied.
+copy_export() {
+  local from=$1 out=$2 f name
+  mkdir -p "$out/data"
+  for f in "$from"/data/*; do
+    name=${f##*/}
+    [[ -f $f && ! -L $f && $name =~ ^[a-z0-9][a-z0-9_-]{0,63}\.jsonl$ ]] || {
+      echo "site:build: $f is not a rows file of an export" >&2
+      exit 1
+    }
+    cp "$f" "$out/data/$name"
+  done
+  for f in "$from"/files/*; do
+    name=${f##*/}
+    [[ -f $f && ! -L $f && $name =~ ^[0-9a-f]{64}\.(png|jpg|gif|webp|pdf|mp3|mp4|wav)$ ]] || {
+      echo "site:build: $f is not an upload of an export" >&2
+      exit 1
+    }
+    mkdir -p "$out/files"
+    cp "$f" "$out/files/$name"
+  done
+}
 # Uploaded files: each file in data/files/ that a row in data/ names goes
 # to files/, where the browser module looks for it. A file no row names,
 # or one whose name is not a hash, stays out of the build, so removing a
@@ -118,6 +166,17 @@ copy_files() {
 }
 build() {
   local site=$1 root=${out_arg:-$1/dist} out
+  if [[ $site != site ]]; then
+    if has_data "$site"; then
+      [[ -n $export_arg ]] || {
+        echo "site:build: $site keeps its rows in a data repository; give --export DIR, the folder sitesync export wrote" >&2
+        exit 2
+      }
+    elif [[ -n $export_arg ]]; then
+      echo "site:build: --export applies only to a site whose manifest says data; $site reads its own data/" >&2
+      exit 2
+    fi
+  fi
   out=$root/$name
   rm -rf "$out"
   if [[ $name == chatgpt ]]; then
@@ -131,14 +190,26 @@ build() {
     # The home page: its own files only, not the demos beside it.
     cp site/index.html site/sitesync.json "$out/"
   else
-    local dest=$out
+    local dest=$out private=''
     [[ $dest == /* ]] || dest=$PWD/$dest
-    (cd "$site" && find . -type f ! -path './dist/*' ! -path './records/*' ! -path './.sitesync/*' ! -path './worker/*' ! -path './data/files/*' -print0 |
+    has_data "$site" && private=yes
+    (cd "$site" && find . -type f ! -path './dist/*' ! -path './records/*' ! -path './.sitesync/*' ! -path './worker/*' ! -path './data/*' -print0 |
       while IFS= read -r -d '' f; do
         mkdir -p "$dest/$(dirname "$f")"
         cp "$f" "$dest/$f"
       done)
-    copy_files "$site" "$out"
+    if [[ -n $private ]]; then
+      copy_export "$export_arg" "$out"
+    else
+      if [[ -d $site/data ]]; then
+        (cd "$site" && find ./data -type f ! -path './data/files/*' -print0 |
+          while IFS= read -r -d '' f; do
+            mkdir -p "$dest/$(dirname "$f")"
+            cp "$f" "$dest/$f"
+          done)
+      fi
+      copy_files "$site" "$out"
+    fi
   fi
   cp -R site/shared "$out/shared"
   find "$out" -type f \( -name '*.html' -o -name '*.js' -o -name '*.css' \) -print0 |

@@ -774,16 +774,14 @@ pub fn data_commit(site: &Site, git: &Git) -> Result<Option<String>, String> {
     Ok(Some(commit))
 }
 
-/// Refuse to publish a build of a site with `data`. Its build may read only
-/// an export of the collections it publishes, and this sitesync has no
-/// `export` yet, so nothing it could publish is known to hold no private
-/// row. `plan --restore` and `apply` of a restore plan still run.
-pub fn refuse_private_publish(site: &Site) -> Result<(), String> {
+/// For a site with `data`, refuse to publish a build unless the export
+/// folder holds exactly what the data checkout's rows give: a build of such
+/// a site may read only the collections it publishes, and only through
+/// `sitesync export`. Call it after [`data_commit`], which requires the data
+/// checkout to be clean, so the rows read are those of its commit.
+pub fn refuse_stale_export(site: &Site) -> Result<(), String> {
     if site.private() {
-        return Err(format!(
-            "site {} keeps its rows in a data repository, and this sitesync cannot yet export the collections it publishes, so it publishes no build of it; plan --restore still runs",
-            quoted(&site.manifest.site)
-        ));
+        crate::export::verify(site)?;
     }
     Ok(())
 }
@@ -809,7 +807,7 @@ pub fn plan(
     crate::schema::refuse_mismatch(site, "plan")?;
     let commit = head(git)?;
     let data_commit = data_commit(site, git)?;
-    refuse_private_publish(site)?;
+    refuse_stale_export(site)?;
     ctx.data = crate::data_root::snapshot(site, git)?;
     let (mut index, mut steps, mut out, mut pend) = (0usize, Vec::new(), out.to_path_buf(), None);
     let mut only = only.to_vec();
@@ -1069,7 +1067,7 @@ pub fn check_apply(
         }
     }
     if !plan.steps.is_empty() {
-        refuse_private_publish(site)?;
+        refuse_stale_export(site)?;
     }
     Ok(Checked {
         plan,

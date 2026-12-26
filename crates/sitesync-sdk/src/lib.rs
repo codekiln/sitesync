@@ -16,6 +16,7 @@ pub mod adapter;
 pub mod agent;
 pub mod data_root;
 pub mod digest;
+pub mod export;
 pub mod files;
 pub mod fit;
 pub mod git;
