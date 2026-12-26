@@ -177,6 +177,10 @@ pub struct Describe {
     /// Whether the adapter takes a `restore` request. `false` when the
     /// answer has no `restore` key; the core then sends none.
     pub restore: bool,
+    /// Whether a pull row may carry `schema`, the schema the page that
+    /// wrote it followed. `false` when the answer has no `row_schema` key;
+    /// the core then refuses a row that carries one.
+    pub row_schema: bool,
 }
 
 impl Describe {
@@ -340,9 +344,20 @@ fn address_and_id(o: &BTreeMap<String, Value>, what: &str) -> Result<(String, St
     Ok((address.to_string(), host_id.to_string()))
 }
 
-/// Check one pull row: `{"id", "at", "author": {"id", "name"}, "fields"}`.
+/// Check one pull row: `{"id", "at", "author": {"id", "name"}, "schema",
+/// "fields"}`. `schema` is a positive integer; whether the adapter may send
+/// it is [`check_row_schema`]'s question.
 pub fn check_row(v: &Value) -> Result<(), String> {
-    let o = keys(v, "a row", &["id", "at", "author", "fields"], &["id"])?;
+    let o = keys(
+        v,
+        "a row",
+        &["id", "at", "author", "schema", "fields"],
+        &["id"],
+    )?;
+    match o.get("schema") {
+        None | Some(Value::Int(1..)) => {}
+        _ => return Err("a row's schema is not a positive integer".into()),
+    }
     match o.get("id") {
         Some(Value::Str(s)) if !s.is_empty() => {}
         _ => return Err("a row's id is not text".into()),
@@ -366,6 +381,22 @@ pub fn check_row(v: &Value) -> Result<(), String> {
         None | Some(Value::Obj(_)) => Ok(()),
         _ => Err("a row's fields is not an object".into()),
     }
+}
+
+/// Refuse a page whose rows carry `schema` from an adapter whose describe
+/// answer does not say `row_schema`.
+pub fn check_row_schema(page: &Page, d: &Describe) -> Result<(), String> {
+    if d.row_schema {
+        return Ok(());
+    }
+    let carries = |r: &Value| matches!(r, Value::Obj(o) if o.contains_key("schema"));
+    if page.rows.iter().any(carries) {
+        return Err(
+            "a row carries schema, but the adapter's describe answer does not say row_schema"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// Check a file line's object and decode its bytes.
@@ -648,6 +679,7 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                     "status_build",
                     "files",
                     "restore",
+                    "row_schema",
                     "paths",
                 ],
                 &["ok", "versions", "publish", "access", "agent"],
@@ -786,6 +818,7 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
             let status_build = flag("status_build")?;
             let files = flag("files")?;
             let restore = flag("restore")?;
+            let row_schema = flag("row_schema")?;
             Ok(Answer::Describe(Describe {
                 versions,
                 publish: publish.to_string(),
@@ -801,6 +834,7 @@ pub fn read_answer(op: Op, out: &[u8]) -> Result<Answer, String> {
                 status_build,
                 files,
                 restore,
+                row_schema,
             }))
         }
         Op::Status => match o.get("live") {

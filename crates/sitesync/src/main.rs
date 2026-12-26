@@ -8,6 +8,7 @@ use sitesync_sdk::json::{self, Value};
 use sitesync_sdk::manifest::{Kind, Reach};
 use sitesync_sdk::publish::{self, Plan, StepOp};
 use sitesync_sdk::restore_plan;
+use sitesync_sdk::schema;
 use sitesync_sdk::site::{self, PullFrom, PullReport, Show, Site, quoted};
 use sitesync_sdk::sync::{self, AdapterPull, AdapterPullReport, ResumeDone};
 use sitesync_sdk::text::printable;
@@ -57,11 +58,21 @@ const CHECK_HELP: &str = "\
 Check a site's manifest, rows and records
 
 Usage: sitesync check [SITE] [--adapters <FILE>]
+       sitesync check [SITE] --migrated-from <REV> [--retire <COLLECTION.FIELD>]... [--allow-removal]
 
 Arguments:
   [SITE]  The site folder [default: .]
 
 Options:
+  --migrated-from <REV>      Also compare the rows and sitesync-data.json at
+                             commit REV with the working files, as a check of a
+                             schema migration. For a site with data, REV is a
+                             commit of the data checkout
+  --retire <COLLECTION.FIELD>
+                             With --migrated-from: the migration drops this
+                             field's values on purpose; give it once per field
+  --allow-removal            With --migrated-from: the migration removes rows
+                             on purpose
   --adapters <FILE>          Also ask each copy's adapter what it supports, and
                              compare that with the access and the features the
                              manifest declares
@@ -80,7 +91,20 @@ Reads SITE/sitesync.json, SITE/data/*.jsonl, SITE/records/*.json and the
 instructions SITE/ai/<feature>.md of each ai feature, and reports every
 row, record or file that breaks the manifest. Exits 1 when
 it finds a problem. Without --adapters it starts no program, opens no
-network connection and writes nothing.";
+network connection and writes nothing.
+
+check reports a problem when the manifest's schema and the schema in
+sitesync-data.json differ: the data root's file for a site with data,
+else SITE/sitesync-data.json (a site with no such file is at schema 1).
+
+With --migrated-from REV, check also reports a schema that did not go up
+by exactly one, a row at REV missing now (unless --allow-removal), a row
+or tombstone REV lacks, a tombstone at REV missing now, a row whose
+author_id, author_name, created_at or source_url changed, and a field that
+held a value at REV and holds none now unless --retire names it. It
+prints, for each collection, how many rows changed and how many rows held
+each retired field. It names the rows only for a site without data, or
+with --show-ids.";
 
 const PULL_HELP: &str = "\
 Merge one host's rows into the site's data folder
@@ -389,9 +413,72 @@ fn load_adapters(dir: &Path, opts: &AdapterOpts) -> Result<Adapters, String> {
     Adapters::load(&path, &tree)
 }
 
-fn check(dir: &Path, adapters: bool, opts: &AdapterOpts) -> Result<Done, String> {
+/// The options of `check --migrated-from`.
+struct MigratedFrom {
+    rev: String,
+    retire: Vec<schema::Retired>,
+    allow_removal: bool,
+}
+
+fn print_migration(r: &schema::MigrationReport, show_ids: bool) {
+    println!(
+        "migration from {}: schema {} to {}",
+        &r.commit[..r.commit.len().min(12)],
+        r.from,
+        r.to
+    );
+    for c in &r.collections {
+        println!(
+            "  {}: {} changed, {} missing, {} added, {} tombstones missing, {} with a changed identity",
+            c.name,
+            c.changed,
+            c.missing.len(),
+            c.added.len(),
+            c.missing_tombstones.len(),
+            c.identity_changed.len()
+        );
+        for (f, n) in &c.retired {
+            println!("  {}.{f}: retired; {n} rows held a value", c.name);
+        }
+        if !show_ids {
+            continue;
+        }
+        for (label, ids) in [
+            ("missing", &c.missing),
+            ("added", &c.added),
+            ("tombstone missing", &c.missing_tombstones),
+            ("identity changed", &c.identity_changed),
+        ] {
+            for id in ids {
+                println!("  {label} {}", quoted(id));
+            }
+        }
+    }
+}
+
+fn check(
+    dir: &Path,
+    adapters: bool,
+    migrated: Option<&MigratedFrom>,
+    opts: &AdapterOpts,
+) -> Result<Done, String> {
     let s = open_site(dir, opts)?;
     let mut r = site::check(&s)?;
+    if let Some(m) = migrated {
+        // check_migration moves to the data checkout for a site with data.
+        let git = git_for(dir, None);
+        let mr = schema::check_migration(
+            &s,
+            &git,
+            &schema::Migration {
+                rev: &m.rev,
+                retire: &m.retire,
+                allow_removal: m.allow_removal,
+            },
+        )?;
+        print_migration(&mr, s.shows_ids());
+        r.problems.extend(mr.problems);
+    }
     if adapters {
         let a = load_adapters(dir, opts)?;
         let mut ctx = Ctx::new(&s, &a, &orders_dir()?, opts.timeout)?;
@@ -515,9 +602,30 @@ fn print_pull(s: &Site, r: &PullReport) {
         };
         println!("! skipped {which}: {}", quoted(why));
     }
+    print_left_out(r);
     match r.written {
         Some(n) => println!("{}: wrote {n} rows", r.path.display()),
         None => println!("{}: unchanged", r.path.display()),
+    }
+}
+
+/// The rows a pull left out: those git holds a tombstone for, and those
+/// written under another schema. Counts only, so a site with `data` may
+/// print them.
+fn print_left_out(r: &PullReport) {
+    if r.left_out > 0 {
+        println!(
+            "left out {} removed {}: git holds a tombstone for each",
+            r.left_out,
+            if r.left_out == 1 { "row" } else { "rows" }
+        );
+    }
+    for (schema, n) in &r.schema_skipped {
+        println!(
+            "skipped {n} {} written under schema {schema}; bring {} in through a rows file in the current shape",
+            if *n == 1 { "row" } else { "rows" },
+            if *n == 1 { "it" } else { "them" }
+        );
     }
 }
 
@@ -543,6 +651,7 @@ fn print_private_pull(r: &PullReport) {
         let rows = if n == 1 { "row" } else { "rows" };
         println!("! skipped {n} {rows}: {}", quoted(reason));
     }
+    print_left_out(r);
     match r.written {
         Some(n) => println!("{}: wrote {n} rows", r.path.display()),
         None => println!("{}: unchanged", r.path.display()),
@@ -972,7 +1081,7 @@ struct PlanArgs {
 
 enum Run {
     Help(&'static str),
-    Check(PathBuf, bool, AdapterOpts),
+    Check(PathBuf, bool, Option<MigratedFrom>, AdapterOpts),
     OrderShow(PathBuf),
     Pull(PullArgs, AdapterOpts),
     Plan(PlanArgs, AdapterOpts),
@@ -1029,6 +1138,8 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
     let mut state: Option<PathBuf> = None;
     let (mut data, mut data_branch) = (None, None);
     let (mut allow_dirty, mut show) = (false, Show::default());
+    let mut migrated_from: Option<String> = None;
+    let mut retire: Vec<schema::Retired> = Vec::new();
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or(format!("{a} needs a value"));
         let adapter_cmd = matches!(c, "check" | "pull" | "plan" | "apply" | "resume");
@@ -1037,7 +1148,9 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
             "--from" if c == "pull" => host = Some(val()?),
             "--collection" if c == "pull" => collection = Some(val()?),
             "--complete" if c == "pull" => complete = true,
-            "--allow-removal" if c == "pull" => allow_removal = true,
+            "--allow-removal" if matches!(c, "pull" | "check") => allow_removal = true,
+            "--migrated-from" if c == "check" => migrated_from = Some(val()?),
+            "--retire" if c == "check" => retire.push(schema::Retired::parse(&val()?)?),
             "--allow-large-files" if c == "pull" => allow_large_files = true,
             "--default-branch" if matches!(c, "pull" | "apply" | "resume") => branch = Some(val()?),
             "--out" if c == "plan" => out = Some(PathBuf::from(val()?)),
@@ -1100,7 +1213,20 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
                 1 => positional.remove(0),
                 _ => return Err(format!("check takes one site folder\n\n{usage}")),
             };
-            Ok(Run::Check(dir, used_adapters, opts))
+            let migrated = match migrated_from {
+                Some(rev) => Some(MigratedFrom {
+                    rev,
+                    retire,
+                    allow_removal,
+                }),
+                None if !retire.is_empty() || allow_removal => {
+                    return Err(format!(
+                        "--retire and --allow-removal go with --migrated-from REV\n\n{usage}"
+                    ));
+                }
+                None => None,
+            };
+            Ok(Run::Check(dir, used_adapters, migrated, opts))
         }
         "plan" => {
             let dir = match positional.len() {
@@ -1193,7 +1319,9 @@ fn main() -> ExitCode {
             println!("{text}");
             Ok(Done::Ok)
         }
-        Run::Check(dir, adapters, opts) => check(&dir, adapters, &opts),
+        Run::Check(dir, adapters, migrated, opts) => {
+            check(&dir, adapters, migrated.as_ref(), &opts)
+        }
         Run::OrderShow(order) => order_show(&order),
         Run::Pull(a, opts) => pull(&a, &opts),
         Run::Plan(a, opts) => plan(&a, &opts),

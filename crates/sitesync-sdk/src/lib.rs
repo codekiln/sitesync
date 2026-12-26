@@ -29,6 +29,7 @@ pub mod record;
 pub mod restore;
 pub mod restore_apply;
 pub mod restore_plan;
+pub mod schema;
 pub mod site;
 pub mod store;
 pub mod sync;

@@ -129,11 +129,38 @@ fn f_is_image(col: &crate::manifest::Collection, field: &str) -> bool {
         .any(|(n, f)| n == field && matches!(f.ty, crate::manifest::Type::Image { .. }))
 }
 
+/// Once the manifest's `schema` is above 1, every collection kept in git
+/// on which the manifest gives `copy` write or form access, when the copy's
+/// adapter does not say `row_schema`: a pull could not tell a row an old
+/// page wrote from one in the current shape. This is the requirement "A
+/// site above schema 1 needs adapters that report a row's schema".
+pub fn schema_problems(site: &Site, copy: &str, d: &Describe) -> Vec<String> {
+    if site.manifest.schema <= 1 || d.row_schema {
+        return Vec::new();
+    }
+    site.manifest
+        .collections
+        .iter()
+        .filter(|(_, c)| {
+            c.reach == Reach::Git
+                && matches!(c.on.get(copy), Some(Access::Write | Access::Form { .. }))
+        })
+        .map(|(name, _)| {
+            format!(
+                "{name}: the manifest is at schema {} and gives {copy} write or form access, but {copy}'s adapter does not say row_schema, so a pull cannot tell which schema wrote a row",
+                site.manifest.schema
+            )
+        })
+        .collect()
+}
+
 /// Refuse a pull from `copy` when its adapter cannot send the files of an
-/// image collection the copy writes.
+/// image collection the copy writes, or cannot say which schema wrote a
+/// row once the manifest is above schema 1.
 pub fn refuse_without_files(ctx: &mut Ctx, copy: &str) -> Result<(), String> {
     let d = ctx.describe(copy)?;
-    let problems = image_problems(ctx.site, copy, &d);
+    let mut problems = image_problems(ctx.site, copy, &d);
+    problems.extend(schema_problems(ctx.site, copy, &d));
     if problems.is_empty() {
         Ok(())
     } else {
@@ -150,6 +177,7 @@ fn refuse_unserved(ctx: &mut Ctx, copy: &str) -> Result<(), String> {
     let d = ctx.describe(copy)?;
     let mut problems = feature_problems(ctx.site, copy, &d);
     problems.extend(image_problems(ctx.site, copy, &d));
+    problems.extend(schema_problems(ctx.site, copy, &d));
     if problems.is_empty() {
         Ok(())
     } else {
@@ -304,12 +332,22 @@ impl RestoreStep {
     /// then `collection`, `key` and the rows exactly as git holds them.
     /// Refuses a record of another site or copy.
     pub fn request(&self, site: &str, record: &Record) -> Result<Value, String> {
-        self.request_rows(site, record, &self.rows)
+        self.request_rows(site, record, &self.rows, None)
     }
 
     /// The `restore` request for this step carrying only `rows`, the planned
-    /// rows the host still lacks. The key stays the whole step's.
-    pub fn request_rows(&self, site: &str, record: &Record, rows: &[Row]) -> Result<Value, String> {
+    /// rows the host still lacks. The key stays the whole step's. `schema`,
+    /// the manifest's schema number, goes only to an adapter whose
+    /// `describe` says `row_schema`, so the host stores it with each
+    /// restored row and a later pull reads the row as written in the
+    /// current shape.
+    pub fn request_rows(
+        &self,
+        site: &str,
+        record: &Record,
+        rows: &[Row],
+        schema: Option<u64>,
+    ) -> Result<Value, String> {
         if record.site != site || record.copy != self.copy {
             return Err(format!(
                 "{}: the record is for {} {}, so sitesync sends this restore nowhere",
@@ -318,7 +356,7 @@ impl RestoreStep {
                 quoted(&record.copy)
             ));
         }
-        Ok(obj([
+        let mut req = obj([
             ("v", Value::Int(1)),
             ("op", Value::Str("restore".into())),
             ("site", Value::Str(site.into())),
@@ -330,7 +368,11 @@ impl RestoreStep {
                 "rows",
                 Value::Arr(rows.iter().map(|r| Value::Obj(r.clone())).collect()),
             ),
-        ]))
+        ]);
+        if let (Some(n), Value::Obj(o)) = (schema, &mut req) {
+            o.insert("schema".into(), Value::Int(n as i64));
+        }
+        Ok(req)
     }
 
     /// Check the adapter's answer to this step's `restore` request. Only
@@ -764,6 +806,7 @@ pub fn plan(
     let site = ctx.site;
     site.need_state("plan")?;
     refuse_changes(git, &[])?;
+    crate::schema::refuse_mismatch(site, "plan")?;
     let commit = head(git)?;
     let data_commit = data_commit(site, git)?;
     refuse_private_publish(site)?;
@@ -1192,6 +1235,7 @@ pub fn apply(
     resume: Option<(String, ApplyResume)>,
 ) -> Result<ApplyReport, Stop> {
     let site = ctx.site;
+    crate::schema::refuse_mismatch(site, "apply")?;
     let checked = check_apply(site, git, plan_path, default_branch)?;
     ctx.data = crate::data_root::snapshot(site, git)?;
     let (start, mut phase, mut pend, mut restart, mut delegated, restore) = match resume {

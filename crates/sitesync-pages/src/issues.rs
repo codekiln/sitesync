@@ -82,7 +82,7 @@ pub fn fields(t: &Template, body: &str) -> Result<BTreeMap<String, String>, Stri
 
 /// The `--jq` expression that keeps only what a row needs, so GitHub's
 /// floats and unknown keys never reach the strict reader.
-pub const JQ: &str = "{n: length, items: [.[] | {number, created_at, body: (.body // \"\"), pr: (.pull_request != null), uid: (.user.id // null), login: (.user.login // null)}]}";
+pub const JQ: &str = "{n: length, items: [.[] | {number, created_at, body: (.body // \"\"), pr: (.pull_request != null), uid: (.user.id // null), login: (.user.login // null), labels: [(.labels // [])[] | (.name? // .) | strings]}]}";
 
 /// One page of issues, as `--jq` shapes it.
 pub struct Page {
@@ -145,11 +145,37 @@ pub fn row(t: &Template, item: &Value) -> Result<Option<Value>, String> {
             ]),
         );
     }
+    if let Some(n) = schema_label(o.get("labels")) {
+        row.insert("schema".to_string(), Value::Int(n));
+    }
     row.insert(
         "fields".to_string(),
         Value::Obj(f.into_iter().map(|(k, v)| (k, Value::Str(v))).collect()),
     );
     Ok(Some(Value::Obj(row)))
+}
+
+/// The schema an issue form applied: N when the issue carries exactly one
+/// label `schema:<N>` with N a positive integer written without a leading
+/// zero, and none otherwise.
+pub fn schema_label(labels: Option<&Value>) -> Option<i64> {
+    let Some(Value::Arr(list)) = labels else {
+        return None;
+    };
+    let found: Vec<&str> = list
+        .iter()
+        .filter_map(|l| match l {
+            Value::Str(s) => s.strip_prefix("schema:"),
+            _ => None,
+        })
+        .collect();
+    match found.as_slice() {
+        [one] => match one.parse::<i64>() {
+            Ok(n) if n > 0 && n.to_string() == *one => Some(n),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Read a cursor: a page number from 2 to [`MAX_PAGE`]; no cursor is page 1.
@@ -261,6 +287,44 @@ mod tests {
             json::to_string(&r),
             r#"{"at":"2026-12-14T15:04:05Z","author":{"id":"42","name":"sam"},"fields":{"block":"b5","text":"ok"},"id":"7"}"#
         );
+    }
+
+    fn with_labels(labels: &str) -> Value {
+        let item = json::parse(
+            &format!(
+                r####"{{"number":7,"created_at":"2026-12-14T15:04:05Z","body":"### block\n\nb5\n\n### text\n\nok","pr":false,"uid":42,"login":"sam","labels":{labels}}}"####
+            ),
+            json::LIMITS,
+        )
+        .unwrap();
+        row(&comment(), &item).unwrap().unwrap()
+    }
+
+    fn schema_of(r: &Value) -> Option<Value> {
+        match r {
+            Value::Obj(o) => o.get("schema").cloned(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn issue_with_one_schema_label_sends_it() {
+        let r = with_labels(r#"["sitesync row","site:recipes","collection:comments","schema:2"]"#);
+        assert_eq!(schema_of(&r), Some(Value::Int(2)));
+    }
+
+    #[test]
+    fn issue_with_two_schema_labels_sends_none() {
+        for labels in [
+            r#"["schema:1","schema:2"]"#,
+            r#"["schema:02"]"#,
+            r#"["schema:0"]"#,
+            r#"["schema:two"]"#,
+            r#"["sitesync row"]"#,
+            "[]",
+        ] {
+            assert_eq!(schema_of(&with_labels(labels)), None, "{labels}");
+        }
     }
 
     #[test]

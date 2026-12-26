@@ -337,11 +337,16 @@ impl Site {
         if !p.exists() {
             return Ok((Vec::new(), String::new()));
         }
-        let text = String::from_utf8(read_limited(&p)?)
-            .map_err(|_| format!("{}: not UTF-8", p.display()))?;
-        let rows = merge::read_rows(&text).map_err(|e| format!("{}: {e}", p.display()))?;
-        Ok((rows, text))
+        read_rows_file(&p)
     }
+}
+
+/// The rows of a rows file, and its text. A symbolic link is refused.
+pub fn read_rows_file(p: &Path) -> Result<(Vec<Row>, String), String> {
+    let text =
+        String::from_utf8(read_limited(p)?).map_err(|_| format!("{}: not UTF-8", p.display()))?;
+    let rows = merge::read_rows(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok((rows, text))
 }
 
 /// What a reader can do on one copy, in a word or two.
@@ -541,6 +546,11 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
                 .collect(),
         });
     }
+    match crate::schema::mismatch(site) {
+        Ok(None) => {}
+        Ok(Some(why)) => problems.push(why),
+        Err(e) => problems.push(e),
+    }
     problems.extend(crate::record::check(site)?);
     Ok(CheckReport {
         site: m.site.clone(),
@@ -591,6 +601,8 @@ fn check_rows(
 ) {
     let files = path.parent().unwrap_or(Path::new(".")).join("files");
     let mut seen = BTreeSet::new();
+    let removed = merge::tombstoned(rows, col);
+    let mut both = BTreeSet::new();
     for r in rows {
         let (id, host) = (row_str(r, "id"), row_str(r, "host"));
         // A row's id can hold text a reader chose: a site with `data`
@@ -600,7 +612,24 @@ fn check_rows(
         } else {
             "a row".to_string()
         };
+        if merge::is_tombstone(r, col) {
+            check_tombstone(name, r, &id, m, &mut seen, problems, show_ids);
+            continue;
+        }
         *per_host.entry(host.clone()).or_default() += 1;
+        if removed.contains(&id) {
+            if both.insert(id.clone()) {
+                let shown = if show_ids {
+                    format!("id {}", quoted(&id))
+                } else {
+                    "an id".to_string()
+                };
+                problems.push(format!(
+                    "{name}: {shown} is held by both a tombstone and a row"
+                ));
+            }
+            continue;
+        }
         if !seen.insert(id.clone()) {
             problems.push(format!("{name}: {who} appears twice"));
         }
@@ -670,6 +699,46 @@ fn check_rows(
             "{name}: {} is not in sorted, canonical form",
             path.display()
         ));
+    }
+}
+
+/// Check one tombstone: exactly `id`, `host`, `host_id` and `"removed":
+/// true`, from a copy, and once per id. A site with `data` names it only
+/// with --show-ids.
+fn check_tombstone(
+    name: &str,
+    r: &Row,
+    id: &str,
+    m: &Manifest,
+    seen: &mut BTreeSet<String>,
+    problems: &mut Vec<String>,
+    show_ids: bool,
+) {
+    let which = if show_ids {
+        format!("the tombstone for {}", quoted(id))
+    } else {
+        "a tombstone".to_string()
+    };
+    if let Some(k) = r
+        .keys()
+        .find(|k| !matches!(k.as_str(), "id" | "host" | "host_id" | manifest::REMOVED))
+    {
+        problems.push(format!(
+            "{name}: {which} holds {}; a tombstone holds only id, host, host_id and removed",
+            quoted(k)
+        ));
+    }
+    let host = row_str(r, "host");
+    if host != GIT_ORIGIN && !m.copies.contains(&host) {
+        let from = if show_ids {
+            quoted(&host)
+        } else {
+            "a host".to_string()
+        };
+        problems.push(format!("{name}: {which} names {from}, which is not a copy"));
+    }
+    if !seen.insert(format!("\0removed:{id}")) {
+        problems.push(format!("{name}: {which} appears twice"));
     }
 }
 
@@ -858,6 +927,10 @@ pub struct PullReport {
     pub changed: Vec<Row>,
     pub removed: Vec<String>,
     pub skipped: Vec<(String, String)>,
+    /// Rows left out because git holds a tombstone for their id.
+    pub left_out: usize,
+    /// Rows skipped because a page of another schema wrote them, by schema.
+    pub schema_skipped: BTreeMap<u64, usize>,
     pub path: PathBuf,
     pub written: Option<usize>,
 }
@@ -953,6 +1026,8 @@ pub fn prepare(
             changed: pick(&out.changed),
             removed: out.removed.clone(),
             skipped: out.skipped.clone(),
+            left_out: out.left_out.len(),
+            schema_skipped: BTreeMap::new(),
             path,
             written: if unchanged {
                 None
@@ -1023,6 +1098,7 @@ pub fn write_prepared(site: &Site, all: Vec<Prepared>) -> Result<Vec<PullReport>
 pub fn pull(site: &Site, p: &PullFrom) -> Result<PullReport, String> {
     site.need_state("pull")?;
     refuse_pull_on_default(site, p.git, p.default_branch)?;
+    crate::schema::refuse_mismatch(site, "pull")?;
     let m = &site.manifest;
     check_host(m, p.host)?;
     let collection = collection_of(p)?;

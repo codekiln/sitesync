@@ -196,12 +196,17 @@ For a site with `data`, `mise run site:build` SHALL read rows and uploads only f
 
 ### Requirement: A tombstone marks a row the owner removed
 
-A rows file SHALL accept a line holding exactly `id`, `host`, `host_id` and `"removed": true`. `check` SHALL accept it, and SHALL report a tombstone with any other key and a tombstone whose id a row in the file also has.
+A rows file SHALL accept a line holding exactly `id`, `host`, `host_id` and `"removed": true`. `check` SHALL accept it, and SHALL report a tombstone with any other key and a tombstone whose id a row in the file also has. In a collection that declares a field named `removed`, no line SHALL be a tombstone: `"removed": true` is that field's value.
 
 #### Scenario: A removed message
 
 - **WHEN** `data/messages.jsonl` holds `{"host":"claude","host_id":"r1-m2","id":"claude:r1-m2","removed":true}`
 - **THEN** `check` accepts the file
+
+#### Scenario: A collection with a field named removed
+
+- **WHEN** a collection declares a `bool` field `removed`, and its rows file holds rows with `"removed": true` and `"removed": false`
+- **THEN** `check` accepts both as rows, and `pull` changes either row when the host changes its value
 
 #### Scenario: A tombstone and a row with one id
 

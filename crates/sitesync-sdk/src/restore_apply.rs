@@ -504,8 +504,12 @@ pub fn run(
                 Some(p) => p,
                 None => {
                     let rows = sent.as_deref().unwrap_or(&step.rows);
+                    let schema = ctx
+                        .describe(copy)?
+                        .row_schema
+                        .then_some(site.manifest.schema);
                     (
-                        step.request_rows(&site.manifest.site, &rec, rows)?,
+                        step.request_rows(&site.manifest.site, &rec, rows, schema)?,
                         Vec::new(),
                     )
                 }

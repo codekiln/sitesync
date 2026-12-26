@@ -114,7 +114,7 @@ pub fn map(page: &DbPage, collection: &str) -> Mapped {
             for (k, v) in item {
                 if matches!(
                     k.as_str(),
-                    "id" | "created_at" | "author_name" | "author_id" | "author"
+                    "id" | "created_at" | "author_name" | "author_id" | "author" | "_schema"
                 ) {
                     continue;
                 }
@@ -149,6 +149,12 @@ pub fn map(page: &DbPage, collection: &str) -> Mapped {
                         .collect(),
                 ),
             );
+            // The schema the page stored with the row, under `_schema`, a key
+            // no field can take: a positive integer, and none for anything
+            // else. A field named `schema` stays a field.
+            if let Some(n @ Value::Int(1..)) = item.get("_schema") {
+                row.insert("schema".to_string(), n.clone());
+            }
             row.insert("fields".to_string(), Value::Obj(fields));
             m.rows.push(Value::Obj(row));
         }
@@ -238,6 +244,42 @@ mod tests {
         assert_eq!(get(r, "at"), &Value::Str("2026-12-14T15:04:05Z".into()));
         assert_eq!(get(get(r, "author"), "id"), &Value::Str("u_a".into()));
         assert_eq!(get(get(r, "fields"), "text"), &Value::Str("Hi".into()));
+    }
+
+    #[test]
+    fn row_schema_is_read_from_the_document() {
+        let p = page(&[
+            r#"{"id":"u_a","data":{"messages":[{"id":"m1","_schema":2,"text":"new"},{"id":"m2","text":"old"},{"id":"m3","_schema":"2","text":"text"},{"id":"m4","_schema":0,"text":"zero"}]}}"#,
+        ]);
+        let m = map(&p, "messages");
+        assert!(m.skipped.is_empty(), "{:?}", m.skipped);
+        let schema = |r: &Value| match r {
+            Value::Obj(o) => o.get("schema").cloned(),
+            _ => None,
+        };
+        assert_eq!(schema(&m.rows[0]), Some(Value::Int(2)));
+        for r in &m.rows[1..] {
+            assert_eq!(schema(r), None, "{}", sitesync_sdk::json::to_string(r));
+            // The key never becomes a field.
+            let Value::Obj(f) = get(r, "fields") else {
+                panic!()
+            };
+            assert!(!f.contains_key("_schema"));
+        }
+    }
+
+    #[test]
+    fn a_field_named_schema_stays_a_field() {
+        let p = page(&[
+            r#"{"id":"u_a","data":{"forms":[{"id":"f1","schema":"contact-v2","_schema":3}]}}"#,
+        ]);
+        let m = map(&p, "forms");
+        let r = &m.rows[0];
+        assert_eq!(get(r, "schema"), &Value::Int(3));
+        assert_eq!(
+            get(get(r, "fields"), "schema"),
+            &Value::Str("contact-v2".into())
+        );
     }
 
     fn name_of(v: &Value) -> Option<&Value> {

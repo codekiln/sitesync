@@ -63,7 +63,7 @@ pub fn describe() -> String {
         .map(|t| format!("\"{t}\""))
         .collect();
     format!(
-        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"files":{},"bytes":{},"file_bytes":{},"types":[{}]}},"paths":"exact","abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true,"status_build":true,"restore":true}}"#,
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"files":{},"bytes":{},"file_bytes":{},"types":[{}]}},"paths":"exact","abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true,"status_build":true,"restore":true,"row_schema":true}}"#,
         artifact::MAX_FILES,
         artifact::MAX_TOTAL_BYTES,
         artifact::MAX_FILE_BYTES,
@@ -165,7 +165,25 @@ fn answer(
                 return Err(Flow::Fail("the restore's rows are not a list".into()));
             };
             let copy = name_of(o, "copy")?;
-            restore::restore(&mut sess, &cfg, known, &copy, &collection, key, rows)?
+            let schema = match o.get("schema") {
+                None => None,
+                Some(Value::Int(n)) if *n > 0 => Some(*n),
+                Some(_) => {
+                    return Err(Flow::Fail(
+                        "the restore's schema is not a positive integer".into(),
+                    ));
+                }
+            };
+            restore::restore(
+                &mut sess,
+                &cfg,
+                known,
+                &copy,
+                &collection,
+                key,
+                rows,
+                schema,
+            )?
         }
         _ => {
             let collection = name_of(o, "collection")?;

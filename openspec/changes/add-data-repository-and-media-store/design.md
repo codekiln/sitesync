@@ -77,7 +77,7 @@ A work order records the app commit, the data root, and the data checkout's bran
 
 ### A removal by the owner is written down as a tombstone
 
-A tombstone is a line in a rows file that holds only `id`, `host`, `host_id` and `"removed": true`. The owner writes one in place of a row they remove, such as a message a reader asked to have erased.
+A tombstone is a line in a rows file that holds only `id`, `host`, `host_id` and `"removed": true`. The owner writes one in place of a row they remove, such as a message a reader asked to have erased. A collection that declares a field named `removed`, as a site written before tombstones may, has no tombstones: there `"removed": true` is the field's value, and `check`, `pull`, `plan --restore` and `check --migrated-from` treat every line as a row. Refusing the field instead would break such a site.
 
 - `pull` never adds or replaces a row whose id has a tombstone, and says how many it left out.
 - `pull` from a rows file follows the same rule, so a hand-made file cannot bring the row back either.
@@ -113,7 +113,7 @@ It prints, for each collection, how many rows changed and how many values each r
 
 After a migration, a host's store still holds rows in the old shape, and its page writes the old shape until the copy is published again. Checking an old row against the new manifest would drop the fields the manifest no longer declares, with no report.
 
-A page built with `site/shared/sitesync.js` stores the manifest's `schema` with each row it writes. An adapter whose `describe` says `row_schema: true` passes that number on each pulled row as `schema`. A row without one was written under schema 1.
+A page built with `site/shared/sitesync.js` stores the manifest's `schema` with each row it writes, under `_schema` in a row whose fields sit beside it, such as a Claude reader's document: no field name can start with `_`, so a collection with a field named `schema` keeps it. An adapter whose `describe` says `row_schema: true` passes that number on each pulled row as `schema`. A row without one was written under schema 1. A `restore` request to such an adapter carries the manifest's `schema`, and the adapter stores it with each restored row, so a restored row is read as written in the current shape.
 
 `pull` handles a row whose schema differs from the manifest's this way, at every schema number: it leaves an `append` row git already holds alone, as today; it skips any other such row, counts it under its schema number, and in a `state` collection keeps git's row for that id. A site at schema 1 therefore skips a row that says schema 2, which a newer page wrote. No field is dropped from a skipped row and no earlier migration is applied to it. The row stays on its host. The owner brings a skipped row in by writing it into a rows file in the new shape and pulling that file, which is the existing route for a rows file.
 

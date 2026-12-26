@@ -42,7 +42,11 @@ pub type Lists = BTreeMap<String, Vec<Value>>;
 /// missing or not a reader's id, whose host id is not that author id, `-`
 /// and a row id, or which holds a value other than text, a number or
 /// true/false, refuses the whole request, before any call.
-pub fn lists_of(copy: &str, rows: &[Value]) -> Result<Lists, String> {
+///
+/// With `schema`, each restored row holds it as `_schema`, as a page built
+/// with `site/shared/sitesync.js` stores it, so a later pull reads the row
+/// as written under the manifest's current schema.
+pub fn lists_of(copy: &str, rows: &[Value], schema: Option<i64>) -> Result<Lists, String> {
     let mut out: Lists = BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
     for (n, r) in rows.iter().enumerate() {
@@ -103,6 +107,9 @@ pub fn lists_of(copy: &str, rows: &[Value]) -> Result<Lists, String> {
                 ));
             }
             item.insert(k.clone(), v.clone());
+        }
+        if let Some(n) = schema {
+            item.insert("_schema".to_string(), Value::Int(n));
         }
         out.entry(author.to_string())
             .or_default()
@@ -258,6 +265,7 @@ fn write_call(
 }
 
 /// Answer a `restore` request.
+#[allow(clippy::too_many_arguments)]
 pub fn restore(
     sess: &mut Session,
     cfg: &Config,
@@ -266,6 +274,7 @@ pub fn restore(
     collection: &str,
     key: &str,
     rows: &[Value],
+    schema: Option<i64>,
 ) -> Result<Vec<String>, Flow> {
     let Some(t) = known else {
         return Err(Flow::Fail(
@@ -275,7 +284,7 @@ pub fn restore(
     if !key.starts_with("sha256:") || key.len() > 200 {
         return Err(Flow::Fail("the restore's key is not sha256:<hex>".into()));
     }
-    let lists = lists_of(copy, rows)?;
+    let lists = lists_of(copy, rows, schema)?;
     let shown = artifact::inspect(sess, &t, cfg, false)?;
     if shown.set != Set::Connector {
         return Err(Flow::Fail(
@@ -323,15 +332,15 @@ mod tests {
 
     #[test]
     fn restore_row_naming_another_reader_is_refused() {
-        let e = lists_of("claude", &[row("r2-m4", Some("r1"))]).unwrap_err();
+        let e = lists_of("claude", &[row("r2-m4", Some("r1"))], None).unwrap_err();
         assert!(e.contains("does not belong"), "{e}");
     }
 
     #[test]
     fn restore_row_without_author_id_is_refused() {
-        let e = lists_of("claude", &[row("r1-m4", None)]).unwrap_err();
+        let e = lists_of("claude", &[row("r1-m4", None)], None).unwrap_err();
         assert!(e.contains("no author id"), "{e}");
-        let e = lists_of("claude", &[row("r1-m4", Some("../r1"))]).unwrap_err();
+        let e = lists_of("claude", &[row("r1-m4", Some("../r1"))], None).unwrap_err();
         assert!(e.contains("not a reader's id"), "{e}");
     }
 
@@ -341,15 +350,24 @@ mod tests {
         if let Value::Obj(o) = &mut r {
             o.insert("host".into(), Value::Str("chatgpt".into()));
         }
-        assert!(lists_of("claude", &[r]).is_err());
+        assert!(lists_of("claude", &[r], None).is_err());
     }
 
     #[test]
     fn a_row_becomes_the_readers_list_item() {
-        let l = lists_of("claude", &[row("r1-m4", Some("r1"))]).unwrap();
+        let l = lists_of("claude", &[row("r1-m4", Some("r1"))], None).unwrap();
         assert_eq!(
             json::to_string(&Value::Arr(l["r1"].clone())),
             r#"[{"created_at":"2026-12-10T14:03:00Z","id":"m4","text":"A made-up comment."}]"#
+        );
+    }
+
+    #[test]
+    fn restored_row_carries_the_schema() {
+        let l = lists_of("claude", &[row("r1-m4", Some("r1"))], Some(2)).unwrap();
+        assert_eq!(
+            json::to_string(&Value::Arr(l["r1"].clone())),
+            r#"[{"_schema":2,"created_at":"2026-12-10T14:03:00Z","id":"m4","text":"A made-up comment."}]"#
         );
     }
 

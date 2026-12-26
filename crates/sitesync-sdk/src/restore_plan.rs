@@ -182,6 +182,7 @@ pub fn plan(
     let site = ctx.site;
     site.need_state("plan --restore")?;
     refuse_changes(git, &[])?;
+    crate::schema::refuse_mismatch(site, "plan")?;
     let commit = head(git)?;
     let data_commit = crate::publish::data_commit(site, git)?;
     ctx.data = crate::data_root::snapshot(site, git)?;
