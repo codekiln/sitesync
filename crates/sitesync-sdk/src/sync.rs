@@ -18,7 +18,7 @@ use crate::protocol::{
 };
 use crate::publish::{self, ApplyReport, Plan, pull_collections, request};
 use crate::record;
-use crate::site::{self, PullReport, Site, quoted};
+use crate::site::{self, PullOutcome, PullReport, Site, quoted};
 use crate::store::{self, Store};
 use crate::text::{printable, strip};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +36,9 @@ pub struct AdapterPull<'a> {
     /// Pull into a rows file of a site with `data` that has uncommitted
     /// changes.
     pub allow_dirty: bool,
+    /// Kept in a work order so a resumed pull reports its outcome the same
+    /// way: see [`AdapterPullReport::outcome`].
+    pub detailed_exitcode: bool,
 }
 
 /// The most new files one pull may add without `--allow-large-files`.
@@ -60,6 +63,38 @@ pub struct AdapterPullReport {
     pub files_read_back: usize,
     /// Files removed from `data/files/` because no row names them any more.
     pub files_removed: Vec<String>,
+    /// Collections whose read the adapter did not call complete, such as a
+    /// table cut short by the host's row limit.
+    pub incomplete: Vec<String>,
+    /// Whether the pull was started with `--detailed-exitcode`.
+    pub detailed_exitcode: bool,
+}
+
+impl AdapterPullReport {
+    /// Rows skipped because they were written under another schema.
+    pub fn schema_skipped(&self) -> usize {
+        self.reports
+            .iter()
+            .flat_map(|r| r.schema_skipped.values())
+            .sum()
+    }
+
+    /// Whether the pull changed any rows file or any file in `data/files/`.
+    pub fn changed(&self) -> bool {
+        self.reports.iter().any(PullReport::changed)
+            || self.files_written > 0
+            || !self.files_removed.is_empty()
+    }
+
+    pub fn outcome(&self) -> PullOutcome {
+        if !self.incomplete.is_empty() || self.schema_skipped() > 0 {
+            PullOutcome::Partial
+        } else if self.changed() {
+            PullOutcome::Changed
+        } else {
+            PullOutcome::Unchanged
+        }
+    }
 }
 
 /// The rows of one collection gathered so far.
@@ -200,6 +235,7 @@ impl PullState {
             ("allow_removal", Value::Bool(p.allow_removal)),
             ("allow_large_files", Value::Bool(p.allow_large_files)),
             ("allow_dirty", Value::Bool(p.allow_dirty)),
+            ("detailed_exitcode", Value::Bool(p.detailed_exitcode)),
             (
                 "default_branch",
                 p.default_branch
@@ -313,10 +349,12 @@ pub struct PullOptions {
     pub allow_large_files: bool,
     pub allow_dirty: bool,
     pub default_branch: Option<String>,
+    pub detailed_exitcode: bool,
 }
 
 /// The options a pull order was started with: `--allow-removal`,
-/// `--allow-large-files`, `--allow-dirty` and the default branch.
+/// `--allow-large-files`, `--allow-dirty`, the default branch and
+/// `--detailed-exitcode`.
 pub fn pull_options(progress: &Value) -> PullOptions {
     let Value::Obj(o) = progress else {
         return PullOptions::default();
@@ -329,6 +367,7 @@ pub fn pull_options(progress: &Value) -> PullOptions {
             Some(Value::Str(b)) => Some(b.clone()),
             _ => None,
         },
+        detailed_exitcode: o.get("detailed_exitcode") == Some(&Value::Bool(true)),
     }
 }
 
@@ -533,6 +572,7 @@ pub fn pull(
     }
     let mut report = AdapterPullReport {
         ignored_files: check_files(site, &st, p.allow_large_files)?,
+        detailed_exitcode: p.detailed_exitcode,
         ..AdapterPullReport::default()
     };
     let resolved = resolve_files(&st);
@@ -579,6 +619,9 @@ pub fn pull(
     for name in &st.names {
         let col = &site.manifest.collections[name];
         let g = &st.gathered[name];
+        if !g.complete {
+            report.incomplete.push(name.clone());
+        }
         if col.kind == Kind::State && !g.complete {
             report.notes.push(format!(
                 "{name}: unchanged; the adapter did not say its read of this state collection was complete"
@@ -1215,6 +1258,7 @@ pub fn resume(
                     allow_large_files: o.allow_large_files,
                     default_branch: o.default_branch.as_deref(),
                     allow_dirty: o.allow_dirty,
+                    detailed_exitcode: o.detailed_exitcode,
                 },
                 Some((&loaded, p)),
             )

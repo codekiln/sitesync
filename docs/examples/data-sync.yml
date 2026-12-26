@@ -1,0 +1,143 @@
+name: Data sync
+
+# An example for a data repository: the repository, often private, that
+# holds a sitesync site's rows. Copy this file to
+# .github/workflows/data-sync.yml there and set the values under env.
+# docs/data-sync.md in sitesync explains each step.
+#
+# Each night it pulls the rows readers wrote on one copy into the branch
+# SYNC_BRANCH, pushes the branch without force, and opens one pull request
+# for a person to review. A night with nothing new pushes nothing. A pull
+# that was not a full copy of the host pushes the rows it read and fails
+# the run. A copy that needs an AI agent, such as a Claude artifact, stops
+# the run with nothing pushed: pull it from a terminal instead.
+#
+# Two tokens, each seen only by the step that needs it. The job's own
+# token writes to this repository: it pushes the branch and opens the pull
+# request. The secret SITESYNC_APP_READ_TOKEN, a fine-grained token that
+# can only read the app repository's contents and issues, checks out the
+# app and lets the Pages adapter read its issues. Neither is written into
+# the runner's home folder or into the adapters file.
+#
+# `mise run ci` in sitesync checks this file: every action and every
+# checkout is named by a commit, the job may only write contents and pull
+# requests, one run goes at a time, the branch is fixed, no push uses
+# force, nothing is uploaded as an artifact, credentials come from secrets,
+# and the state folder is outside every checkout.
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: data-sync
+  cancel-in-progress: false
+
+env:
+  # The branch the rows go to. Its name holds no date, so every run adds
+  # to the same branch and the same pull request.
+  SYNC_BRANCH: sitesync/data-sync
+  SYNC_COPY: pages
+  SYNC_DEFAULT_BRANCH: main
+  # The repository that holds the site's code and sitesync.json, the
+  # commit to read, and the site's folder in it. Move APP_REV forward
+  # when the manifest changes.
+  APP_REPOSITORY: sam/reading-list
+  APP_REV: "1111111111111111111111111111111111111111"
+  APP_SITE: site/reading-list
+  # The data root's folder in this repository.
+  DATA_ROOT: reading-list
+  # The sitesync commit to build. sitesync, its adapters and the sync
+  # script all come from it. Replace the zeros with a release's commit.
+  SITESYNC_REV: "0000000000000000000000000000000000000000"
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # Push SYNC_BRANCH.
+      contents: write
+      # Open the pull request.
+      pull-requests: write
+    steps:
+      - name: Check out this data repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: data
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the site's code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.APP_REPOSITORY }}
+          ref: ${{ env.APP_REV }}
+          token: ${{ secrets.SITESYNC_APP_READ_TOKEN }}
+          path: app
+          persist-credentials: false
+      - name: Check out sitesync at a fixed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codekiln/sitesync
+          ref: ${{ env.SITESYNC_REV }}
+          path: sitesync
+          persist-credentials: false
+      - name: Build sitesync and the Pages adapter
+        working-directory: sitesync
+        run: |
+          rustup toolchain install
+          cargo build --locked --release -p sitesync -p sitesync-pages
+          install -d -m 755 "$RUNNER_TEMP/bin"
+          install -m 755 target/release/sitesync target/release/sitesync-pages "$RUNNER_TEMP/bin/"
+      # The Pages adapter gives gh only PATH and HOME, never GH_TOKEN, so the
+      # read token reaches it as a gh login in a home folder of its own,
+      # mode 700, in the runner's temporary folder. The last step removes it.
+      - name: Write the adapters file, its home folder and the state folder outside the checkouts
+        env:
+          APP_READ_TOKEN: ${{ secrets.SITESYNC_APP_READ_TOKEN }}
+        run: |
+          install -d -m 755 "$RUNNER_TEMP/sitesync-config"
+          install -d -m 700 "$RUNNER_TEMP/sitesync-state" "$RUNNER_TEMP/sitesync-adapter-home"
+          adapter_home="$RUNNER_TEMP/sitesync-adapter-home"
+          printf '%s\n' "$APP_READ_TOKEN" |
+            GH_CONFIG_DIR="$adapter_home/.config/gh" gh auth login --hostname github.com --with-token --insecure-storage
+          path="$(dirname "$(command -v git)"):$(dirname "$(command -v gh)"):/usr/bin:/bin"
+          jq -n \
+            --arg program "$RUNNER_TEMP/bin/sitesync-pages" \
+            --arg path "$path" \
+            --arg home "$adapter_home" \
+            --arg repo "$APP_REPOSITORY" \
+            --arg work "$RUNNER_TEMP/sitesync-pages" \
+            '{v: 1,
+              adapters: {pages: {program: $program, env: {
+                PATH: $path, HOME: $home,
+                SITESYNC_PAGES_REPO: $repo,
+                SITESYNC_PAGES_WORK: $work}}},
+              git: {env: {PATH: $path, HOME: $home}}}' \
+            > "$RUNNER_TEMP/sitesync-config/adapters.json"
+          chmod 644 "$RUNNER_TEMP/sitesync-config/adapters.json"
+      # The job's token reaches git through a credential helper set in this
+      # step's environment, and gh through GH_TOKEN. sitesync starts the
+      # adapter and git with only the environment the adapters file gives,
+      # so neither sees it.
+      - name: Pull, commit and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=credential.https://github.com.helper
+          export GIT_CONFIG_VALUE_0='!f() { test "$1" = get && printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; }; f'
+          git -C data config user.name "github-actions[bot]"
+          git -C data config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          SITESYNC="$RUNNER_TEMP/bin/sitesync" \
+          SYNC_SITE="$GITHUB_WORKSPACE/app/$APP_SITE" \
+          SYNC_DATA="$GITHUB_WORKSPACE/data/$DATA_ROOT" \
+          SYNC_STATE="$RUNNER_TEMP/sitesync-state" \
+          SYNC_ADAPTERS="$RUNNER_TEMP/sitesync-config/adapters.json" \
+            sitesync/docs/examples/data-sync.sh
+      - name: Remove the read token's login
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/sitesync-adapter-home"

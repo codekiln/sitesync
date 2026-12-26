@@ -86,9 +86,9 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 
 ## 11. Scheduled sync
 
-- [ ] 11.1 Add `pull --detailed-exitcode`: 0 for no change and 3 for a change when the pull is a full copy, 1 when a read was incomplete or a row was skipped for its schema; verify with `pull_with_nothing_new_exits_0`, `pull_with_new_rows_exits_3`, `truncated_read_exits_1`, `schema_skip_exits_1_after_writing` and `pull_needing_an_agent_still_exits_4`.
-- [ ] 11.2 Show that a pull's rows files do not depend on when it runs; verify with `same_pull_twice_gives_the_same_files`.
-- [ ] 11.3 Add `docs/examples/data-sync.yml` and a check in `mise run ci` that reads it: every action named by a commit, permissions limited to contents and pull requests, a concurrency group, a fixed branch, a push without force, no artifact upload, a state folder outside the checkout; verify with `action_named_by_a_tag_fails_ci`, `added_permission_fails_ci` and `artifact_upload_fails_ci`.
+- [x] 11.1 Add `pull --detailed-exitcode`: 0 for no change and 3 for a change when the pull is a full copy, 1 when a read was incomplete or a row was skipped for its schema; verify with `pull_with_nothing_new_exits_0`, `pull_with_new_rows_exits_3`, `truncated_read_exits_1`, `schema_skip_exits_1_after_writing` and `pull_needing_an_agent_still_exits_4`.
+- [x] 11.2 Show that a pull's rows files do not depend on when it runs; verify with `same_pull_twice_gives_the_same_files`.
+- [x] 11.3 Add `docs/examples/data-sync.yml` and a check in `mise run ci` that reads it: every action named by a commit, permissions limited to contents and pull requests, a concurrency group, a fixed branch, a push without force, no artifact upload, a state folder outside the checkout; verify with `action_named_by_a_tag_fails_ci`, `added_permission_fails_ci` and `artifact_upload_fails_ci`.
 
 ## 12. Documentation and integration
 

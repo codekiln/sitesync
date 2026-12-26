@@ -9,7 +9,7 @@ use sitesync_sdk::manifest::{Kind, Reach};
 use sitesync_sdk::publish::{self, Plan, StepOp};
 use sitesync_sdk::restore_plan;
 use sitesync_sdk::schema;
-use sitesync_sdk::site::{self, PullFrom, PullReport, Show, Site, quoted};
+use sitesync_sdk::site::{self, PullFrom, PullOutcome, PullReport, Show, Site, quoted};
 use sitesync_sdk::sync::{self, AdapterPull, AdapterPullReport, ResumeDone};
 use sitesync_sdk::text::printable;
 use std::collections::BTreeMap;
@@ -51,8 +51,8 @@ only with --show-ids and rows only with --show-rows.
 Adapters are chosen in the user's adapters file; see docs/adapters.md.
 Run `sitesync help <command>` for a command's options.
 
-Exit status: 0 done, 1 check found problems, 2 error, 3 plan has steps
-(with --detailed-exitcode), 4 an agent must make tool calls.";
+Exit status: 0 done, 1 check found problems, 2 error, 3 plan has steps or
+pull changed rows (with --detailed-exitcode), 4 an agent must make tool calls.";
 
 const CHECK_HELP: &str = "\
 Check a site's manifest, rows and records
@@ -126,6 +126,8 @@ Options:
   --allow-large-files        Accept a pull that adds more than 200 files or 64 MiB of files
   --allow-dirty              For a site with data, pull into rows files that have
                              uncommitted changes
+  --detailed-exitcode        Exit 3 when the pull changed a file in the data folder, and 1
+                             when it was not a full copy of the host; see below
   --default-branch <NAME>    The default branch [default: refs/remotes/origin/HEAD]
   --adapters <FILE>          The adapters file [default: $XDG_CONFIG_HOME/sitesync/adapters.json,
                              then ~/.config/sitesync/adapters.json]
@@ -162,7 +164,13 @@ files the rows newly name it holds, sends the others, then reads every one
 of them back and requires the hash in its name; when any step fails it
 writes no rows file and exits 2. The store program comes from the stores
 entry of the adapters file; without one, pull starts no program. Prints + for a new row, ~ for a changed
-row, - for a removed row, and ! for a skipped row with the reason.";
+row, - for a removed row, and ! for a skipped row with the reason.
+
+With --detailed-exitcode, pull exits 0 when it changed no file and 3 when
+it changed at least one, in both cases only when every collection's read
+was complete and no row was skipped for its schema. Otherwise it exits 1,
+whether or not it wrote rows. Exit 2 and exit 4 keep their meaning. A
+rows file is a complete read only with --complete or \"complete\": true.";
 
 const PLAN_HELP: &str = "\
 List the copies whose host does not show their build
@@ -875,6 +883,41 @@ struct PullArgs {
     allow_large_files: bool,
     default_branch: Option<String>,
     allow_dirty: bool,
+    detailed: bool,
+}
+
+/// The exit a pull ends with: with `--detailed-exitcode`, 0 for a full copy
+/// that changed nothing, 3 for a full copy that changed a file, and 1 for a
+/// pull that was not a full copy. The line printed names collections and
+/// counts only, never a row.
+fn pull_done(detailed: bool, outcome: PullOutcome, incomplete: &[String], schema: usize) -> Done {
+    if !detailed {
+        return Done::Ok;
+    }
+    match outcome {
+        PullOutcome::Unchanged => Done::Ok,
+        PullOutcome::Changed => Done::Steps,
+        PullOutcome::Partial => {
+            let mut why = Vec::new();
+            if !incomplete.is_empty() {
+                why.push(format!("incomplete read of {}", incomplete.join(", ")));
+            }
+            if schema > 0 {
+                why.push(format!("{schema} rows skipped for their schema"));
+            }
+            println!("pull: not a full copy: {}", why.join("; "));
+            Done::Problems
+        }
+    }
+}
+
+fn adapter_pull_done(r: &AdapterPullReport) -> Done {
+    pull_done(
+        r.detailed_exitcode,
+        r.outcome(),
+        &r.incomplete,
+        r.schema_skipped(),
+    )
 }
 
 fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
@@ -895,7 +938,13 @@ fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
             },
         )?;
         print_pull(&s, &r);
-        return Ok(Done::Ok);
+        let incomplete = if r.complete {
+            Vec::new()
+        } else {
+            vec![r.collection.clone()]
+        };
+        let schema = r.schema_skipped.values().sum();
+        return Ok(pull_done(a.detailed, r.outcome(), &incomplete, schema));
     }
     if a.complete {
         return Err("--complete applies to a rows file; an adapter says itself whether its read is complete".into());
@@ -918,13 +967,14 @@ fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
             allow_large_files: a.allow_large_files,
             default_branch: a.default_branch.as_deref(),
             allow_dirty: a.allow_dirty,
+            detailed_exitcode: a.detailed,
         },
         None,
     );
     Ok(match stopped(r, &adapters)? {
         Ok(r) => {
             print_adapter_pull(&s, &r);
-            Done::Ok
+            adapter_pull_done(&r)
         }
         Err(d) => d,
     })
@@ -1058,7 +1108,7 @@ fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Res
             }
             Ok(ResumeDone::Pull(r)) => {
                 print_adapter_pull(&s, &r);
-                Done::Ok
+                adapter_pull_done(&r)
             }
             Err(d) => d,
         },
@@ -1154,7 +1204,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
             "--allow-large-files" if c == "pull" => allow_large_files = true,
             "--default-branch" if matches!(c, "pull" | "apply" | "resume") => branch = Some(val()?),
             "--out" if c == "plan" => out = Some(PathBuf::from(val()?)),
-            "--detailed-exitcode" if c == "plan" => detailed = true,
+            "--detailed-exitcode" if matches!(c, "plan" | "pull") => detailed = true,
             "--copy" if c == "plan" => only.push(val()?),
             "--restore" if c == "plan" => restore = Some(val()?),
             "--failed" if c == "result" => failed = true,
@@ -1301,6 +1351,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
                     allow_large_files,
                     default_branch: branch,
                     allow_dirty,
+                    detailed,
                 },
                 opts,
             ))

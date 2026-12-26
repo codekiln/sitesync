@@ -403,6 +403,7 @@ impl<'a> Runner<'a> {
                         allow_large_files: false,
                         default_branch: Some("main"),
                         allow_dirty: false,
+                        detailed_exitcode: false,
                     },
                     None,
                 )

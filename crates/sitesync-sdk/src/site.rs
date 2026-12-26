@@ -931,8 +931,40 @@ pub struct PullReport {
     pub left_out: usize,
     /// Rows skipped because a page of another schema wrote them, by schema.
     pub schema_skipped: BTreeMap<u64, usize>,
+    /// Whether the read was everything the host holds of the collection.
+    pub complete: bool,
     pub path: PathBuf,
     pub written: Option<usize>,
+}
+
+/// What a pull did, for a schedule that runs it with `--detailed-exitcode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullOutcome {
+    /// A full copy of the host that changed no file in the data folder.
+    Unchanged,
+    /// A full copy of the host that changed at least one file.
+    Changed,
+    /// A read that was not complete, or a row skipped for its schema,
+    /// whether or not other rows were written.
+    Partial,
+}
+
+impl PullReport {
+    /// Whether the pull changed the collection's rows file.
+    pub fn changed(&self) -> bool {
+        self.written.is_some()
+    }
+
+    /// The outcome of a pull from a rows file.
+    pub fn outcome(&self) -> PullOutcome {
+        if !self.complete || !self.schema_skipped.is_empty() {
+            PullOutcome::Partial
+        } else if self.changed() {
+            PullOutcome::Changed
+        } else {
+            PullOutcome::Unchanged
+        }
+    }
 }
 
 /// The collection a rows file holds: `--collection`, or the file's name
@@ -1028,6 +1060,7 @@ pub fn prepare(
             skipped: out.skipped.clone(),
             left_out: out.left_out.len(),
             schema_skipped: BTreeMap::new(),
+            complete,
             path,
             written: if unchanged {
                 None
