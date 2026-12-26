@@ -175,8 +175,9 @@ impl Store<'_> {
 
     /// `put`: checks every file before any upload, then sends each with one
     /// PUT. A file must be a regular file whose SHA-256 is the hash in its
-    /// name. The first upload the store does not accept with 200 fails the
-    /// request.
+    /// name, and that hash is sent as the signed `x-amz-content-sha256`, so
+    /// a service that checks it refuses bytes changed on the way. The first
+    /// upload the store does not accept with 200 fails the request.
     pub fn put(&mut self, dir: &str, names: &[String]) -> Result<Vec<String>, String> {
         let dir = Path::new(dir);
         real_folder(dir, "put")?;
@@ -187,7 +188,13 @@ impl Store<'_> {
         for name in names {
             let what = format!("put {name}");
             let path = dir.join(name);
+            // The hash in the name, already checked against the file, is
+            // the signed payload hash. Without it curl signs
+            // UNSIGNED-PAYLOAD, and the signature would not cover the bytes.
+            let hash = name.split_once('.').map(|(h, _)| h).unwrap_or("");
             let extra = [
+                "--header".to_string(),
+                format!("x-amz-content-sha256: {hash}"),
                 "--upload-file".to_string(),
                 path.to_string_lossy().into_owned(),
             ];

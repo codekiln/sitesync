@@ -2,6 +2,11 @@
 
 A site whose manifest has `media` keeps readers' uploads in object storage instead of git. sitesync never talks to the storage service itself: it starts a store program named in the adapters file, and that program holds the storage key. This guide covers `sitesync-s3`, the store program for S3-compatible object storage, and a profile for Backblaze B2.
 
+**What has been tested so far:**
+
+- `sitesync-s3` has been tested only against a stand-in for `curl` and a local test server that checks each request's signature. It has not been run against Backblaze B2 or any other live service. The B2 profile below comes from Backblaze's documentation, listed under [Sources](#sources), and has not been tried on a real bucket.
+- The sitesync side of the media store is still being built: the manifest's `media` key, the `stores` entry in the adapters file, and the `sitesync media` commands this guide names. Until that work is merged, sitesync does not start a store program.
+
 ## Set up `sitesync-s3` with Backblaze B2
 
 The steps below use a made-up bucket, `example-recipes-media`, for a site named `recipes`. Every key, id and path in them is made up.
@@ -85,7 +90,7 @@ It makes four kinds of S3 request, each with one `curl` run:
 | --- | --- | --- |
 | `stat` | Head Object, one per name | 200 means the object is there and 404 that it is not. |
 | `list` | List Objects V2 under the prefix, 1,000 keys a page | The answer's cursor is the service's continuation token. A key under the prefix that is not a `<sha256>.<ext>` name is left out. |
-| `put` | Put Object, one per name | Before any upload, every file must be a regular file whose SHA-256 is the hash in its name. |
+| `put` | Put Object, one per name | Before any upload, every file must be a regular file whose SHA-256 is the hash in its name. That hash is sent as the signed `x-amz-content-sha256` header, so the signature covers the file's content. |
 | `get` | Get Object, one per name | Each object is written to a temporary file in the folder, then renamed. A name the service answers 404 for is skipped. The content is written as sent: sitesync checks each file against its name. |
 
 It sends no request that removes an object.
@@ -93,7 +98,7 @@ It sends no request that removes an object.
 It runs `curl` this way:
 
 - **The key is on standard input.** `curl` reads a configuration from standard input (`--config -`) holding only the `user` line; no argument holds the key. `-q` comes first, so `curl` reads no `.curlrc`.
-- **Requests are signed.** `--aws-sigv4 aws:amz:<region>:s3` signs each request with AWS Signature Version 4, the only signature B2's S3-compatible API accepts.
+- **Requests are signed.** `--aws-sigv4 aws:amz:<region>:s3` signs each request with AWS Signature Version 4, the only signature B2's S3-compatible API accepts. For an upload from a file, `curl` would otherwise sign the payload as `UNSIGNED-PAYLOAD`, so `put` supplies the file's SHA-256 itself. A service that checks that header against the body refuses an upload changed on the way. Whether B2 makes that check has not been tested.
 - **Only the configured host is reached.** The bucket is in the path, not the host name. `curl` follows no redirect (`--max-redirs 0`, and no `--location`), speaks only HTTPS (`--proto =https`), and uses no proxy (`--noproxy '*'`). `curl` gets a cleared environment holding only `PATH` and the certificate settings `SSL_CERT_FILE`, `SSL_CERT_DIR` and `CURL_CA_BUNDLE`.
 - **Nothing the service says is repeated.** An error names the request, the object and the HTTP status or `curl`'s exit status, such as `put <name>: the store answered HTTP 403`. The program writes nothing to standard error, and drops `curl`'s.
 - **Large objects are capped.** `get` asks `curl` to refuse an object over 1 GiB (`--max-filesize`).

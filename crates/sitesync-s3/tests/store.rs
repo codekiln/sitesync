@@ -675,6 +675,12 @@ fn put_sends_each_file_from_the_folder() {
         &mut t,
     );
     assert_eq!(lines, [r#"{"ok":true,"stored":2}"#]);
+    let hash = sheet().split_once('.').unwrap().0.to_string();
+    assert_eq!(
+        t.calls[1].value("--header"),
+        Some(format!("x-amz-content-sha256: {hash}").as_str()),
+        "the signature must cover the file's hash, not UNSIGNED-PAYLOAD"
+    );
     assert_eq!(
         t.calls[1].value("--upload-file"),
         Some(dir.join(sheet()).to_str().unwrap())
