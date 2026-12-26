@@ -7,7 +7,7 @@
 //! The tests run the `sitesync` built by cargo. To run them against an
 //! installed copy instead, set `SITESYNC_DRILL_BIN_DIR` to the folder that
 //! holds `sitesync`, `sitesync-fake-adapter` and `sitesync-fake-store`;
-//! `mise run drill:backup` installs them into a folder of their own and does
+//! `mise run drill:backup` installs them into a new folder and does
 //! that.
 
 use sitesync_sdk::files::{rebuild_image, sha256_hex};

@@ -192,7 +192,7 @@ To put a site back when its data checkout, its media store and its copy's host a
 
 Every row keeps its id, because ids come from the rows files. A row with a tombstone stays removed: `pull` and `plan --restore` never bring it back.
 
-The test `site_is_restored_from_a_backup_into_empty_targets` in `crates/sitesync/tests/backup.rs` runs these steps with made-up rows, a fake store and a fake host, after deleting the original data checkout, store and state folder. Run it with `cargo test -p sitesync --test backup`. `mise run drill:backup` installs sitesync into a folder of its own under `~/.cache/sitesync/` and runs the same tests against that copy.
+The test `site_is_restored_from_a_backup_into_empty_targets` in `crates/sitesync/tests/backup.rs` runs these steps with made-up rows, a fake store and a fake host, after deleting the original data checkout, store and state folder. Run it with `cargo test -p sitesync --test backup`. `mise run drill:backup` installs sitesync into a new folder under `~/.cache/sitesync/` and runs the same tests against that copy.
 
 ## Recovery
 
@@ -239,11 +239,17 @@ To go back, remove the manifest keys and move the files back. Rows and upload va
 
 ## Install a sitesync that has `backup`
 
-No published release holds `sitesync backup` yet. Until one does, install the program from a checkout of this repository into a folder of your own, and check that it has the command:
+No published release holds `sitesync backup` yet. Until one does, install the program from a checkout of this repository, and check that it has the command:
 
 ```sh
-cargo install --locked --path crates/sitesync --root ~/.local/sitesync
+cargo install --locked --path crates/sitesync --bin sitesync --root ~/.local/sitesync
 ~/.local/sitesync/bin/sitesync help backup
 ```
 
-`cargo install` also installs the test programs `sitesync-fake-adapter` and `sitesync-fake-store` beside it; they serve no host or store. Once a release holds the command, pin it as [Install a release with mise](releases.md#install-a-release-with-mise) describes, and check the download as [Download and check an archive](releases.md#download-and-check-an-archive) describes.
+`--bin sitesync` installs only the `sitesync` program, not the test programs that share its package. `cargo install` replaces a `sitesync` of another version already in that folder, so give a folder that holds only programs you install this way. A site with a media store also needs its store program; install `sitesync-s3` the same way, on its own:
+
+```sh
+cargo install --locked --path crates/sitesync-s3 --bin sitesync-s3 --root ~/.local/sitesync
+```
+
+Once a release holds the command, pin it as [Install a release with mise](releases.md#install-a-release-with-mise) describes, and check the download as [Download and check an archive](releases.md#download-and-check-an-archive) describes. The maintainer cuts that release with the steps in [Cut a release](releases.md#cut-a-release).
