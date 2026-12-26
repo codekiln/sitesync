@@ -960,3 +960,38 @@ fn privacy_fixture_reaches_no_export_build_or_output() {
         assert!(text.contains("\"created_at\":\"2026-01-02T03:04:05Z\""));
     }
 }
+
+#[test]
+fn export_refuses_a_published_row_a_tombstone_removed() {
+    let t = T::new("export-tombstoned-row");
+    t.write(
+        "recipes",
+        &[
+            recipe("r1", "Bread", &t.shared.0),
+            recipe("r2", "Removed soup", &t.shared.0),
+            tombstone("r2"),
+        ],
+    );
+    commit(&t.repo, "a removed row came back");
+    let o = t.run(&["export"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("1 rows break the manifest"), "{}", out(&o));
+    assert!(!out(&o).contains("Removed soup"), "{}", out(&o));
+    assert!(!t.export().exists());
+}
+
+#[test]
+fn export_refuses_rows_of_another_schema() {
+    let t = T::new("export-schema");
+    assert_eq!(code(&t.run(&["export"])), 0);
+    fs::write(
+        t.data.join("sitesync-data.json"),
+        format!(r#"{{"v":1,"id":"{ID}","schema":2}}"#),
+    )
+    .unwrap();
+    commit(&t.repo, "rows migrated ahead of the manifest");
+    let o = t.run(&["export"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("export refused"), "{}", out(&o));
+    assert!(!t.export().exists());
+}

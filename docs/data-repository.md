@@ -67,14 +67,14 @@ sitesync plan site/recipes --data ~/src/recipes-data/recipes --state ~/.local/st
 
 | Path | What it holds |
 | --- | --- |
-| `data/<collection>.jsonl` | Each published collection's rows, without tombstones. |
+| `data/<collection>.jsonl` | Each published collection's rows, without [tombstones](rows.md#removed-rows). |
 | `files/<sha256>.<ext>` | Each upload those rows name, checked against its name. |
 
 A published row goes into the export whole, with the author metadata `pull` keeps on it: `author_id`, `author_name`, `created_at` and `source_url`. A build can show all of them, so publish a collection only when its readers' names and ids may be public too.
 
 The uploads come from the verified media folder, `<state>/media/`, for a site with a [media store](media-store.md), and from the data root's `data/files/` for a site without one. A file that only a private row names stays out, and so does a file whose row is gone. `export` removes the earlier export before it starts, so a failed export leaves none, and a build or a `plan` after it fails rather than read old rows:
 
-- When a published rows file cannot be read, or holds a row that `check` would report, such as a key the manifest does not declare or a value that breaks its field, `export` names the collection and how many rows, prints none of them, and exits 2. Run `sitesync check` to see the rows.
+- When a published rows file cannot be read, or holds a row that `check` would report, such as a key the manifest does not declare, a value that breaks its field, or a row whose id a tombstone also holds, `export` names the collection and how many rows, prints none of them, and exits 2. Run `sitesync check` to see the rows.
 - When a published row names an upload that is missing or does not hash to its name, `export` names the file and exits 1.
 
 A private collection's rows are not read.

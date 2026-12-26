@@ -18,20 +18,11 @@ use crate::agent::{random_id, state_dir};
 use crate::files::verify_named;
 use crate::json::Value;
 use crate::manifest::{Collection, Reach};
-use crate::merge::{Row, author_id, clean, upload_name, write_rows};
+use crate::merge::{Row, author_id, clean, is_tombstone, tombstoned, upload_name, write_rows};
 use crate::site::{Site, quoted};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// The field a tombstone sets: `"removed": true`.
-const REMOVED: &str = "removed";
-
-/// Whether `row` of `col` is a tombstone: it says `"removed": true` and the
-/// collection declares no field named `removed`. No build sees one.
-fn is_tombstone(row: &Row, col: &Collection) -> bool {
-    row.get(REMOVED) == Some(&Value::Bool(true)) && !col.fields.iter().any(|(f, _)| f == REMOVED)
-}
 
 /// What an export of the site's current rows holds.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -86,6 +77,9 @@ fn row_is_clean(row: &Row, col: &Collection) -> bool {
 /// read or holds a row that breaks the manifest; a private collection's
 /// rows are not read at all.
 pub fn contents(site: &Site) -> Result<Contents, String> {
+    // Rows of another schema than the manifest's would reach a page that
+    // reads them in the manifest's shape.
+    crate::schema::refuse_mismatch(site, "export")?;
     let mut out = Contents::default();
     for (name, col) in &site.manifest.collections {
         if !col.publish || col.reach != Reach::Git {
@@ -98,11 +92,20 @@ pub fn contents(site: &Site) -> Result<Contents, String> {
                 quoted(name)
             )
         })?;
+        // A row whose id a tombstone also holds is one the owner removed;
+        // `check` reports the pair, and the export refuses it.
+        let removed = tombstoned(&rows, col);
         let kept: Vec<Row> = rows.into_iter().filter(|r| !is_tombstone(r, col)).collect();
-        let bad = kept.iter().filter(|r| !row_is_clean(r, col)).count();
+        let bad = kept
+            .iter()
+            .filter(|r| {
+                !row_is_clean(r, col)
+                    || matches!(r.get("id"), Some(Value::Str(id)) if removed.contains(id))
+            })
+            .count();
         if bad > 0 {
             return Err(format!(
-                "published collection {}: {bad} rows break the manifest, so none is exported; run sitesync check",
+                "published collection {}: {bad} rows break the manifest or share an id with a tombstone, so none is exported; run sitesync check",
                 quoted(name)
             ));
         }
