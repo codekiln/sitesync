@@ -19,6 +19,10 @@ pub const RESERVED: [&str; 7] = [
     "source_url",
 ];
 
+/// The key that marks a line of a rows file as a tombstone: a row the owner
+/// removed. A field may not take it.
+pub const REMOVED: &str = "removed";
+
 /// The origin of a row written by hand in git, not pulled from a host.
 pub const GIT_ORIGIN: &str = "git";
 
@@ -173,6 +177,9 @@ impl Type {
 #[derive(Debug, Clone)]
 pub struct Manifest {
     pub site: String,
+    /// The schema the site's rows follow: a positive integer, 1 when the
+    /// manifest has no `schema`.
+    pub schema: u64,
     pub copies: Vec<String>,
     pub collections: BTreeMap<String, Collection>,
     pub features: BTreeMap<String, Feature>,
@@ -738,7 +745,15 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
     let top = match obj(
         v,
         "manifest",
-        &["site", "copies", "collections", "features", "media", "data"],
+        &[
+            "site",
+            "schema",
+            "copies",
+            "collections",
+            "features",
+            "media",
+            "data",
+        ],
     ) {
         Ok(o) => o,
         Err(e) => return Err(vec![e]),
@@ -747,6 +762,14 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
         errs.push(e);
         String::new()
     });
+    let schema = match top.get("schema") {
+        None => 1,
+        Some(Value::Int(n)) if *n > 0 => *n as u64,
+        Some(_) => {
+            errs.push("schema: expected a positive integer".into());
+            1
+        }
+    };
     let mut copies = Vec::new();
     match top.get("copies") {
         Some(Value::Arr(a)) if !a.is_empty() => {
@@ -847,6 +870,7 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
     };
     let manifest = Manifest {
         site,
+        schema,
         copies,
         collections,
         features,
@@ -1063,6 +1087,10 @@ fn collection(v: &Value, at: &str, copies: &[String]) -> Result<Collection, Vec<
                 let fat = format!("{at}.fields.{fname}");
                 if !valid_name(fname) {
                     errs.push(format!("{fat}: not a name"));
+                } else if fname == REMOVED {
+                    errs.push(format!(
+                        "{fat}: {fname:?} marks a removed row in a rows file and cannot be a field"
+                    ));
                 } else if RESERVED.contains(&fname.as_str()) {
                     errs.push(format!(
                         "{fat}: {fname:?} is stamped by the merge and cannot be a field"

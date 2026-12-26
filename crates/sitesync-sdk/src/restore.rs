@@ -10,7 +10,7 @@
 use crate::digest::{Sha256, hex};
 use crate::json::{self, Value};
 use crate::manifest::{Collection, Field, GIT_ORIGIN, Kind, Reach};
-use crate::merge::{Row, author_id, clean, upload_name};
+use crate::merge::{Row, author_id, clean, is_tombstone, tombstoned, upload_name};
 use crate::text::{bad_control, strip};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -144,10 +144,20 @@ fn decide(
             "the host's read is not complete, so it may hold rows git lacks".into(),
         ));
     }
-    if planning && col.kind == Kind::State && !read.rows.is_empty() {
+    // A host row whose id has a tombstone in git counts as a row git holds,
+    // so the tombstone stops neither the restore of other rows nor, in a
+    // `state` collection, the rule that the host holds none of it.
+    let removed = tombstoned(git);
+    let is_removed = |v: &Value| match v {
+        Value::Obj(row) => {
+            host_row_id(row).is_some_and(|h| removed.contains(&format!("{copy}:{h}")))
+        }
+        _ => false,
+    };
+    let live = read.rows.iter().filter(|v| !is_removed(v)).count();
+    if planning && col.kind == Kind::State && live > 0 {
         return Ok(Decision::Skip(format!(
-            "the host still holds {} rows of this collection, and a state collection is restored only to a host that holds none",
-            read.rows.len()
+            "the host still holds {live} rows of this collection, and a state collection is restored only to a host that holds none"
         )));
     }
     let by_id: BTreeMap<&str, &Row> = git.iter().map(|r| (s(r, "id"), r)).collect();
@@ -169,6 +179,10 @@ fn decide(
             ));
         };
         let rid = format!("{copy}:{hid}");
+        if removed.contains(&rid) {
+            held.push(by_id[rid.as_str()]);
+            continue;
+        }
         // An upload the host still holds by its ref can't be compared with
         // git's file name without its bytes.
         for (f, field) in &images {
@@ -218,7 +232,7 @@ fn decide(
     let mut no_author = 0;
     for r in git {
         let (id, host, hid) = (s(r, "id"), s(r, "host"), s(r, "host_id"));
-        if host != copy || hid.is_empty() || id != format!("{copy}:{hid}") {
+        if host != copy || hid.is_empty() || id != format!("{copy}:{hid}") || is_tombstone(r) {
             continue;
         }
         let author = s(r, "author_id");

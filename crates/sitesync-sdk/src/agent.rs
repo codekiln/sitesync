@@ -567,6 +567,7 @@ impl<'a> Ctx<'a> {
         match self.exchange(copy, op, &req)? {
             Answer::Page(page) => {
                 protocol::check_list_read(request, &page).map_err(|e| format!("{copy}: {e}"))?;
+                protocol::check_row_schema(&page, &d).map_err(|e| format!("{copy}: {e}"))?;
                 Ok(Reply::Answer(Answer::Page(page)))
             }
             Answer::Needs(calls) => {

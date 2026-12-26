@@ -4,7 +4,7 @@
 //! rows sorted by origin host and the row's id there.
 
 use crate::json::{self, Value};
-use crate::manifest::{Collection, GIT_ORIGIN, Kind, Reach, Type};
+use crate::manifest::{Collection, GIT_ORIGIN, Kind, REMOVED, Reach, Type};
 use crate::text::{author_name, bad_control, mask_email, strip, timestamp_shape};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +18,22 @@ fn s<'a>(r: &'a Row, k: &str) -> &'a str {
         Some(Value::Str(v)) => v,
         _ => "",
     }
+}
+
+/// Whether a line of a rows file is a tombstone: it says `"removed": true`.
+/// A tombstone marks a row the owner removed, such as a message a reader
+/// asked to have erased; `check` reports one that holds any key besides
+/// `id`, `host`, `host_id` and `removed`.
+pub fn is_tombstone(r: &Row) -> bool {
+    r.get(REMOVED) == Some(&Value::Bool(true))
+}
+
+/// The ids of the tombstones among `rows`.
+pub fn tombstoned(rows: &[Row]) -> BTreeSet<String> {
+    rows.iter()
+        .filter(|r| is_tombstone(r))
+        .map(|r| s(r, "id").to_string())
+        .collect()
 }
 
 pub fn sort_key(r: &Row) -> (String, String) {
@@ -208,6 +224,9 @@ pub struct Outcome {
     pub changed: Vec<String>,
     pub removed: Vec<String>,
     pub skipped: Vec<(String, String)>,
+    /// The ids of input rows left out because git holds a tombstone for
+    /// them.
+    pub left_out: Vec<String>,
 }
 
 pub struct Pull<'a> {
@@ -233,6 +252,11 @@ pub fn merge(existing: Vec<Row>, input: &[Value], p: &Pull) -> Result<Outcome, S
 /// the removal guard counts only the rows the read really removes. This is
 /// the requirement "A skipped row does not remove a state row" in the
 /// `add-uploads-and-restore` change's `row-merge` spec.
+///
+/// A tombstone in git always stays, and an input row whose id has one is
+/// left out and counted in [`Outcome::left_out`]. This is the requirement
+/// "A tombstoned row never comes back" in the
+/// `add-data-repository-and-media-store` change's `data-repository` spec.
 pub fn merge_keeping(
     existing: Vec<Row>,
     input: &[Value],
@@ -254,10 +278,11 @@ pub fn merge_keeping(
         .iter()
         .map(|r| (s(r, "id").to_string(), r.clone()))
         .collect();
+    let removed_ids = tombstoned(&existing);
     let mut rows: Vec<Row> = if state {
         existing
             .into_iter()
-            .filter(|r| s(r, "host") != host || keep.contains(s(r, "host_id")))
+            .filter(|r| s(r, "host") != host || keep.contains(s(r, "host_id")) || is_tombstone(r))
             .collect()
     } else {
         existing
@@ -298,6 +323,12 @@ pub fn merge_keeping(
             continue;
         }
         let rid = format!("{host}:{hid}");
+        if removed_ids.contains(&rid) {
+            if !out.left_out.contains(&rid) {
+                out.left_out.push(rid);
+            }
+            continue;
+        }
         if keep.contains(&hid) || have.contains(&rid) {
             continue;
         }
@@ -325,7 +356,7 @@ pub fn merge_keeping(
     if state {
         let had: Vec<&String> = before
             .iter()
-            .filter(|(_, r)| s(r, "host") == host)
+            .filter(|(_, r)| s(r, "host") == host && !is_tombstone(r))
             .map(|(id, _)| id)
             .collect();
         out.removed = had

@@ -55,6 +55,17 @@ impl Git {
         ))
     }
 
+    fn run_bytes(&self, args: &[&str]) -> Result<(bool, Vec<u8>), String> {
+        let o = Command::new("git")
+            .env_clear()
+            .envs(&self.env)
+            .current_dir(&self.dir)
+            .args(args)
+            .output()
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        Ok((o.status.success(), o.stdout))
+    }
+
     fn need(&self, args: &[&str]) -> Result<String, String> {
         match self.run(args)? {
             (true, out) => Ok(out),
@@ -163,6 +174,108 @@ impl Git {
     pub fn ignored(&self, path: &Path) -> Result<bool, String> {
         let p = path.to_string_lossy();
         Ok(self.run(&["check-ignore", "--quiet", "--", &p])?.0)
+    }
+}
+
+/// Whether `rev` may name a commit on `git`'s command line: 1 to 256
+/// printable ASCII characters without a space or `:`, not starting with
+/// `-`, so it can be neither an option nor a path inside a commit.
+pub fn valid_rev(rev: &str) -> bool {
+    (1..=256).contains(&rev.len())
+        && !rev.starts_with('-')
+        && rev.bytes().all(|b| b.is_ascii_graphic() && b != b':')
+}
+
+/// One entry of a tree at a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeEntry {
+    /// The mode as `git ls-tree` prints it, such as `100644`.
+    pub mode: String,
+    /// `blob`, `tree` or `commit`.
+    pub kind: String,
+    /// The path from the top of the working tree.
+    pub path: String,
+}
+
+impl Git {
+    /// The commit `rev` names. Refuses a `rev` that breaks [`valid_rev`]
+    /// before `git` runs.
+    pub fn commit_at(&self, rev: &str) -> Result<String, String> {
+        if !valid_rev(rev) {
+            return Err(format!(
+                "{}: not a revision; a revision does not start with - and holds no space or :",
+                crate::site::quoted(rev)
+            ));
+        }
+        self.commit_of(rev)?
+            .ok_or_else(|| format!("{}: names no commit", crate::site::quoted(rev)))
+    }
+
+    /// The entries at `path` in `commit`: the entries of a folder when
+    /// `path` ends in `/`, else the one entry at `path`, if any. `path`
+    /// runs from the top of the working tree and is read literally.
+    pub fn entries_at(&self, commit: &str, path: &str) -> Result<Vec<TreeEntry>, String> {
+        if !valid_rev(commit) {
+            return Err(format!("{}: not a revision", crate::site::quoted(commit)));
+        }
+        let (ok, out) = self.run_bytes(&[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            commit,
+            "--",
+            path,
+        ])?;
+        if !ok {
+            return Err(format!("git ls-tree failed in {}", self.dir.display()));
+        }
+        let mut list = Vec::new();
+        for item in out.split(|b| *b == 0).filter(|i| !i.is_empty()) {
+            let item = String::from_utf8(item.to_vec())
+                .map_err(|_| "a path at that commit is not UTF-8".to_string())?;
+            let (meta, p) = item
+                .split_once('\t')
+                .ok_or("git ls-tree printed a line without a tab")?;
+            let mut parts = meta.split(' ');
+            let (Some(mode), Some(kind)) = (parts.next(), parts.next()) else {
+                return Err("git ls-tree printed a line without a mode".into());
+            };
+            list.push(TreeEntry {
+                mode: mode.to_string(),
+                kind: kind.to_string(),
+                path: p.to_string(),
+            });
+        }
+        Ok(list)
+    }
+
+    /// The bytes of the regular file at `path` in `commit`, or `None` when
+    /// the commit holds nothing there. Refuses a symbolic link, a folder and
+    /// a file over `max` bytes.
+    pub fn file_at(&self, commit: &str, path: &str, max: u64) -> Result<Option<Vec<u8>>, String> {
+        let entries = self.entries_at(commit, path)?;
+        let Some(e) = entries.iter().find(|e| e.path == path) else {
+            return Ok(None);
+        };
+        if e.kind != "blob" || !(e.mode == "100644" || e.mode == "100755") {
+            return Err(format!(
+                "{path} at {commit}: not a regular file (mode {})",
+                e.mode
+            ));
+        }
+        let spec = format!("{commit}:{path}");
+        let size = self.need(&["cat-file", "-s", &spec])?;
+        let size: u64 = size
+            .parse()
+            .map_err(|_| "git cat-file printed no size".to_string())?;
+        if size > max {
+            return Err(format!("{path} at {commit}: larger than {max} bytes"));
+        }
+        match self.run_bytes(&["cat-file", "blob", &spec])? {
+            (true, bytes) => Ok(Some(bytes)),
+            (false, _) => Err(format!("git cat-file failed for {path} at {commit}")),
+        }
     }
 }
 

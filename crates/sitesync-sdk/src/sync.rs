@@ -382,6 +382,7 @@ pub fn pull(
     let site = ctx.site;
     site.need_state("pull")?;
     site::refuse_pull_on_default(site, git, p.default_branch)?;
+    crate::schema::refuse_mismatch(site, "pull")?;
     site::check_host(&site.manifest, p.copy)?;
     // A site with a media store needs its store program; without one the
     // pull stops here, before any adapter or store program starts.
@@ -607,12 +608,37 @@ pub fn pull(
         let mut keep: BTreeSet<String> = g.skipped.iter().map(|k| k.id.clone()).collect();
         let mut skipped = Vec::new();
         let mut input = Vec::new();
+        let (git_rows, _) = site.load_rows(name)?;
+        let removed = crate::merge::tombstoned(&git_rows);
+        let git_ids: BTreeSet<&str> = git_rows
+            .iter()
+            .filter(|r| r.get("host") == Some(&Value::Str(p.copy.to_string())))
+            .filter_map(|r| match r.get("host_id") {
+                Some(Value::Str(h)) => Some(h.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut schema_skipped: BTreeMap<u64, usize> = BTreeMap::new();
         for r in &g.rows {
             let mut v = row_to_input(r, col);
             let Some(hid) = host_id(&v) else {
                 input.push(v); // the merge skips a row without an id
                 continue;
             };
+            // A row a page of another schema wrote is left whole: git's row
+            // stays, and a row git lacks is skipped and counted. A row whose
+            // id has a tombstone goes to the merge, which leaves it out.
+            // This is the requirement "A row from another schema is left
+            // whole" in the change's `data-schema` spec.
+            let written = crate::schema::row_schema(r);
+            if written != site.manifest.schema && !removed.contains(&format!("{}:{hid}", p.copy)) {
+                let held = git_ids.contains(hid.as_str());
+                if !(held && col.kind == Kind::Append) {
+                    *schema_skipped.entry(written).or_default() += 1;
+                }
+                keep.insert(hid);
+                continue;
+            }
             if have.contains(&hid) {
                 input.push(v); // the merge keeps git's append row
                 continue;
@@ -650,6 +676,7 @@ pub fn pull(
         one.report.rows_in = g.rows.len();
         skipped.append(&mut one.report.skipped);
         one.report.skipped = skipped;
+        one.report.schema_skipped = schema_skipped;
         prepared.push(one);
     }
     let named = site_image_names(site, &prepared)?;
@@ -1090,6 +1117,7 @@ pub fn check_adapters(ctx: &mut Ctx) -> Vec<String> {
         if let Ok(d) = ctx.describe(copy) {
             problems.extend(publish::feature_problems(ctx.site, copy, &d));
             problems.extend(publish::image_problems(ctx.site, copy, &d));
+            problems.extend(publish::schema_problems(ctx.site, copy, &d));
             // A copy not built yet has nothing to check.
             if publish::dist_dir(ctx.site).join(copy).exists() {
                 match publish::fit_problems(ctx.site, copy, &d) {
