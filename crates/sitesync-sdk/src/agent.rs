@@ -11,6 +11,7 @@
 //! continues the command that stopped.
 
 use crate::adapter::{self, Adapters, Entry};
+use crate::data_root::Snapshot;
 use crate::digest::{hex, sha256};
 use crate::json::{self, Limits, Value};
 use crate::protocol::{self, Answer, Call, Describe, MAX_RESULT, MAX_ROUNDS, Op, obj};
@@ -422,6 +423,9 @@ pub struct Ctx<'a> {
     pub default_branch: Option<String>,
     /// The person's order-hash folder, from `locate_orders`.
     pub orders: PathBuf,
+    /// For a site with `data`, both checkouts as the command found them,
+    /// kept in its orders so `resume` can refuse a checkout that moved.
+    pub data: Option<Snapshot>,
     described: BTreeMap<String, Describe>,
 }
 
@@ -442,6 +446,7 @@ impl<'a> Ctx<'a> {
             by: By::core(),
             default_branch: None,
             orders: orders.to_path_buf(),
+            data: None,
             described: BTreeMap::new(),
         })
     }
@@ -458,16 +463,57 @@ impl<'a> Ctx<'a> {
 
     fn exchange(&self, copy: &str, op: Op, request: &Value) -> Result<Answer, String> {
         let entry = self.entry(copy)?;
-        let out = adapter::run(entry, request, self.timeout).map_err(|e| format!("{copy}: {e}"))?;
-        let answer = protocol::read_answer(op, &out.stdout).map_err(|e| {
-            let mut m = format!("{copy}: {}: {e}", entry.program.display());
-            if !out.stderr.is_empty() {
-                m.push('\n');
-                m.push_str(&out.stderr);
+        // For a site with `data`, what the adapter wrote is saved, not
+        // printed: its standard error or its error can quote a row.
+        let private = |how: &str, text: String| -> String {
+            let role = format!("the adapter of copy {copy}");
+            match save_program_text(self.site, &format!("adapter-{copy}"), op.name(), &text) {
+                Ok(p) => format!(
+                    "{copy}: {role} failed on {} ({how}); what it wrote is saved in {}",
+                    op.name(),
+                    p.display()
+                ),
+                Err(e) => format!(
+                    "{copy}: {role} failed on {} ({how}); what it wrote could not be saved: {e}",
+                    op.name()
+                ),
             }
-            m
-        })?;
+        };
+        let out = match adapter::run(entry, request, self.timeout) {
+            Ok(o) => o,
+            Err(e) if self.site.private() => {
+                return Err(private("it did not finish with an answer", e));
+            }
+            Err(e) => return Err(format!("{copy}: {e}")),
+        };
+        let answer = match protocol::read_answer(op, &out.stdout) {
+            Ok(a) => a,
+            Err(e) if self.site.private() => {
+                let mut m = e;
+                if !out.stderr.is_empty() {
+                    m.push('\n');
+                    m.push_str(&out.stderr);
+                }
+                return Err(private("its answer broke the protocol", m));
+            }
+            Err(e) => {
+                let mut m = format!("{copy}: {}: {e}", entry.program.display());
+                if !out.stderr.is_empty() {
+                    m.push('\n');
+                    m.push_str(&out.stderr);
+                }
+                return Err(m);
+            }
+        };
         match answer {
+            Answer::Failed(e) if self.site.private() => {
+                let mut m = e;
+                if !out.stderr.is_empty() {
+                    m.push('\n');
+                    m.push_str(&out.stderr);
+                }
+                Err(private("it answered ok: false", m))
+            }
             Answer::Failed(e) => Err(format!("{copy}: the adapter answered: {e}")),
             a => Ok(a),
         }
@@ -574,6 +620,7 @@ impl<'a> Ctx<'a> {
                     writes,
                     progress: progress(),
                     files: BTreeMap::new(),
+                    data: self.data.clone(),
                 };
                 let dir = write_order(self.site, &self.orders, order, files)?;
                 Err(Stop::Agent { dir, calls })
@@ -679,6 +726,51 @@ pub fn state_dir(site: &Site) -> Result<PathBuf, String> {
     Ok(d)
 }
 
+/// Save text a program wrote, an adapter's or a store program's standard
+/// error or the `error` of its answer, in `<state>/errors/`, readable only
+/// by its owner, and return the file's path. A site with `data` prints the
+/// path in place of the text, which can quote a private row. `role` names
+/// the program, such as `adapter-claude`, and `request` the request it
+/// failed on; both must be names.
+pub fn save_program_text(
+    site: &Site,
+    role: &str,
+    request: &str,
+    text: &str,
+) -> Result<PathBuf, String> {
+    save_text_in(&state_sub(site, "errors")?, role, request, text)
+}
+
+/// [`save_program_text`] into `dir`, a site's `<state>/errors/` folder
+/// found beforehand, for a caller that keeps no `Site`.
+pub fn save_text_in(dir: &Path, role: &str, request: &str, text: &str) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 80
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    };
+    if !ok(role) || !ok(request) {
+        return Err("the program's role or request is not a name".into());
+    }
+    let path = dir.join(format!("{role}-{request}-{}.txt", random_id()));
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(text.as_bytes())
+        .and_then(|_| f.write_all(b"\n"))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
 /// A folder under the state folder, made if missing; not a link.
 pub fn state_sub(site: &Site, name: &str) -> Result<PathBuf, String> {
     let d = state_dir(site)?.join(name);
@@ -731,12 +823,16 @@ pub struct Order {
     pub progress: Value,
     /// Extra files in the order's folder and their digests.
     pub files: BTreeMap<String, String>,
+    /// For a site with `data`: the data root, the data checkout's branch,
+    /// commit, changes and rows files, and the site's commit, as the
+    /// command found them. Inside the order's hash, like every key.
+    pub data: Option<Snapshot>,
 }
 
 impl Order {
     fn to_value(&self) -> Value {
         let opt = |s: &Option<String>| s.clone().map_or(Value::Null, Value::Str);
-        obj([
+        let mut v = obj([
             ("v", Value::Int(ORDER_VERSION)),
             ("id", Value::Str(self.id.clone())),
             ("by", Value::Str(self.by.program.clone())),
@@ -778,7 +874,12 @@ impl Order {
                         .collect(),
                 ),
             ),
-        ])
+        ]);
+        // An order of a site without `data` keeps the keys it always had.
+        if let (Some(d), Value::Obj(o)) = (&self.data, &mut v) {
+            o.insert("data".into(), d.to_value());
+        }
+        v
     }
 
     fn from_value(v: &Value) -> Result<Order, String> {
@@ -855,6 +956,10 @@ impl Order {
                 .collect::<Result<_, _>>()?,
             progress: o.get("progress").cloned().ok_or_else(|| bad("progress"))?,
             files,
+            data: match o.get("data") {
+                None => None,
+                Some(d) => Some(Snapshot::from_value(d)?),
+            },
         })
     }
 }
@@ -1050,7 +1155,11 @@ pub fn order_site(orders: &Path, dir: &Path) -> Result<(PathBuf, Option<PathBuf>
 pub fn load_order(site: &Site, orders: &Path, dir: &Path) -> Result<Loaded, String> {
     let l = read_order(orders, dir)?;
     let here = fs::canonicalize(&site.dir).map_err(|e| format!("{}: {e}", site.dir.display()))?;
-    if l.order.site_dir != here || l.order.state != site.state {
+    let root = |d: &Option<Snapshot>| d.as_ref().map(|d| d.root.clone());
+    if l.order.site_dir != here
+        || l.order.state != site.state
+        || root(&l.order.data) != site.data.as_ref().map(|d| d.dir.clone())
+    {
         return Err(format!("{}: not a work order of this site", dir.display()));
     }
     Ok(l)
@@ -1579,6 +1688,7 @@ mod tests {
             writes: Vec::new(),
             progress: Value::Null,
             files: BTreeMap::new(),
+            data: None,
         }
     }
 

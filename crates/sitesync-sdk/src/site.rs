@@ -7,6 +7,7 @@
 //! the manifest parser has already checked, and a symbolic link where a
 //! folder or a rows file belongs is refused.
 
+use crate::data_root::DataRoot;
 use crate::files;
 use crate::git::{Git, refuse_default_branch};
 use crate::json::{self, Value};
@@ -68,6 +69,20 @@ pub struct Site {
     /// work orders and stage in place of `<dir>/records/` and
     /// `<dir>/.sitesync/`. Absolute and without links.
     pub state: Option<PathBuf>,
+    /// The data root given with `--data`, for a site whose manifest says
+    /// `data`. Its `data/` folder holds the rows in place of `<dir>/data/`.
+    pub data: Option<DataRoot>,
+    /// What a site with `data` may print about its rows.
+    pub show: Show,
+}
+
+/// What the commands of a site with `data` print beyond counts: ids with
+/// `--show-ids`, rows with `--show-rows`. A site without `data` prints
+/// both, as it always has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Show {
+    pub ids: bool,
+    pub rows: bool,
 }
 
 /// The nearest folder at or above `p` that holds `.git`: the top of the git
@@ -156,22 +171,145 @@ impl Site {
             dir: dir.to_path_buf(),
             manifest,
             state: None,
+            data: None,
+            show: Show::default(),
         })
     }
 
     /// Keep the site's records, plans, work orders and stage in `dir`, a
-    /// folder outside the working tree, after [`check_state_dir`].
+    /// folder outside the working tree, after [`check_state_dir`]. For a
+    /// site with `data`, the folder may not lie in the data checkout either.
     pub fn with_state(mut self, dir: Option<&Path>) -> Result<Site, String> {
         self.state = match dir {
             Some(d) => Some(check_state_dir(d, &self.dir)?),
             None => None,
         };
+        self.refuse_state_in_data()?;
         Ok(self)
     }
 
-    /// The site's `data` folder. It may be missing; it may not be a link.
+    /// Read and write the rows in `dir`, the data root `--data` names, after
+    /// [`DataRoot::open`]. A site whose manifest says `data` needs one, and
+    /// a site without `data` takes none. `default_branch` is
+    /// `--data-default-branch`.
+    pub fn with_data(
+        mut self,
+        dir: Option<&Path>,
+        default_branch: Option<&str>,
+    ) -> Result<Site, String> {
+        self.data = match (&self.manifest.data, dir) {
+            (Some(d), Some(dir)) => Some(DataRoot::open(dir, &self.dir, &d.id, default_branch)?),
+            (Some(_), None) => {
+                return Err(format!(
+                    "site {} keeps its rows in a data repository: give --data DIR, the folder in a checkout of it that holds sitesync-data.json",
+                    quoted(&self.manifest.site)
+                ));
+            }
+            (None, Some(dir)) => {
+                return Err(format!(
+                    "--data {}: site {} has no data in its manifest; its rows live in its own data/ folder",
+                    dir.display(),
+                    quoted(&self.manifest.site)
+                ));
+            }
+            (None, None) => {
+                if default_branch.is_some() {
+                    return Err("--data-default-branch applies only with --data".into());
+                }
+                None
+            }
+        };
+        self.refuse_state_in_data()?;
+        Ok(self)
+    }
+
+    /// Print beyond counts what `show` allows.
+    pub fn with_show(mut self, show: Show) -> Site {
+        self.show = show;
+        self
+    }
+
+    fn refuse_state_in_data(&self) -> Result<(), String> {
+        if let (Some(state), Some(d)) = (&self.state, &self.data)
+            && (state.starts_with(&d.top) || d.top.starts_with(state))
+        {
+            return Err(format!(
+                "--state {}: inside the data checkout {}; the state folder must live outside both checkouts",
+                state.display(),
+                d.top.display()
+            ));
+        }
+        if let (Some(state), Some(_)) = (&self.state, &self.data)
+            && let Some(tree) = worktree_of(&self.dir)
+            && tree.starts_with(state)
+        {
+            return Err(format!(
+                "--state {}: holds the site's working tree {}; the state folder must live outside both checkouts",
+                state.display(),
+                tree.display()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether the site's rows are private: its manifest says `data`.
+    pub fn private(&self) -> bool {
+        self.manifest.data.is_some()
+    }
+
+    /// Whether a row's id may be printed.
+    pub fn shows_ids(&self) -> bool {
+        !self.private() || self.show.ids || self.show.rows
+    }
+
+    /// Whether a row's content may be printed.
+    pub fn shows_rows(&self) -> bool {
+        !self.private() || self.show.rows
+    }
+
+    /// Refuse a command of a site with `data` that runs without `--state`,
+    /// since its work orders and plans can repeat a private row.
+    pub fn need_state(&self, what: &str) -> Result<(), String> {
+        if self.private() && self.state.is_none() {
+            return Err(format!(
+                "{what}: site {} keeps its rows in a data repository, so give --state DIR, a folder outside both checkouts",
+                quoted(&self.manifest.site)
+            ));
+        }
+        Ok(())
+    }
+
+    /// The folder that holds `data/`: the data root for a site with `data`,
+    /// else the site folder.
+    pub fn rows_root(&self) -> PathBuf {
+        match &self.data {
+            Some(d) => d.dir.clone(),
+            None => self.dir.clone(),
+        }
+    }
+
+    /// `git` in the checkout that holds the rows, with the default branch
+    /// `pull` refuses there: for a site with `data`, the data checkout and
+    /// `--data-default-branch`; else the site's checkout and `flag`.
+    pub fn rows_git<'a>(&'a self, git: &Git, flag: Option<&'a str>) -> (Git, Option<&'a str>) {
+        match &self.data {
+            Some(d) => (d.git(git), d.default_branch.as_deref()),
+            None => (git.clone(), flag),
+        }
+    }
+
+    /// The site's `data` folder, or the data root's for a site with `data`.
+    /// It may be missing; it may not be a link.
     pub fn data_dir(&self) -> Result<PathBuf, String> {
-        let d = self.dir.join("data");
+        if self.private() && self.data.is_none() {
+            // Fail closed: a caller that did not give the data root must
+            // not fall back to rows beside the code.
+            return Err(format!(
+                "site {} keeps its rows in a data repository: give --data DIR",
+                quoted(&self.manifest.site)
+            ));
+        }
+        let d = self.rows_root().join("data");
         if d.exists() || fs::symlink_metadata(&d).is_ok() {
             real_dir(&d)?;
         }
@@ -346,6 +484,7 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
                 &mut rows,
                 &mut named,
                 &mut problems,
+                site.shows_ids(),
             );
         }
         collections.push(CollectionSummary {
@@ -375,9 +514,12 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
         }
     }
     if m.media.is_some() {
-        check_no_files(&data, &mut problems);
+        check_no_files(&data, &mut problems, site.shows_ids());
     } else {
-        check_files(&data, &named, &mut problems);
+        check_files(&data, &named, &mut problems, site.shows_ids());
+    }
+    if site.data.is_some() {
+        problems.extend(rows_beside_the_code(&site.dir));
     }
     let mut features = Vec::new();
     for (name, f) in &m.features {
@@ -409,6 +551,31 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
     })
 }
 
+/// For a site with `data`, report `<site>/data/` and each entry in it: the
+/// rows of such a site live only in the data root.
+fn rows_beside_the_code(site_dir: &Path) -> Vec<String> {
+    let d = site_dir.join("data");
+    if fs::symlink_metadata(&d).is_err() {
+        return Vec::new();
+    }
+    let why = "the site keeps its rows in a data repository, so rows here are never read; move them into the data root";
+    let mut names: Vec<String> = fs::read_dir(&d)
+        .map(|es| {
+            es.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    if names.is_empty() {
+        return vec![format!("{}: {why}", d.display())];
+    }
+    names
+        .iter()
+        .map(|n| format!("{}/{}: {why}", d.display(), quoted(n)))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_rows(
     name: &str,
@@ -420,20 +587,31 @@ fn check_rows(
     per_host: &mut BTreeMap<String, usize>,
     named: &mut BTreeMap<String, usize>,
     problems: &mut Vec<String>,
+    show_ids: bool,
 ) {
     let files = path.parent().unwrap_or(Path::new(".")).join("files");
     let mut seen = BTreeSet::new();
     for r in rows {
         let (id, host) = (row_str(r, "id"), row_str(r, "host"));
+        // A row's id can hold text a reader chose: a site with `data`
+        // names it only with --show-ids.
+        let who = if show_ids {
+            format!("row {}", quoted(&id))
+        } else {
+            "a row".to_string()
+        };
         *per_host.entry(host.clone()).or_default() += 1;
         if !seen.insert(id.clone()) {
-            problems.push(format!("{name}: row {} appears twice", quoted(&id)));
+            problems.push(format!("{name}: {who} appears twice"));
         }
         if host != GIT_ORIGIN && !m.copies.contains(&host) {
             problems.push(format!(
-                "{name}: row {} comes from {}, which is not a copy",
-                quoted(&id),
-                quoted(&host)
+                "{name}: {who} comes from {}, which is not a copy",
+                if show_ids {
+                    quoted(&host)
+                } else {
+                    "a host".into()
+                }
             ));
         }
         let mut body = r.clone();
@@ -446,18 +624,16 @@ fn check_rows(
             && !matches!(a, Value::Str(t) if merge::author_id(t))
         {
             problems.push(format!(
-                "{name}: row {}: author_id is not 1 to 128 letters, digits, _ or -",
-                quoted(&id)
+                "{name}: {who}: author_id is not 1 to 128 letters, digits, _ or -"
             ));
             body.remove("author_id");
         }
         match merge::clean(&body, col) {
             Ok(c) if c == body => {}
             Ok(_) => problems.push(format!(
-                "{name}: row {} holds a key or value the manifest does not allow",
-                quoted(&id)
+                "{name}: {who} holds a key or value the manifest does not allow"
             )),
-            Err(e) => problems.push(format!("{name}: row {}: {e}", quoted(&id))),
+            Err(e) => problems.push(format!("{name}: {who}: {e}")),
         }
         // An image value in the file-name form must name a regular file in
         // `data/files/`; a value in any other form was reported above.
@@ -475,10 +651,13 @@ fn check_rows(
                 let file = files.join(v);
                 let regular = fs::symlink_metadata(&file).is_ok_and(|md| md.is_file());
                 if !regular {
+                    let shown = if show_ids {
+                        file.display().to_string()
+                    } else {
+                        "a file".to_string()
+                    };
                     problems.push(format!(
-                        "{name}: row {}: {f} names {}, which is missing or not a regular file",
-                        quoted(&id),
-                        file.display()
+                        "{name}: {who}: {f} names {shown}, which is missing or not a regular file"
                     ));
                 }
             }
@@ -499,7 +678,12 @@ fn check_rows(
 /// row holds to the smallest `max_bytes` of the fields naming it. A file is
 /// read only when it is a regular file within that cap, or within
 /// [`IMAGE_MAX_BYTES_CAP`] when no row names it.
-fn check_files(data: &Path, named: &BTreeMap<String, usize>, problems: &mut Vec<String>) {
+fn check_files(
+    data: &Path,
+    named: &BTreeMap<String, usize>,
+    problems: &mut Vec<String>,
+    show_ids: bool,
+) {
     let dir = data.join("files");
     match fs::symlink_metadata(&dir) {
         Err(_) => return,
@@ -528,7 +712,11 @@ fn check_files(data: &Path, named: &BTreeMap<String, usize>, problems: &mut Vec<
             .unwrap_or_default();
         // The name comes from the folder, so it is quoted: a name may hold
         // control characters.
-        let shown = format!("{}/{}", dir.display(), quoted(&name));
+        let shown = if show_ids {
+            format!("{}/{}", dir.display(), quoted(&name))
+        } else {
+            format!("a file in {}", dir.display())
+        };
         let md = match fs::symlink_metadata(&path) {
             Ok(md) => md,
             Err(e) => {
@@ -592,7 +780,7 @@ fn check_files(data: &Path, named: &BTreeMap<String, usize>, problems: &mut Vec<
 
 /// For a site with a media store, report `data/files/` and every entry in
 /// it: such a site keeps no upload in git.
-fn check_no_files(data: &Path, problems: &mut Vec<String>) {
+fn check_no_files(data: &Path, problems: &mut Vec<String>, show_ids: bool) {
     let dir = data.join("files");
     let Ok(md) = fs::symlink_metadata(&dir) else {
         return;
@@ -616,10 +804,15 @@ fn check_no_files(data: &Path, problems: &mut Vec<String>) {
     };
     names.sort();
     for n in names {
+        // A file's name is a row's value: a site with `data` names it only
+        // with --show-ids.
+        let shown = if show_ids {
+            format!("{}/{}", dir.display(), quoted(&n))
+        } else {
+            format!("a file in {}", dir.display())
+        };
         problems.push(format!(
-            "{}/{}: the site keeps its uploads in its media store; move it with sitesync media push --from {} and remove it from git",
-            dir.display(),
-            quoted(&n),
+            "{shown}: the site keeps its uploads in its media store; move it with sitesync media push --from {} and remove it from git",
             dir.display()
         ));
     }
@@ -637,6 +830,21 @@ pub struct PullFrom<'a> {
     pub git: &'a Git,
     /// `--default-branch`; otherwise `refs/remotes/origin/HEAD`.
     pub default_branch: Option<&'a str>,
+    /// Pull into a rows file of a site with `data` that has uncommitted
+    /// changes.
+    pub allow_dirty: bool,
+}
+
+/// Refuse a pull on the default branch of the checkout that holds the
+/// rows: the data checkout for a site with `data`, else the site's.
+pub fn refuse_pull_on_default(site: &Site, git: &Git, flag: Option<&str>) -> Result<(), String> {
+    let (rows_git, branch) = site.rows_git(git, flag);
+    let what = if site.data.is_some() {
+        "pull into the data checkout"
+    } else {
+        "pull"
+    };
+    refuse_default_branch(&rows_git, branch, what)
 }
 
 /// The result of a pull, after the rows file was written.
@@ -813,7 +1021,8 @@ pub fn write_prepared(site: &Site, all: Vec<Prepared>) -> Result<Vec<PullReport>
 
 /// Merge one host's rows from a file into `data/<collection>.jsonl`.
 pub fn pull(site: &Site, p: &PullFrom) -> Result<PullReport, String> {
-    refuse_default_branch(p.git, p.default_branch, "pull")?;
+    site.need_state("pull")?;
+    refuse_pull_on_default(site, p.git, p.default_branch)?;
     let m = &site.manifest;
     check_host(m, p.host)?;
     let collection = collection_of(p)?;
@@ -832,6 +1041,12 @@ pub fn pull(site: &Site, p: &PullFrom) -> Result<PullReport, String> {
         ));
     }
     site.rows_path(&collection)?;
+    let snap = crate::data_root::start_pull(
+        site,
+        p.git,
+        std::slice::from_ref(&collection),
+        p.allow_dirty,
+    )?;
     let raw = json::parse_bytes(&read_limited(p.file)?, json::LIMITS)
         .map_err(|e| format!("{}: {e}", p.file.display()))?;
     let shape = || {
@@ -868,6 +1083,7 @@ pub fn pull(site: &Site, p: &PullFrom) -> Result<PullReport, String> {
             .unwrap_or(&e)
             .to_string()
     })?;
+    let _lock = crate::data_root::before_write(site, p.git, snap.as_ref())?;
     let mut reports = write_prepared(site, vec![prepared])?;
     Ok(reports.remove(0))
 }

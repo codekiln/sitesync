@@ -180,8 +180,11 @@ pub fn plan(
     resumed: Option<(&Loaded, Pending)>,
 ) -> Result<RestorePlanned, Stop> {
     let site = ctx.site;
+    site.need_state("plan --restore")?;
     refuse_changes(git, &[])?;
     let commit = head(git)?;
+    let data_commit = crate::publish::data_commit(site, git)?;
+    ctx.data = crate::data_root::snapshot(site, git)?;
     let (mut st, mut pend) = match resumed {
         Some((l, p)) => {
             let st = State::from_order(l)?;
@@ -341,6 +344,7 @@ pub fn plan(
     let plan = Plan {
         site: site.manifest.site.clone(),
         commit: st.commit.clone(),
+        data_commit,
         steps: Vec::new(),
         pulls: Vec::new(),
         restores,

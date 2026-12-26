@@ -8,7 +8,7 @@ use sitesync_sdk::json::{self, Value};
 use sitesync_sdk::manifest::{Kind, Reach};
 use sitesync_sdk::publish::{self, Plan, StepOp};
 use sitesync_sdk::restore_plan;
-use sitesync_sdk::site::{self, PullFrom, PullReport, Site, quoted};
+use sitesync_sdk::site::{self, PullFrom, PullReport, Show, Site, quoted};
 use sitesync_sdk::sync::{self, AdapterPull, AdapterPullReport, ResumeDone};
 use sitesync_sdk::text::printable;
 use std::collections::BTreeMap;
@@ -43,6 +43,10 @@ A site is a folder that holds sitesync.json and data/<collection>.jsonl.
 check, pull, plan, apply and resume take --state DIR: a folder outside the
 repository that holds the records, plans, work orders and stage in place of
 SITE/records/ and SITE/.sitesync/.
+A site whose manifest says data keeps its rows in a checkout of their own:
+check, pull, plan and apply then need --data DIR, and pull, plan and apply
+need --state DIR outside both checkouts. Such a site prints counts, ids
+only with --show-ids and rows only with --show-rows.
 Adapters are chosen in the user's adapters file; see docs/adapters.md.
 Run `sitesync help <command>` for a command's options.
 
@@ -63,6 +67,14 @@ Options:
                              manifest declares
   --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
   --state <DIR>              Read the records from DIR/records/ instead
+  --data <DIR>               For a site whose manifest says data: the folder, in
+                             a checkout of the data repository, that holds
+                             sitesync-data.json and data/
+  --data-default-branch <NAME>
+                             The data checkout's default branch
+                             [default: its refs/remotes/origin/HEAD]
+  --show-ids                 For a site with data, also print row ids
+  --show-rows                For a site with data, also print rows
 
 Reads SITE/sitesync.json, SITE/data/*.jsonl, SITE/records/*.json and the
 instructions SITE/ai/<feature>.md of each ai feature, and reports every
@@ -88,6 +100,8 @@ Options:
                              state collection
   --allow-removal            Accept a read that removes more than half of the host's rows
   --allow-large-files        Accept a pull that adds more than 200 files or 64 MiB of files
+  --allow-dirty              For a site with data, pull into rows files that have
+                             uncommitted changes
   --default-branch <NAME>    The default branch [default: refs/remotes/origin/HEAD]
   --adapters <FILE>          The adapters file [default: $XDG_CONFIG_HOME/sitesync/adapters.json,
                              then ~/.config/sitesync/adapters.json]
@@ -95,9 +109,19 @@ Options:
   --state <DIR>              Keep records, plans, work orders and the stage in DIR,
                              a folder outside the repository, in place of
                              SITE/records/ and SITE/.sitesync/
+  --data <DIR>               For a site whose manifest says data: the folder, in
+                             a checkout of the data repository, that holds
+                             sitesync-data.json and data/
+  --data-default-branch <NAME>
+                             The data checkout's default branch
+                             [default: its refs/remotes/origin/HEAD]
+  --show-ids                 For a site with data, also print row ids
+  --show-rows                For a site with data, also print rows
 
 pull refuses to run on the default branch: run it on a branch and merge
-its rows through a pull request.
+its rows through a pull request. For a site with data, the branch that
+matters is the data checkout's, and pull stops, writing nothing, when the
+data checkout's branch, commit or rows files change while it runs.
 
 Through an adapter, pull reads every collection kept in git whose access
 on COPY is write or form, follows every page, and writes all the rows
@@ -137,6 +161,14 @@ Options:
   --state <DIR>              Keep records, plans, work orders and the stage in DIR,
                              a folder outside the repository, in place of
                              SITE/records/ and SITE/.sitesync/
+  --data <DIR>               For a site whose manifest says data: the folder, in
+                             a checkout of the data repository, that holds
+                             sitesync-data.json and data/
+  --data-default-branch <NAME>
+                             The data checkout's default branch
+                             [default: its refs/remotes/origin/HEAD]
+  --show-ids                 For a site with data, also print row ids
+  --show-rows                For a site with data, also print rows
 
 The build of each copy is SITE/dist/<copy>/, or DIR/dist/<copy>/ with
 --state DIR. plan asks each copy's
@@ -159,7 +191,11 @@ each collection where git holds every row the host holds. A step lists the
 rows git holds from COPY that the host lacks, leaving out every reader
 whose list exists on the host and every row without an author id. plan
 prints COPY's record address and host id, then every row each step would
-write, and why it planned nothing for a collection.";
+write, and why it planned nothing for a collection.
+
+For a site with data, plan needs the data checkout clean on its default
+branch and records its commit as data_commit. It publishes no build of such
+a site yet; plan --restore runs.";
 
 const APPLY_HELP: &str = "\
 Publish the copies a plan lists, through their adapters
@@ -177,6 +213,14 @@ Options:
   --state <DIR>              Keep records, plans, work orders and the stage in DIR,
                              a folder outside the repository, in place of
                              SITE/records/ and SITE/.sitesync/
+  --data <DIR>               For a site whose manifest says data: the folder, in
+                             a checkout of the data repository, that holds
+                             sitesync-data.json and data/
+  --data-default-branch <NAME>
+                             The data checkout's default branch
+                             [default: its refs/remotes/origin/HEAD]
+  --show-ids                 For a site with data, also print row ids
+  --show-rows                For a site with data, also print rows
 
 apply refuses a plan when HEAD is not the plan's commit, when the
 checkout has changes other than the records the plan writes, when HEAD
@@ -185,7 +229,11 @@ from the plan's. For each step it asks the host for status first, so a
 copy that already shows the build is not published again. It writes a
 copy's record only after the host shows the planned digest, and leaves
 the records as uncommitted changes for you to commit. With --state, it
-writes the records to DIR/records/ and nothing inside the checkout.";
+writes the records to DIR/records/ and nothing inside the checkout.
+
+For a site with data, apply also refuses a plan when the data checkout is
+not at the plan's data_commit, has uncommitted changes or is off its
+default branch.";
 
 const RESULT_HELP: &str = "\
 Save the output of one tool call of a work order
@@ -222,10 +270,14 @@ Options:
   --adapter-timeout <SECS>   Stop an adapter after this many seconds [default: 300]
   --state <DIR>              Must be the state folder the order recorded; resume uses
                              that folder without it
+  --show-ids                 For a site with data, also print row ids
+  --show-rows                For a site with data, also print rows
 
 resume refuses an order that changed after sitesync wrote it. It checks
 every call against the adapter's allowlist again, and for a publish it
-repeats every check apply makes. When a call has no saved result it lists
+repeats every check apply makes. For a site with data it uses the data
+root the order recorded, and refuses the order when either checkout moved
+or the data checkout changed since. When a call has no saved result it lists
 the missing calls; when a write call has none it asks the host for status
 before anything is written again. Then it sends the results to the
 adapter and continues plan, apply or pull where it stopped.
@@ -281,16 +333,25 @@ enum Done {
     Agent,
 }
 
-/// The options that choose and run adapters.
+/// The options that choose and run adapters, and the folders a command
+/// reads and writes beside the site.
 struct AdapterOpts {
     file: Option<PathBuf>,
     timeout: Duration,
     state: Option<PathBuf>,
+    /// `--data`: the data root of a site whose manifest says `data`.
+    data: Option<PathBuf>,
+    /// `--data-default-branch`.
+    data_branch: Option<String>,
+    show: Show,
 }
 
-/// Open a site with the `--state` folder, if one was given.
+/// Open a site with the `--state` folder and the `--data` root, if given.
 fn open_site(dir: &Path, opts: &AdapterOpts) -> Result<Site, String> {
-    Site::open(dir)?.with_state(opts.state.as_deref())
+    Ok(Site::open(dir)?
+        .with_data(opts.data.as_deref(), opts.data_branch.as_deref())?
+        .with_state(opts.state.as_deref())?
+        .with_show(opts.show))
 }
 
 fn caller_env() -> BTreeMap<String, String> {
@@ -371,7 +432,7 @@ fn check(dir: &Path, adapters: bool, opts: &AdapterOpts) -> Result<Done, String>
         };
         println!("  {} (feature, needs {needs}): {}", f.name, on.join("; "));
     }
-    for p in &r.problems {
+    for p in &grouped(&s, &r.problems) {
         println!("problem: {}", printable(p));
     }
     if r.problems.is_empty() {
@@ -383,7 +444,37 @@ fn check(dir: &Path, adapters: bool, opts: &AdapterOpts) -> Result<Done, String>
     }
 }
 
-fn print_pull(r: &PullReport) {
+/// The problems to print: as they are, or, for a site with `data` without
+/// --show-ids, each distinct problem once with how many rows it holds for,
+/// since a problem names no row there.
+fn grouped(s: &Site, problems: &[String]) -> Vec<String> {
+    if s.shows_ids() {
+        return problems.to_vec();
+    }
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for p in problems {
+        match counts.iter_mut().find(|(q, _)| q == p) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((p.clone(), 1)),
+        }
+    }
+    counts
+        .into_iter()
+        .map(|(p, n)| {
+            if n == 1 {
+                p
+            } else {
+                format!("{p} ({n} times)")
+            }
+        })
+        .collect()
+}
+
+fn print_pull(s: &Site, r: &PullReport) {
+    if !s.shows_ids() {
+        print_private_pull(r);
+        return;
+    }
     println!(
         "pull {} {} from {}: {} rows in, {} new, {} changed, {} removed, {} skipped",
         r.site,
@@ -395,17 +486,23 @@ fn print_pull(r: &PullReport) {
         r.removed.len(),
         r.skipped.len()
     );
-    for row in &r.new {
-        println!(
-            "+ {}",
+    // A site with `data` given --show-ids and not --show-rows prints each
+    // row's id alone.
+    let line = |row: &sitesync_sdk::merge::Row| {
+        if s.shows_rows() {
             printable(&json::to_string(&Value::Obj(row.clone())))
-        );
+        } else {
+            match row.get("id") {
+                Some(Value::Str(id)) => quoted(id),
+                _ => "-".into(),
+            }
+        }
+    };
+    for row in &r.new {
+        println!("+ {}", line(row));
     }
     for row in &r.changed {
-        println!(
-            "~ {}",
-            printable(&json::to_string(&Value::Obj(row.clone())))
-        );
+        println!("~ {}", line(row));
     }
     for id in &r.removed {
         println!("- {}", quoted(id));
@@ -424,9 +521,37 @@ fn print_pull(r: &PullReport) {
     }
 }
 
-fn print_adapter_pull(r: &AdapterPullReport) {
+/// A pull of a site with `data`: counts per collection and rule, ids only
+/// with --show-ids, rows only with --show-rows.
+fn print_private_pull(r: &PullReport) {
+    println!(
+        "pull {} {} from {}: {} rows in, {} new, {} changed, {} removed, {} skipped",
+        r.site,
+        r.collection,
+        r.host,
+        r.rows_in,
+        r.new.len(),
+        r.changed.len(),
+        r.removed.len(),
+        r.skipped.len()
+    );
+    let mut why: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, reason) in &r.skipped {
+        *why.entry(reason.as_str()).or_default() += 1;
+    }
+    for (reason, n) in why {
+        let rows = if n == 1 { "row" } else { "rows" };
+        println!("! skipped {n} {rows}: {}", quoted(reason));
+    }
+    match r.written {
+        Some(n) => println!("{}: wrote {n} rows", r.path.display()),
+        None => println!("{}: unchanged", r.path.display()),
+    }
+}
+
+fn print_adapter_pull(s: &Site, r: &AdapterPullReport) {
     for p in &r.reports {
-        print_pull(p);
+        print_pull(s, p);
     }
     for n in &r.notes {
         println!("{}", printable(n));
@@ -440,8 +565,15 @@ fn print_adapter_pull(r: &AdapterPullReport) {
             r.files_stored, r.files_read_back
         );
     }
-    for n in &r.files_removed {
-        println!("data/files: removed {n}, which no row names");
+    if s.shows_ids() {
+        for n in &r.files_removed {
+            println!("data/files: removed {n}, which no row names");
+        }
+    } else if !r.files_removed.is_empty() {
+        println!(
+            "data/files: removed {} files, which no row names",
+            r.files_removed.len()
+        );
     }
     if r.ignored_files > 0 {
         println!("ignored file lines that no row names: {}", r.ignored_files);
@@ -499,7 +631,11 @@ fn restore_row_line(row: &sitesync_sdk::merge::Row) -> String {
     )
 }
 
-fn print_restore_plan(p: &Plan, out: &Path) {
+fn print_restore_plan(s: &Site, p: &Plan, out: &Path) {
+    if !s.shows_ids() {
+        print_private_restore_plan(p, out);
+        return;
+    }
     if let Some(first) = p.restores.first() {
         println!(
             "{}: record address {} host_id {}",
@@ -517,11 +653,49 @@ fn print_restore_plan(p: &Plan, out: &Path) {
             printable(&r.adapter)
         );
         for row in &r.rows {
-            println!("{}", printable(&restore_row_line(row)));
+            if s.shows_rows() {
+                println!("{}", printable(&restore_row_line(row)));
+            } else {
+                let id = match row.get("id") {
+                    Some(Value::Str(v)) => v.as_str(),
+                    _ => "-",
+                };
+                println!("  {}", printable(id));
+            }
         }
     }
     for n in &p.restore_notes {
         println!("{}", printable(n));
+    }
+    if p.restores.is_empty() {
+        println!("plan {}: nothing to restore", p.site);
+    } else {
+        println!(
+            "plan {}: {} restore steps; wrote {}",
+            p.site,
+            p.restores.len(),
+            out.display()
+        );
+    }
+}
+
+/// A restore plan of a site with `data`: how many rows each step writes,
+/// and no id, field value or author.
+fn print_private_restore_plan(p: &Plan, out: &Path) {
+    for r in &p.restores {
+        println!(
+            "{}: restore {}, {} rows (adapter {})",
+            r.copy,
+            r.collection,
+            r.rows.len(),
+            printable(&r.adapter)
+        );
+    }
+    if !p.restore_notes.is_empty() {
+        println!(
+            "{} collections not planned; --show-ids prints why",
+            p.restore_notes.len()
+        );
     }
     if p.restores.is_empty() {
         println!("plan {}: nothing to restore", p.site);
@@ -591,6 +765,7 @@ struct PullArgs {
     allow_removal: bool,
     allow_large_files: bool,
     default_branch: Option<String>,
+    allow_dirty: bool,
 }
 
 fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
@@ -607,20 +782,19 @@ fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
                 allow_removal: a.allow_removal,
                 git: &git,
                 default_branch: a.default_branch.as_deref(),
+                allow_dirty: a.allow_dirty,
             },
         )?;
-        print_pull(&r);
+        print_pull(&s, &r);
         return Ok(Done::Ok);
     }
     if a.complete {
         return Err("--complete applies to a rows file; an adapter says itself whether its read is complete".into());
     }
-    // The default branch is refused before any adapter starts.
-    sitesync_sdk::git::refuse_default_branch(
-        &git_for(&a.dir, None),
-        a.default_branch.as_deref(),
-        "pull",
-    )?;
+    // The state folder and the default branch are refused before any
+    // adapter starts.
+    s.need_state("pull")?;
+    site::refuse_pull_on_default(&s, &git_for(&a.dir, None), a.default_branch.as_deref())?;
     let adapters = load_adapters(&a.dir, opts)?;
     let git = git_for(&a.dir, Some(&adapters));
     let mut ctx = Ctx::new(&s, &adapters, &orders_dir()?, opts.timeout)?;
@@ -634,12 +808,13 @@ fn pull(a: &PullArgs, opts: &AdapterOpts) -> Result<Done, String> {
             allow_removal: a.allow_removal,
             allow_large_files: a.allow_large_files,
             default_branch: a.default_branch.as_deref(),
+            allow_dirty: a.allow_dirty,
         },
         None,
     );
     Ok(match stopped(r, &adapters)? {
         Ok(r) => {
-            print_adapter_pull(&r);
+            print_adapter_pull(&s, &r);
             Done::Ok
         }
         Err(d) => d,
@@ -664,7 +839,7 @@ fn plan(a: &PlanArgs, opts: &AdapterOpts) -> Result<Done, String> {
                 &adapters,
             )? {
                 Ok(r) => {
-                    print_restore_plan(&r.plan, &r.out);
+                    print_restore_plan(&s, &r.plan, &r.out);
                     if detailed && !r.plan.restores.is_empty() {
                         Done::Steps
                     } else {
@@ -742,7 +917,7 @@ fn result(order: &Path, n: &str, file: Option<&Path>, failed: bool) -> Result<Do
 }
 
 fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Result<Done, String> {
-    let s = sync::order_site(&orders_dir()?, order)?;
+    let s = sync::order_site(&orders_dir()?, order)?.with_show(opts.show);
     if let Some(given) = &opts.state
         && Some(given) != s.state.as_ref()
     {
@@ -765,7 +940,7 @@ fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Res
                 Done::Ok
             }
             Ok(ResumeDone::RestorePlan(p, out)) => {
-                print_restore_plan(&p, &out);
+                print_restore_plan(&s, &p, &out);
                 Done::Ok
             }
             Ok(ResumeDone::Apply(r)) => {
@@ -773,7 +948,7 @@ fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Res
                 Done::Ok
             }
             Ok(ResumeDone::Pull(r)) => {
-                print_adapter_pull(&r);
+                print_adapter_pull(&s, &r);
                 Done::Ok
             }
             Err(d) => d,
@@ -852,6 +1027,8 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
     let mut only: Vec<String> = Vec::new();
     let mut restore: Option<String> = None;
     let mut state: Option<PathBuf> = None;
+    let (mut data, mut data_branch) = (None, None);
+    let (mut allow_dirty, mut show) = (false, Show::default());
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or(format!("{a} needs a value"));
         let adapter_cmd = matches!(c, "check" | "pull" | "plan" | "apply" | "resume");
@@ -868,6 +1045,15 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
             "--copy" if c == "plan" => only.push(val()?),
             "--restore" if c == "plan" => restore = Some(val()?),
             "--failed" if c == "result" => failed = true,
+            "--data" if matches!(c, "check" | "pull" | "plan" | "apply") => {
+                data = Some(PathBuf::from(val()?));
+            }
+            "--data-default-branch" if matches!(c, "check" | "pull" | "plan" | "apply") => {
+                data_branch = Some(val()?);
+            }
+            "--allow-dirty" if c == "pull" => allow_dirty = true,
+            "--show-ids" if adapter_cmd => show.ids = true,
+            "--show-rows" if adapter_cmd => show.rows = true,
             "--state" if adapter_cmd => state = Some(PathBuf::from(val()?)),
             "--adapters" if adapter_cmd => {
                 adapters = Some(PathBuf::from(val()?));
@@ -891,6 +1077,9 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
         file: adapters,
         timeout: timeout.unwrap_or(adapter::DEFAULT_TIMEOUT),
         state,
+        data,
+        data_branch,
+        show,
     };
     let site_and =
         |mut p: Vec<PathBuf>, what: &str| -> Result<(PathBuf, Option<PathBuf>), String> {
@@ -985,6 +1174,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
                     allow_removal,
                     allow_large_files,
                     default_branch: branch,
+                    allow_dirty,
                 },
                 opts,
             ))

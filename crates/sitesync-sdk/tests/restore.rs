@@ -336,6 +336,7 @@ fn record(copy: &str) -> Record {
         host_id: "fake-1".into(),
         digest: format!("sha256:{}", "1".repeat(64)),
         commit: "2".repeat(40),
+        data_commit: None,
     }
 }
 

@@ -75,6 +75,15 @@ impl Git {
         }
     }
 
+    /// This working tree's own git folder, absolute: `.git`, or for a
+    /// linked worktree its folder under the repository's `worktrees/`.
+    pub fn git_dir(&self) -> Result<PathBuf, String> {
+        match self.run(&["rev-parse", "--absolute-git-dir"])? {
+            (true, out) if !out.is_empty() => Ok(PathBuf::from(out)),
+            _ => Err(format!("{}: not in a git checkout", self.dir.display())),
+        }
+    }
+
     /// The commit HEAD names, or `None` before the first commit.
     pub fn head(&self) -> Result<Option<String>, String> {
         match self.run(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])? {

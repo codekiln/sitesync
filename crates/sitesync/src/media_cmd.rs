@@ -4,7 +4,7 @@
 use crate::{AdapterOpts, Done, load_adapters, open_site};
 use sitesync_sdk::adapter;
 use sitesync_sdk::media;
-use sitesync_sdk::site::quoted;
+use sitesync_sdk::site::{Show, quoted};
 use sitesync_sdk::store::{self, Store};
 use sitesync_sdk::text::printable;
 use std::path::{Path, PathBuf};
@@ -34,6 +34,11 @@ Options:
   --adapter-timeout <SECS>   Stop the store program after this many seconds [default: 300]
   --state <DIR>              Keep the verified media folder in DIR/media/ in place
                              of SITE/.sitesync/media/
+  --data <DIR>               For a site whose manifest says data: the data root
+                             that holds its rows; such a site also needs --state
+  --data-default-branch <NAME>
+                             The data checkout's default branch
+  --show-ids                 For a site with data, also print each file's name
 
 A site whose manifest says \"media\": {\"store\": NAME} keeps each upload in
 that store under the name its row holds, <sha256>.<ext>. The store program
@@ -73,6 +78,7 @@ fn parse(args: Vec<String>) -> Result<Option<Args>, String> {
     };
     let (mut fresh, mut repair) = (false, false);
     let (mut from, mut file, mut state, mut timeout) = (None, None, None, None);
+    let (mut data, mut data_branch, mut show) = (None, None, Show::default());
     let mut positional: Vec<PathBuf> = Vec::new();
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or(format!("{a} needs a value"));
@@ -83,6 +89,9 @@ fn parse(args: Vec<String>) -> Result<Option<Args>, String> {
             "--from" if action == "push" => from = Some(PathBuf::from(val()?)),
             "--adapters" => file = Some(PathBuf::from(val()?)),
             "--state" => state = Some(PathBuf::from(val()?)),
+            "--data" => data = Some(PathBuf::from(val()?)),
+            "--data-default-branch" => data_branch = Some(val()?),
+            "--show-ids" => show.ids = true,
             "--adapter-timeout" => {
                 let v = val()?;
                 let secs: u64 = v.parse().ok().filter(|s| *s > 0).ok_or(format!(
@@ -126,6 +135,9 @@ fn parse(args: Vec<String>) -> Result<Option<Args>, String> {
             file,
             timeout: timeout.unwrap_or(adapter::DEFAULT_TIMEOUT),
             state,
+            data,
+            data_branch,
+            show,
         },
     }))
 }
@@ -143,13 +155,16 @@ pub fn run(args: Vec<String>) -> Result<Done, String> {
     let entry = store::entry_for(&site, &site_dir, &adapters)?;
     let mut st = Store::new(&site, entry, a.opts.timeout)?;
     let name = st.name().to_string();
+    // A file's name is a row's value: a site with `data` prints counts,
+    // and names only with --show-ids.
+    let names = site.shows_ids();
     match a.action.as_str() {
         "check" => {
             let r = media::check(&site, &mut st)?;
-            for n in &r.missing {
+            for n in r.missing.iter().filter(|_| names) {
                 println!("missing {n}: a row names it and the store lacks it");
             }
-            for n in &r.unnamed {
+            for n in r.unnamed.iter().filter(|_| names) {
                 println!("unnamed {n}: the store holds it and no row names it");
             }
             println!(
@@ -166,10 +181,10 @@ pub fn run(args: Vec<String>) -> Result<Done, String> {
         }
         "fetch" => {
             let r = media::fetch(&site, &mut st, a.fresh)?;
-            for n in &r.fetched {
+            for n in r.fetched.iter().filter(|_| names) {
                 println!("fetched {n}");
             }
-            for (n, why) in &r.failed {
+            for (n, why) in r.failed.iter().filter(|_| names) {
                 println!("failed {n}: {}", printable(why));
             }
             println!(
@@ -186,13 +201,13 @@ pub fn run(args: Vec<String>) -> Result<Done, String> {
         }
         "push" => {
             let r = media::push(&site, &mut st, a.from.as_deref(), a.repair)?;
-            for n in &r.sent {
+            for n in r.sent.iter().filter(|_| names) {
                 println!("sent {n}");
             }
-            for n in &r.repaired {
+            for n in r.repaired.iter().filter(|_| names) {
                 println!("repaired {n}");
             }
-            for (n, why) in &r.failed {
+            for (n, why) in r.failed.iter().filter(|_| names) {
                 println!("no good source for {n}: {}", printable(why));
             }
             println!(

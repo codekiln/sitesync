@@ -16,6 +16,10 @@ pub const KEYS: [&str; 7] = [
     "v", "site", "copy", "address", "host_id", "digest", "commit",
 ];
 
+/// The key a record of a site with `data` adds: the data checkout's
+/// commit the copy was published from.
+pub const DATA_COMMIT: &str = "data_commit";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
     pub site: String,
@@ -24,6 +28,8 @@ pub struct Record {
     pub host_id: String,
     pub digest: String,
     pub commit: String,
+    /// For a site with `data`, the data checkout's commit.
+    pub data_commit: Option<String>,
 }
 
 /// 40 lowercase hexadecimal digits.
@@ -35,7 +41,7 @@ pub fn valid_commit(s: &str) -> bool {
 
 impl Record {
     pub fn to_value(&self) -> Value {
-        obj([
+        let mut v = obj([
             ("v", Value::Int(1)),
             ("site", Value::Str(self.site.clone())),
             ("copy", Value::Str(self.copy.clone())),
@@ -43,7 +49,11 @@ impl Record {
             ("host_id", Value::Str(self.host_id.clone())),
             ("digest", Value::Str(self.digest.clone())),
             ("commit", Value::Str(self.commit.clone())),
-        ])
+        ]);
+        if let (Some(d), Value::Obj(o)) = (&self.data_commit, &mut v) {
+            o.insert(DATA_COMMIT.into(), Value::Str(d.clone()));
+        }
+        v
     }
 
     /// Read a record value, refusing any key outside [`KEYS`] and any value
@@ -52,7 +62,10 @@ impl Record {
         let Value::Obj(o) = v else {
             return Err("not an object".into());
         };
-        if let Some(k) = o.keys().find(|k| !KEYS.contains(&k.as_str())) {
+        if let Some(k) = o
+            .keys()
+            .find(|k| !KEYS.contains(&k.as_str()) && k.as_str() != DATA_COMMIT)
+        {
             return Err(format!("unknown key {}", quoted(k)));
         }
         if let Some(k) = KEYS.iter().find(|k| !o.contains_key(**k)) {
@@ -72,6 +85,10 @@ impl Record {
             host_id: s("host_id")?,
             digest: s("digest")?,
             commit: s("commit")?,
+            data_commit: match o.get(DATA_COMMIT) {
+                None => None,
+                Some(_) => Some(s(DATA_COMMIT)?),
+            },
         };
         if !valid_name(&r.site) || !valid_name(&r.copy) {
             return Err("site or copy is not a name".into());
@@ -87,6 +104,11 @@ impl Record {
         }
         if !valid_commit(&r.commit) {
             return Err("commit is not 40 hexadecimal digits".into());
+        }
+        if let Some(d) = &r.data_commit
+            && !valid_commit(d)
+        {
+            return Err("data_commit is not 40 hexadecimal digits".into());
         }
         Ok(r)
     }
@@ -139,6 +161,12 @@ pub fn read(site: &Site, copy: &str) -> Result<Option<Record>, String> {
     let bytes = fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     let v = json::parse_bytes(&bytes, json::LIMITS).map_err(|e| format!("{}: {e}", p.display()))?;
     let r = Record::from_value(&v).map_err(|e| format!("{}: {e}", p.display()))?;
+    if r.data_commit.is_some() && !site.private() {
+        return Err(format!(
+            "{}: holds data_commit, but the site keeps its rows in its own data/ folder",
+            p.display()
+        ));
+    }
     if r.site != site.manifest.site || r.copy != copy {
         return Err(format!(
             "{}: names site {} and copy {}, not {} and {}",

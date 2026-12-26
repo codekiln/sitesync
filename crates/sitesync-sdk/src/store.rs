@@ -47,6 +47,9 @@ pub struct Store<'a> {
     /// `image` and `file` fields allow.
     exts: Vec<&'static str>,
     described: bool,
+    /// For a site with `data`, `<state>/errors/`: what the program writes
+    /// is saved there and not printed, since it can quote a private row.
+    errors: Option<PathBuf>,
 }
 
 /// Every extension the manifest's upload fields allow.
@@ -103,6 +106,12 @@ impl<'a> Store<'a> {
             timeout,
             exts: extensions(&site.manifest),
             described: false,
+            errors: if site.private() {
+                site.need_state("a store request")?;
+                Some(crate::agent::state_sub(site, "errors")?)
+            } else {
+                None
+            },
         })
     }
 
@@ -142,8 +151,36 @@ impl<'a> Store<'a> {
 
     fn run(&self, op: &str, req: &Value) -> Result<Answer, String> {
         let out = adapter::run(self.entry, req, self.timeout)
-            .map_err(|e| format!("{}: {op}: {e}", self.who()))?;
-        read_answer(op, &out.stdout).map_err(|e| format!("{}: {op}: {e}", self.who()))
+            .map_err(|e| self.failed(op, "it did not finish with an answer", e))?;
+        read_answer(op, &out.stdout).map_err(|e| {
+            let mut text = e;
+            if self.errors.is_some() && !out.stderr.is_empty() {
+                text.push('\n');
+                text.push_str(&out.stderr);
+            }
+            self.failed(op, "its answer was refused", text)
+        })
+    }
+
+    /// The message for a failed request. For a site with `data`, the text
+    /// the program wrote is saved under the state folder and only the
+    /// program's role, the request, how it failed and the file are named.
+    fn failed(&self, op: &str, how: &str, text: String) -> String {
+        let Some(dir) = &self.errors else {
+            return format!("{}: {op}: {text}", self.who());
+        };
+        let role = format!("store-{}", self.name);
+        match crate::agent::save_text_in(dir, &role, op, &text) {
+            Ok(p) => format!(
+                "{}: {op} failed ({how}); what the store program wrote is saved in {}",
+                self.who(),
+                p.display()
+            ),
+            Err(e) => format!(
+                "{}: {op} failed ({how}); what it wrote could not be saved: {e}",
+                self.who()
+            ),
+        }
     }
 
     /// `describe`: refuse a program that does not speak version 1.

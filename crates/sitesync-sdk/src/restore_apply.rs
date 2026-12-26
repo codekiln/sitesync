@@ -476,14 +476,17 @@ pub fn run(
             )));
         }
         let (git, _) = site.load_rows(name)?;
-        check_step(step, &git)?;
+        let hide = |r: Result<(), String>| hidden(site, &what, r);
+        hide(check_step(step, &git))?;
         let mut sent = None;
         if phase == Phase::Before {
             list_read(ctx, checked, i, phase, step, col, &rec, &mut g, &mut pend)?;
-            let (held, lists) = host_view(&git, col, step, &g)?;
-            let rows = missing(step, &held, &lists)?;
+            let (held, lists) = host_view(&git, col, step, &g)
+                .map_err(|e| hidden(site, &what, Err(e)).expect_err("an error stays an error"))?;
+            let rows = missing(step, &held, &lists)
+                .map_err(|e| hidden(site, &what, Err(e)).expect_err("an error stays an error"))?;
             if rows.is_empty() {
-                check_after(step, &held, &lists)?;
+                hide(check_after(step, &held, &lists))?;
                 report.lines.push(format!(
                     "{what}: the host already holds all {} planned rows",
                     step.rows.len()
@@ -515,8 +518,9 @@ pub fn run(
         }
         if phase == Phase::After {
             list_read(ctx, checked, i, phase, step, col, &rec, &mut g, &mut pend)?;
-            let (held, lists) = host_view(&git, col, step, &g)?;
-            check_after(step, &held, &lists)?;
+            let (held, lists) = host_view(&git, col, step, &g)
+                .map_err(|e| hidden(site, &what, Err(e)).expect_err("an error stays an error"))?;
+            hide(check_after(step, &held, &lists))?;
             report.lines.push(format!(
                 "{what}: restored; the host now holds all {} planned rows",
                 step.rows.len()
@@ -524,6 +528,25 @@ pub fn run(
         }
     }
     Ok(())
+}
+
+/// For a site with `data` without --show-ids, a check's error, which names
+/// rows, is saved under the state folder and replaced by its file's path.
+fn hidden(site: &crate::site::Site, what: &str, r: Result<(), String>) -> Result<(), String> {
+    match r {
+        Err(e) if !site.shows_ids() => Err(
+            match crate::agent::save_program_text(site, "restore", "apply", &e) {
+                Ok(p) => format!(
+                    "{what}: the restore check failed; the reason names rows, so it is saved in {}",
+                    p.display()
+                ),
+                Err(save) => format!(
+                    "{what}: the restore check failed; the reason names rows and could not be saved: {save}"
+                ),
+            },
+        ),
+        r => r,
+    }
 }
 
 /// The number of rows a `restore` request carries, each a planned row.

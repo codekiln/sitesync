@@ -61,6 +61,7 @@ flowchart TB
     merge["merge: rows files and the merge"]
     restore["restore: which lost rows to put back"]
     manifest["manifest: sitesync.json"]
+    data_root["data_root: the --data checkout"]
   end
   subgraph Base["Foundations"]
     json["json: strict reader and writer"]
@@ -81,6 +82,7 @@ flowchart TB
 | `merge` | The format of `data/<collection>.jsonl`, and merging one host's rows of one collection into it, with the removal guard. |
 | `restore` | Deciding, from git's rows and one list read, which rows of one collection to put back on a copy's host, or why to put back none. |
 | `git` | The few questions the core asks `git`, run with an argument list and a cleared environment. |
+| `data_root` | For a site whose manifest says `data`: checking the `--data` folder and its `sitesync-data.json`, the snapshot of both checkouts that a pull compares before it writes and a work order keeps for `resume`, and the write lock a pull holds while it checks and writes. |
 | `record` | A copy's record, `records/<copy>.json`: the fixed keys and their checks. |
 | `site` | A site on disk: `check`, including each `ai` feature's instructions file, and `pull` from a rows file. |
 | `protocol` | The messages between the core and an adapter, and the checks on every answer. |
