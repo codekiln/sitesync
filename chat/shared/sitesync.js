@@ -272,6 +272,28 @@ export function createSitesync(env) {
       return { mode: "none", needs: f.needs, reason: e ? e.reason : "" };
     }
 
+    /** The schema the site's rows follow: the manifest's `schema`, 1 when absent. */
+    get schema() {
+      const n = this.manifest.schema;
+      return Number.isInteger(n) && n > 0 ? n : 1;
+    }
+
+    /**
+     * The row a page stores on its host for `collection`: the fields of
+     * `values` the manifest declares, and `_schema`, the manifest's schema
+     * number, so a pull can tell a row an older page wrote from one in the
+     * current shape. No field can be named `_schema`, so a field named
+     * `schema` keeps its value. The host's adapter stamps the id, the
+     * author and the time; a page never sets them.
+     */
+    storedRow(collection, values = {}) {
+      const fields = this.manifest.collections[collection].fields;
+      const row = {};
+      for (const [k, v] of Object.entries(values)) if (Object.hasOwn(fields, k)) row[k] = v;
+      row._schema = this.schema;
+      return row;
+    }
+
     /** The issue form URL for a `form` collection, with the given fields filled in. */
     formUrl(collection, values = {}) {
       const a = this.access(collection);
