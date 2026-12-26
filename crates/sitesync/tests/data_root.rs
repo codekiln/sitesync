@@ -513,14 +513,31 @@ fn relative_data_root_is_refused() {
 #[test]
 fn data_root_outside_a_git_checkout_is_refused() {
     let t = T::new("root-no-git");
-    let loose = t.cfg.join("loose");
+    // The target folder may itself lie in a checkout, as it does in CI,
+    // where it is inside the repository; then use the system's temporary
+    // folder, which lies in none.
+    let in_a_checkout = |p: &Path| p.ancestors().any(|a| a.join(".git").exists());
+    let mut loose = t.cfg.join("loose");
+    if in_a_checkout(&t.cfg) {
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap();
+        loose = base.join(format!("sitesync-data-root-no-git-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&loose);
+        assert!(
+            !in_a_checkout(&base),
+            "no folder outside a checkout to test with"
+        );
+    }
     fs::create_dir_all(loose.join("data")).unwrap();
     fs::write(
         loose.join("sitesync-data.json"),
         format!(r#"{{"v":1,"id":"{ID}","schema":1}}"#),
     )
     .unwrap();
+    mode(&loose, 0o755);
     let o = t.bare(&["check", "--data", loose.to_str().unwrap()]);
+    if !loose.starts_with(&t.cfg) {
+        let _ = fs::remove_dir_all(&loose);
+    }
     assert_eq!(code(&o), 2, "{}", out(&o));
     assert!(
         out(&o).contains("not inside a git working tree"),
