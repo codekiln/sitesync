@@ -168,8 +168,13 @@ impl T {
     }
 
     /// Write the fake adapter's script; a describe rule is added.
-    fn script(&self, mut rules: Vec<Value>) {
-        rules.push(rule(r#"{"op":"describe"}"#, &[DESCRIBE.to_string()], None));
+    fn script(&self, rules: Vec<Value>) {
+        self.script_describing(DESCRIBE, rules);
+    }
+
+    /// Write the script with `describe` as the adapter's describe answer.
+    fn script_describing(&self, describe: &str, mut rules: Vec<Value>) {
+        rules.push(rule(r#"{"op":"describe"}"#, &[describe.to_string()], None));
         let v = obj(vec![("rules", Value::Arr(rules))]);
         fs::write(self.cfg.join("script.json"), json::to_string(&v)).unwrap();
     }
@@ -444,4 +449,45 @@ fn same_pull_twice_gives_the_same_files() {
     let o = a.pull(tuesday);
     assert_eq!(code(&o), 0, "{}", out(&o));
     assert_eq!(a.data_files(), fb);
+}
+
+#[test]
+fn schema_skip_exits_1_after_writing() {
+    // The manifest is at schema 2. The host returns two rows in the current
+    // shape and one an old page wrote under schema 1: the two are written,
+    // the old one is skipped, and the pull is not a full copy.
+    let t = T::new("schema-skip", &[]);
+    let manifest = MANIFEST.replacen(
+        r#""site": "reading-list","#,
+        r#""site": "reading-list", "schema": 2,"#,
+        1,
+    );
+    fs::write(t.site.join("sitesync.json"), manifest).unwrap();
+    fs::write(t.site.join("sitesync-data.json"), r#"{"schema":2,"v":1}"#).unwrap();
+    t.commit(&[], "schema 2");
+    let current = |id: &str, text: &str| {
+        format!(r#"{{"id":"{id}","schema":2,"fields":{{"book":"dune","text":"{text}"}}}}"#)
+    };
+    let old = r#"{"id":"c9","schema":1,"fields":{"book":"dune","text":"From the old page."}}"#;
+    t.script_describing(
+        &DESCRIBE.replacen(r#""agent":true"#, r#""agent":true,"row_schema":true"#, 1),
+        vec![
+            page(
+                "comments",
+                &[&current("c1", "Good."), old, &current("c2", "Long.")],
+                DONE,
+            ),
+            page("ratings", &[], DONE),
+        ],
+    );
+    let o = t.pull(&[]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    let rows = t.rows("comments");
+    assert_eq!(rows.lines().count(), 2, "{rows}");
+    assert!(!rows.contains("claude:c9"), "{rows}");
+    assert!(
+        out(&o).contains("pull: not a full copy: 1 rows skipped for their schema"),
+        "{}",
+        out(&o)
+    );
 }

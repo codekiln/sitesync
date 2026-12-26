@@ -60,7 +60,7 @@ The workflow is for a data repository: the repository, often private, that holds
 The workflow names every action and every checkout by a commit, asks only to write contents and pull requests, and runs one sync at a time. Each token reaches only the step that uses it:
 
 - The job's token pushes the branch and opens the pull request. git gets it from a credential helper set in that step's environment, and `gh` from `GH_TOKEN`. sitesync starts the adapter and its own `git` with only the environment the adapters file gives, so neither sees the token.
-- The read token checks out the app and signs `gh` in for the Pages adapter, in a home folder under the runner's temporary folder. It is never written to the adapters file or to the runner's own home folder. `mise run ci` in sitesync checks each of these rules against the example, and fails when the file breaks one.
+- The read token checks out the app and signs `gh` in for the Pages adapter, in a home folder of its own under the runner's temporary folder, because the adapter gives `gh` only `PATH` and `HOME`. It is never written to the adapters file or to the runner's own home folder, and the last step removes that home folder even when the run fails. A fine-grained token works for both the checkout and `gh`. `mise run ci` in sitesync checks each of these rules against the example, and fails when the file breaks one.
 
 ## A schedule on your own computer
 

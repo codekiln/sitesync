@@ -92,8 +92,9 @@ jobs:
           cargo build --locked --release -p sitesync -p sitesync-pages
           install -d -m 755 "$RUNNER_TEMP/bin"
           install -m 755 target/release/sitesync target/release/sitesync-pages "$RUNNER_TEMP/bin/"
-      # The adapter's home folder is in the runner's temporary folder, so
-      # the read token's gh login never touches the runner's own.
+      # The Pages adapter gives gh only PATH and HOME, never GH_TOKEN, so the
+      # read token reaches it as a gh login in a home folder of its own,
+      # mode 700, in the runner's temporary folder. The last step removes it.
       - name: Write the adapters file, its home folder and the state folder outside the checkouts
         env:
           APP_READ_TOKEN: ${{ secrets.SITESYNC_APP_READ_TOKEN }}
@@ -137,3 +138,6 @@ jobs:
           SYNC_STATE="$RUNNER_TEMP/sitesync-state" \
           SYNC_ADAPTERS="$RUNNER_TEMP/sitesync-config/adapters.json" \
             sitesync/docs/examples/data-sync.sh
+      - name: Remove the read token's login
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/sitesync-adapter-home"
