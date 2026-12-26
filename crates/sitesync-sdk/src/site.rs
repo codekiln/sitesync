@@ -374,7 +374,11 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
             }
         }
     }
-    check_files(&data, &named, &mut problems);
+    if m.media.is_some() {
+        check_no_files(&data, &mut problems);
+    } else {
+        check_files(&data, &named, &mut problems);
+    }
     let mut features = Vec::new();
     for (name, f) in &m.features {
         if f.ability() == Ability::Ai
@@ -458,6 +462,11 @@ fn check_rows(
         // An image value in the file-name form must name a regular file in
         // `data/files/`; a value in any other form was reported above.
         for (f, field) in &col.fields {
+            // A site with a media store keeps its files there; `media
+            // check` compares the rows with the store.
+            if m.media.is_some() {
+                break;
+            }
             if let (Type::Image { max_bytes }, Some(Value::Str(v))) = (&field.ty, r.get(f))
                 && merge::image_name(v)
             {
@@ -578,6 +587,41 @@ fn check_files(data: &Path, named: &BTreeMap<String, usize>, problems: &mut Vec<
             )),
             Ok(_) => {}
         }
+    }
+}
+
+/// For a site with a media store, report `data/files/` and every entry in
+/// it: such a site keeps no upload in git.
+fn check_no_files(data: &Path, problems: &mut Vec<String>) {
+    let dir = data.join("files");
+    let Ok(md) = fs::symlink_metadata(&dir) else {
+        return;
+    };
+    if !md.is_dir() || md.file_type().is_symlink() {
+        problems.push(format!(
+            "{}: the site keeps its uploads in its media store, so no file belongs here",
+            dir.display()
+        ));
+        return;
+    }
+    let mut names: Vec<String> = match fs::read_dir(&dir) {
+        Ok(list) => list
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(e) => {
+            problems.push(format!("{}: {e}", dir.display()));
+            return;
+        }
+    };
+    names.sort();
+    for n in names {
+        problems.push(format!(
+            "{}/{}: the site keeps its uploads in its media store; move it with sitesync media push --from {} and remove it from git",
+            dir.display(),
+            quoted(&n),
+            dir.display()
+        ));
     }
 }
 
@@ -781,9 +825,9 @@ pub fn pull(site: &Site, p: &PullFrom) -> Result<PullReport, String> {
     };
     // A rows file carries no image bytes, so an image value in it could
     // only name a file without the checks a pull through an adapter makes.
-    if col.has_image() {
+    if col.has_upload() {
         return Err(format!(
-            "{}: has an image field; images arrive only through an adapter, so pull it without a rows file",
+            "{}: has an image or file field; images arrive only through an adapter, and files through an adapter or sitesync media import, so pull it without a rows file",
             quoted(&collection)
         ));
     }

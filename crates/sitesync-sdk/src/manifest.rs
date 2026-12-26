@@ -58,6 +58,56 @@ pub enum Type {
     Image {
         max_bytes: usize,
     },
+    /// A PDF, MP3, MP4 or WAV file a reader uploaded or the owner imported,
+    /// kept only in the site's media store as `<sha256>.<ext>`; `types`
+    /// lists the kinds accepted and `max_bytes` caps the file as sent.
+    File {
+        types: Vec<FileType>,
+        max_bytes: usize,
+    },
+}
+
+/// A kind of file a `file` field accepts, recognized by its leading
+/// signature alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FileType {
+    Pdf,
+    Mp3,
+    Mp4,
+    Wav,
+}
+
+impl FileType {
+    pub const ALL: [FileType; 4] = [FileType::Pdf, FileType::Mp3, FileType::Mp4, FileType::Wav];
+
+    /// The name in the manifest, which is also the file's extension.
+    pub fn name(self) -> &'static str {
+        match self {
+            FileType::Pdf => "pdf",
+            FileType::Mp3 => "mp3",
+            FileType::Mp4 => "mp4",
+            FileType::Wav => "wav",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<FileType> {
+        FileType::ALL.into_iter().find(|t| t.name() == s)
+    }
+}
+
+/// The `max_bytes` a `file` field gets when it names none: 2 MiB.
+pub const FILE_MAX_BYTES_DEFAULT: usize = 2 * 1024 * 1024;
+/// The largest `max_bytes` a `file` field may name: 1 GiB.
+pub const FILE_MAX_BYTES_CAP: usize = 1 << 30;
+/// The largest file a host adapter may carry for a `file` field, whatever
+/// its `max_bytes`: a larger one arrives through `sitesync media import`.
+pub const FILE_ADAPTER_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// Where a site keeps the files its rows name: the store the manifest's
+/// `media` names. Without `media`, a site keeps images in `data/files/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Media {
+    pub store: String,
 }
 
 /// The `max_bytes` an `image` field gets when it names none: 2 MiB.
@@ -87,6 +137,37 @@ impl Collection {
             .iter()
             .any(|(_, f)| matches!(f.ty, Type::Image { .. }))
     }
+
+    /// Whether the collection has an `image` or a `file` field: a field
+    /// whose value names an uploaded file.
+    pub fn has_upload(&self) -> bool {
+        self.fields.iter().any(|(_, f)| f.ty.is_upload())
+    }
+}
+
+impl Type {
+    /// Whether a value of this type names an uploaded file.
+    pub fn is_upload(&self) -> bool {
+        matches!(self, Type::Image { .. } | Type::File { .. })
+    }
+
+    /// The extensions a value of this type may end with; empty for a type
+    /// that names no file.
+    pub fn extensions(&self) -> Vec<&'static str> {
+        match self {
+            Type::Image { .. } => vec!["png", "jpg", "gif", "webp"],
+            Type::File { types, .. } => types.iter().map(|t| t.name()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The most bytes a file of this type may hold, for an upload type.
+    pub fn max_bytes(&self) -> Option<usize> {
+        match self {
+            Type::Image { max_bytes } | Type::File { max_bytes, .. } => Some(*max_bytes),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +176,8 @@ pub struct Manifest {
     pub copies: Vec<String>,
     pub collections: BTreeMap<String, Collection>,
     pub features: BTreeMap<String, Feature>,
+    /// The store that holds the site's uploads, when the manifest names one.
+    pub media: Option<Media>,
 }
 
 /// A host ability a feature needs. The names are fixed here; adding one is
@@ -460,11 +543,22 @@ fn field(v: &Value, at: &str) -> Result<Field, String> {
     let o = obj(
         v,
         at,
-        &["type", "required", "max", "min", "pattern", "max_bytes"],
+        &[
+            "type",
+            "required",
+            "max",
+            "min",
+            "pattern",
+            "max_bytes",
+            "types",
+        ],
     )?;
     let ty_name = string(o.get("type"), &format!("{at}.type"))?;
-    if ty_name != "image" && o.contains_key("max_bytes") {
-        return Err(format!("{at}: max_bytes applies to image fields"));
+    if ty_name != "image" && ty_name != "file" && o.contains_key("max_bytes") {
+        return Err(format!("{at}: max_bytes applies to image and file fields"));
+    }
+    if ty_name != "file" && o.contains_key("types") {
+        return Err(format!("{at}: types applies to file fields"));
     }
     let required = match o.get("required") {
         None => false,
@@ -521,7 +615,59 @@ fn field(v: &Value, at: &str) -> Result<Field, String> {
             };
             Type::Image { max_bytes }
         }
-        t => return Err(format!("{at}.type: {t:?} is not text, int, bool or image")),
+        "file" => {
+            if let Some(k) = ["max", "min", "pattern"]
+                .iter()
+                .find(|k| o.contains_key(**k))
+            {
+                return Err(format!(
+                    "{at}: a file field takes only type, required, types and max_bytes, not {k}"
+                ));
+            }
+            let mut types = Vec::new();
+            match o.get("types") {
+                Some(Value::Arr(a)) if !a.is_empty() => {
+                    for t in a {
+                        let Value::Str(t) = t else {
+                            return Err(format!("{at}.types: holds something other than a name"));
+                        };
+                        match FileType::from_name(t) {
+                            Some(ft) if types.contains(&ft) => {
+                                return Err(format!("{at}.types: {t:?} is listed twice"));
+                            }
+                            Some(ft) => types.push(ft),
+                            None => {
+                                return Err(format!(
+                                    "{at}.types: {:?} is not one of pdf, mp3, mp4 and wav; an image takes an image field",
+                                    t.chars().take(40).collect::<String>()
+                                ));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "{at}.types: expected a list of one or more of pdf, mp3, mp4 and wav"
+                    ));
+                }
+            }
+            types.sort();
+            let max_bytes = match int(o.get("max_bytes"), &format!("{at}.max_bytes"))? {
+                None => FILE_MAX_BYTES_DEFAULT,
+                Some(n) if n >= 1 && n <= FILE_MAX_BYTES_CAP as i64 => n as usize,
+                Some(n) => {
+                    return Err(format!(
+                        "{at}.max_bytes: {n} is outside 1 to {FILE_MAX_BYTES_CAP}"
+                    ));
+                }
+            };
+            Type::File { types, max_bytes }
+        }
+        t => {
+            return Err(format!(
+                "{at}.type: {t:?} is not text, int, bool, image or file"
+            ));
+        }
     };
     Ok(Field { ty, required })
 }
@@ -562,7 +708,7 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
     let top = match obj(
         v,
         "manifest",
-        &["site", "copies", "collections", "features"],
+        &["site", "copies", "collections", "features", "media"],
     ) {
         Ok(o) => o,
         Err(e) => return Err(vec![e]),
@@ -585,6 +731,22 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
         }
         _ => errs.push("copies: expected a non-empty list".into()),
     }
+    let media = match top.get("media") {
+        None => None,
+        Some(v) => match obj(v, "media", &["store"]) {
+            Ok(o) => match name(o.get("store"), "media.store") {
+                Ok(store) => Some(Media { store }),
+                Err(e) => {
+                    errs.push(e);
+                    None
+                }
+            },
+            Err(e) => {
+                errs.push(e);
+                None
+            }
+        },
+    };
     let mut collections = BTreeMap::new();
     let Some(Value::Obj(cols)) = top.get("collections") else {
         errs.push("collections: expected an object".into());
@@ -598,6 +760,18 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
         }
         match collection(cv, &at, &copies) {
             Ok(c) => {
+                // A file field's value names an object only a media store
+                // keeps; without one it would have to enter git.
+                if top.get("media").is_none()
+                    && let Some((f, _)) = c
+                        .fields
+                        .iter()
+                        .find(|(_, f)| matches!(f.ty, Type::File { .. }))
+                {
+                    errs.push(format!(
+                        "{at}.fields.{f}: a file field needs media, a store that keeps its files outside git"
+                    ));
+                }
                 collections.insert(cname.clone(), c);
             }
             Err(mut e) => errs.append(&mut e),
@@ -636,6 +810,7 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
         copies,
         collections,
         features,
+        media,
     };
     for c in &manifest.copies {
         if let Err(e) = manifest.uses(c).check() {
@@ -910,20 +1085,26 @@ fn collection(v: &Value, at: &str, copies: &[String]) -> Result<Collection, Vec<
             _ => {}
         }
     }
-    let image = fields
-        .iter()
-        .find(|(_, f)| matches!(f.ty, Type::Image { .. }))
-        .map(|(n, _)| n.clone());
-    if let Some(img) = &image {
+    let upload = fields.iter().find(|(_, f)| f.ty.is_upload()).map(|(n, f)| {
+        (
+            n.clone(),
+            if matches!(f.ty, Type::Image { .. }) {
+                "image"
+            } else {
+                "file"
+            },
+        )
+    });
+    if let Some((img, what)) = &upload {
         if reach == Reach::HostOnly {
             errs.push(format!(
-                "{at}.fields.{img}: an image field brings files into git, so a collection with reach \"host\" cannot hold one"
+                "{at}.fields.{img}: an {what} field brings files in from the host, so a collection with reach \"host\" cannot hold one"
             ));
         }
         for (host, a) in &on {
             if let Access::Form { .. } = a {
                 errs.push(format!(
-                    "{at}.on.{host}: a form cannot carry the file for image field {img:?}; use write, link or none"
+                    "{at}.on.{host}: a form cannot carry the file for {what} field {img:?}; use write, link or none"
                 ));
             }
         }

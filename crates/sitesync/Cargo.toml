@@ -17,6 +17,13 @@ name = "sitesync-fake-adapter"
 path = "src/bin/sitesync-fake-adapter.rs"
 test = false
 
+# A scripted store program that sitesync's own tests drive; it serves no
+# store.
+[[bin]]
+name = "sitesync-fake-store"
+path = "src/bin/sitesync-fake-store.rs"
+test = false
+
 # Ship only the `sitesync` program in release archives; the other programs
 # in this package exist for its tests.
 [package.metadata.dist]

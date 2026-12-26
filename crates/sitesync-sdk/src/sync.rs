@@ -9,13 +9,16 @@ use crate::agent::{self, Ctx, Loaded, Pending, Resumed, Stop};
 use crate::files;
 use crate::git::{Git, refuse_default_branch};
 use crate::json::{self, Value};
-use crate::manifest::{Access, Collection, Kind, Type};
+use crate::manifest::{Access, Collection, FILE_ADAPTER_MAX_BYTES, Kind, Type};
+use crate::media;
+use crate::merge::upload_name;
 use crate::protocol::{
     self, Answer, MAX_PAGES, MAX_PULL_BYTES, MAX_ROWS, Skipped, kind_name, obj, row_to_input,
 };
 use crate::publish::{self, ApplyReport, Plan, pull_collections, request};
 use crate::record;
 use crate::site::{self, PullReport, Site, quoted};
+use crate::store::{self, Store};
 use crate::text::{printable, strip};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -47,6 +50,10 @@ pub struct AdapterPullReport {
     pub ignored_files: usize,
     /// Files written to `data/files/`.
     pub files_written: usize,
+    /// For a site with a media store: files sent to the store, and files
+    /// newly named by a row and read back from it.
+    pub files_stored: usize,
+    pub files_read_back: usize,
     /// Files removed from `data/files/` because no row names them any more.
     pub files_removed: Vec<String>,
 }
@@ -327,6 +334,12 @@ fn image_inputs(
             Type::Image { max_bytes } => {
                 Some((f.clone(), Value::Int(i64::try_from(max_bytes).ok()?)))
             }
+            // A host adapter carries at most 8 MiB of a `file` field;
+            // a larger file comes in through `media import`.
+            Type::File { max_bytes, .. } => Some((
+                f.clone(),
+                Value::Int(i64::try_from(max_bytes.min(FILE_ADAPTER_MAX_BYTES)).ok()?),
+            )),
             _ => None,
         })
         .collect();
@@ -354,6 +367,13 @@ pub fn pull(
     let site = ctx.site;
     refuse_default_branch(git, p.default_branch, "pull")?;
     site::check_host(&site.manifest, p.copy)?;
+    // A site with a media store needs its store program; without one the
+    // pull stops here, before any adapter or store program starts.
+    let adapters = ctx.adapters;
+    let store_entry = match site.manifest.media {
+        Some(_) => Some(store::entry_for(site, &ctx.site_dir, adapters)?),
+        None => None,
+    };
     publish::refuse_without_files(ctx, p.copy)?;
     let (mut st, mut pend) = match resumed {
         Some((l, pending)) => (
@@ -497,6 +517,43 @@ pub fn pull(
     let resolved = resolve_files(&st);
     let files_dir = site.dir.join("data").join("files");
     let mut candidates: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    // For a site with a media store: the names git's rows hold now, and
+    // the names a pulled row holds already that the store returned with the
+    // hash in their name. Any other name a row holds skips the row.
+    let mut store = match store_entry {
+        Some(e) => Some(Store::new(site, e, ctx.timeout)?),
+        None => None,
+    };
+    let mut known = Known::default();
+    if let Some(store) = store.as_mut() {
+        known.git = media::named(site)?;
+        let bare = bare_names(site, &st, &resolved, &known.git);
+        if !bare.is_empty() {
+            let held: Vec<String> = store.stat(&bare)?.into_iter().collect();
+            if !held.is_empty() {
+                let mdir = media::media_dir(site)?;
+                let dir = store::work_folder(site, "get")?;
+                let present = store.get(&dir, &held);
+                let present = match present {
+                    Ok(p) => p,
+                    Err(e) => {
+                        store::remove_work_folder(&dir);
+                        return Err(Stop::Failed(e));
+                    }
+                };
+                for n in &held {
+                    if present.contains(n)
+                        && files::verify_named(&dir.join(n), n).is_ok()
+                        && std::fs::rename(dir.join(n), mdir.join(n)).is_ok()
+                    {
+                        known.stored.insert(n.clone());
+                    }
+                }
+                store::remove_work_folder(&dir);
+            }
+        }
+    }
+    let media_site = store.is_some();
     let mut prepared = Vec::new();
     for name in &st.names {
         let col = &site.manifest.collections[name];
@@ -514,7 +571,7 @@ pub fn pull(
                 printable(&k.reason)
             ));
         }
-        let have = if col.kind == Kind::Append && col.has_image() {
+        let have = if col.kind == Kind::Append && col.has_upload() {
             copy_host_ids(site, name, p.copy)?
         } else {
             BTreeSet::new()
@@ -532,7 +589,12 @@ pub fn pull(
                 input.push(v); // the merge keeps git's append row
                 continue;
             }
-            match resolve_images(&mut v, col, &resolved, &files_dir, &mut candidates) {
+            let place = if media_site {
+                Place::Store(&known)
+            } else {
+                Place::Git(&files_dir)
+            };
+            match resolve_images(&mut v, col, &resolved, &st.files, place, &mut candidates) {
                 Ok(()) => input.push(v),
                 Err(why) => {
                     skipped.push((format!("{}:{hid}", p.copy), why));
@@ -555,6 +617,29 @@ pub fn pull(
         prepared.push(one);
     }
     let named = site_image_names(site, &prepared)?;
+    if let Some(store) = store.as_mut() {
+        // A row is written only after its file is read back: every file
+        // the merged rows newly name is stored, if the store lacks it, and
+        // read back with the hash in its name before any rows file changes.
+        let newly: Vec<String> = candidates
+            .keys()
+            .filter(|n| named.as_ref().is_some_and(|s| s.contains(*n)) && !known.git.contains(*n))
+            .cloned()
+            .collect();
+        if !newly.is_empty() {
+            let mdir = media::media_dir(site)?;
+            let mut sources = BTreeMap::new();
+            for n in &newly {
+                media::write_into(&mdir, n, &candidates[n])?;
+                sources.insert(n.clone(), mdir.join(n));
+            }
+            report.files_stored = media::ensure_stored(site, store, &newly, &sources)
+                .map_err(|e| format!("{e}; no rows file was written"))?;
+            report.files_read_back = newly.len();
+        }
+        report.reports = site::write_prepared(site, prepared)?;
+        return Ok(report);
+    }
     if prepared.iter().any(site::Prepared::writes) {
         let write: Vec<(String, Vec<u8>)> = candidates
             .into_iter()
@@ -624,15 +709,57 @@ fn resolve_images(
     row: &mut Value,
     col: &Collection,
     resolved: &BTreeMap<String, Result<Resolved, String>>,
-    files_dir: &Path,
+    sent: &BTreeMap<String, Held>,
+    place: Place,
     candidates: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<(), String> {
     let Value::Obj(o) = row else {
         return Ok(());
     };
     for (f, field) in &col.fields {
-        let Type::Image { max_bytes } = field.ty else {
-            continue;
+        let max_bytes = match &field.ty {
+            Type::Image { max_bytes } => *max_bytes,
+            Type::File { types, max_bytes } => {
+                let t = match o.get(f) {
+                    None | Some(Value::Null) => continue,
+                    Some(Value::Str(t)) if t.is_empty() => continue,
+                    Some(Value::Str(t)) => t.clone(),
+                    Some(_) => return Err(format!("{f} is not a file reference")),
+                };
+                let name = match sent.get(&t) {
+                    Some(h) => {
+                        let cap = (*max_bytes).min(FILE_ADAPTER_MAX_BYTES);
+                        if h.bytes.len() > cap {
+                            return Err(format!(
+                                "{f}: the file for {} is {} bytes, more than the {cap} a pull carries for this field; import a larger file with sitesync media import",
+                                printable(&t),
+                                h.bytes.len()
+                            ));
+                        }
+                        let kind = files::check_file_kind(
+                            &h.bytes[..h.bytes.len().min(files::HEAD)],
+                            types,
+                        )
+                        .map_err(|e| {
+                            format!("{f}: the file for {} was refused: {e}", printable(&t))
+                        })?;
+                        let name = format!("{}.{}", files::sha256_hex(&h.bytes), kind.name());
+                        candidates
+                            .entry(name.clone())
+                            .or_insert_with(|| h.bytes.clone());
+                        name
+                    }
+                    None => {
+                        place
+                            .allows(&t, &field.ty)
+                            .map_err(|e| format!("{f}: {e}"))?;
+                        t
+                    }
+                };
+                o.insert(f.clone(), Value::Str(name));
+                continue;
+            }
+            _ => continue,
         };
         let t = match o.get(f) {
             None | Some(Value::Null) => continue,
@@ -660,17 +787,96 @@ fn resolve_images(
                     printable(&t)
                 ));
             }
-            None if files::is_file_name(&t)
-                && std::fs::symlink_metadata(files_dir.join(&t)).is_ok_and(|m| m.is_file()) => {}
-            None => {
-                return Err(format!(
-                    "{f}: the pull carried no file for {}, and it names no file in data/files",
-                    printable(&t)
-                ));
-            }
+            None => place
+                .allows(&t, &field.ty)
+                .map_err(|e| format!("{f}: {e}"))?,
         }
     }
     Ok(())
+}
+
+/// Where a pulled value that already names a file must find it.
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    /// `data/files/`, for a site without a media store.
+    Git(&'a Path),
+    /// A site's media store.
+    Store(&'a Known),
+}
+
+/// The names a pull for a site with a media store accepts as they are.
+#[derive(Default)]
+struct Known {
+    /// Names a row in git already holds.
+    git: BTreeSet<String>,
+    /// Names the store returned in this pull with the hash in their name.
+    stored: BTreeSet<String>,
+}
+
+impl Place<'_> {
+    /// Accept a value that names a file without carrying it.
+    fn allows(&self, t: &str, ty: &Type) -> Result<(), String> {
+        // The merge trims a value before it is stored; compare that form.
+        let t = strip(t);
+        match self {
+            Place::Git(dir) => {
+                if files::is_file_name(t)
+                    && std::fs::symlink_metadata(dir.join(t)).is_ok_and(|m| m.is_file())
+                {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "the pull carried no file for {}, and it names no file in data/files",
+                        printable(t)
+                    ))
+                }
+            }
+            Place::Store(k) => {
+                if upload_name(t, &ty.extensions()) && (k.git.contains(t) || k.stored.contains(t)) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "the pull carried no file for {}, no row in git names it, and the store did not return it",
+                        printable(t)
+                    ))
+                }
+            }
+        }
+    }
+}
+
+/// The values gathered rows hold in an upload field that name a file in
+/// the form the field allows, that the pull carried no file for, and that no
+/// row in git holds: each needs the store to return it.
+fn bare_names(
+    site: &Site,
+    st: &PullState,
+    resolved: &BTreeMap<String, Result<Resolved, String>>,
+    git: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for (name, g) in &st.gathered {
+        let Some(col) = site.manifest.collections.get(name) else {
+            continue;
+        };
+        for row in &g.rows {
+            let Some(Value::Obj(fields)) = key(row, "fields") else {
+                continue;
+            };
+            for (f, field) in &col.fields {
+                if let Some(Value::Str(t)) = fields.get(f) {
+                    let t = strip(t);
+                    if upload_name(t, &field.ty.extensions())
+                        && !resolved.contains_key(t)
+                        && !git.contains(t)
+                    {
+                        out.insert(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// Every file name the site's rows will hold in an `image` field once the
@@ -683,7 +889,7 @@ fn site_image_names(
     let mut named = BTreeSet::new();
     let mut any = false;
     for (name, col) in &site.manifest.collections {
-        if !col.has_image() {
+        if !col.has_upload() {
             continue;
         }
         any = true;
@@ -697,7 +903,7 @@ fn site_image_names(
         };
         for row in rows {
             for (f, field) in &col.fields {
-                if let (Type::Image { .. }, Some(Value::Str(t))) = (&field.ty, row.get(f)) {
+                if let (true, Some(Value::Str(t))) = (field.ty.is_upload(), row.get(f)) {
                     named.insert(t.clone());
                 }
             }
@@ -743,7 +949,7 @@ fn named_refs(site: &Site, st: &PullState) -> BTreeSet<String> {
                 continue;
             };
             for (f, field) in &col.fields {
-                if let (Type::Image { .. }, Some(Value::Str(r))) = (&field.ty, fields.get(f)) {
+                if let (true, Some(Value::Str(r))) = (field.ty.is_upload(), fields.get(f)) {
                     named.insert(r.clone());
                 }
             }
@@ -758,17 +964,25 @@ fn named_refs(site: &Site, st: &PullState) -> BTreeSet<String> {
 fn check_files(site: &Site, st: &PullState, allow_large: bool) -> Result<usize, Stop> {
     let named = named_refs(site, st);
     let ignored = st.files.keys().filter(|r| !named.contains(*r)).count();
-    let dir = site.dir.join("data").join("files");
+    let dir = match site.manifest.media {
+        Some(_) => media::media_dir(site)?,
+        None => site.dir.join("data").join("files"),
+    };
     let mut new = BTreeSet::new();
     let mut new_bytes = 0usize;
     for (r, h) in &st.files {
         if !named.contains(r) || new.contains(&h.sha256) {
             continue;
         }
-        let held = files::rebuild_image(&h.bytes).is_ok_and(|(kind, rebuilt)| {
+        let as_image = files::rebuild_image(&h.bytes).is_ok_and(|(kind, rebuilt)| {
             let file = format!("{}.{}", files::sha256_hex(&rebuilt), kind.extension());
             std::fs::symlink_metadata(dir.join(file)).is_ok_and(|m| m.is_file())
         });
+        let as_file = files::file_kind(&h.bytes[..h.bytes.len().min(files::HEAD)]).is_ok_and(|k| {
+            let file = format!("{}.{}", h.sha256, k.name());
+            std::fs::symlink_metadata(dir.join(file)).is_ok_and(|m| m.is_file())
+        });
+        let held = as_image || as_file;
         if !held {
             new.insert(h.sha256.clone());
             new_bytes += h.bytes.len();
@@ -825,6 +1039,18 @@ pub fn check_adapters(ctx: &mut Ctx) -> Vec<String> {
                 match publish::fit_problems(ctx.site, copy, &d) {
                     Ok(list) => problems.extend(list.into_iter().map(|p| format!("{copy}: {p}"))),
                     Err(e) => problems.push(e),
+                }
+            }
+        }
+    }
+    if m.media.is_some() {
+        match store::entry_for(ctx.site, &ctx.site_dir, ctx.adapters) {
+            Err(e) => problems.push(e),
+            Ok(entry) => {
+                if let Err(e) =
+                    Store::new(ctx.site, entry, ctx.timeout).and_then(|mut s| s.describe())
+                {
+                    problems.push(e);
                 }
             }
         }

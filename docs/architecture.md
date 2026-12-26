@@ -24,7 +24,7 @@ flowchart TB
   Agent --> Hosts
 ```
 
-- **`crates/sitesync`** parses arguments, calls the library and prints. It holds no logic of its own. `src/bin/sitesync-fake-adapter.rs` is an adapter driven by a script file, used only by tests.
+- **`crates/sitesync`** parses arguments, calls the library and prints. It holds no logic of its own; `src/media_cmd.rs` holds the `media` command. `src/bin/sitesync-fake-adapter.rs` is an adapter driven by a script file, and `src/bin/sitesync-fake-store.rs` a store program that keeps objects in a folder; both are used only by tests.
 - **`crates/sitesync-sdk`** does everything else, with the Rust standard library alone.
 - **`crates/sitesync-pages`** is the GitHub Pages adapter. It runs `git` and `gh` itself. `src/branch.rs` publishes to a Pages branch; `src/workflow.rs` serves workflow mode, where the repository's GitHub Actions workflow deploys Pages and the adapter reads what it deployed and waits for it.
 - **`crates/sitesync-claude`** is the Claude artifact adapter. It talks to no host: it answers with tool calls for an agent and reads the results the agent saves.
@@ -45,11 +45,13 @@ flowchart TB
     restore_plan["restore_plan: plan --restore"]
     restore_apply["restore_apply: apply's restore steps"]
     sync["sync: pull through an adapter, check with adapters, resume"]
+    media["media: the verified media folder, media check, fetch, push and import"]
   end
   subgraph Hosts["Talking to adapters"]
     agent["agent: one request, and the agent step"]
     adapter["adapter: the adapters file, starting a program"]
     protocol["protocol: requests and answers"]
+    store["store: a store program's requests and answers"]
     fit["fit: a build against what its host serves"]
   end
   subgraph Site["A site on disk"]
@@ -88,7 +90,9 @@ flowchart TB
 | `publish` | `plan` and `apply`. |
 | `restore_plan` | `plan --restore COPY`: a list read of each collection readers write on the copy, and a restore step for each collection the `restore` module plans. |
 | `restore_apply` | `apply`'s restore steps: checking each step against git, reading the host before and after the write, and sending only the rows the host still lacks. |
-| `sync` | `pull --from COPY` through an adapter, `check --adapters`, and continuing a command after an agent step. |
+| `sync` | `pull --from COPY` through an adapter, `check --adapters`, and continuing a command after an agent step. For a site with a media store, `pull` stores every file the rows newly name and reads it back before it writes a rows file. |
+| `store` | The requests to a store program, `describe`, `stat`, `list`, `put` and `get`, and the checks on every answer and on a `get` folder. No request removes an object. |
+| `media` | The verified media folder, `<state>/media/`, and `media check`, `fetch`, `push` and `import`, each file checked against its name every time it is used. |
 
 ## How the commands flow
 

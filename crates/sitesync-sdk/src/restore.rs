@@ -9,8 +9,8 @@
 
 use crate::digest::{Sha256, hex};
 use crate::json::{self, Value};
-use crate::manifest::{Collection, GIT_ORIGIN, Kind, Reach, Type};
-use crate::merge::{Row, author_id, clean, image_name};
+use crate::manifest::{Collection, Field, GIT_ORIGIN, Kind, Reach};
+use crate::merge::{Row, author_id, clean, upload_name};
 use crate::text::{bad_control, strip};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -151,11 +151,10 @@ fn decide(
         )));
     }
     let by_id: BTreeMap<&str, &Row> = git.iter().map(|r| (s(r, "id"), r)).collect();
-    let images: Vec<&String> = col
+    let images: Vec<&(String, Field)> = col
         .fields
         .iter()
-        .filter(|(_, f)| matches!(f.ty, Type::Image { .. }))
-        .map(|(n, _)| n)
+        .filter(|(_, f)| f.ty.is_upload())
         .collect();
     let mut held: Vec<&Row> = Vec::new();
     for v in &read.rows {
@@ -172,10 +171,10 @@ fn decide(
         let rid = format!("{copy}:{hid}");
         // An upload the host still holds by its ref can't be compared with
         // git's file name without its bytes.
-        for f in &images {
-            if let Some(Value::Str(t)) = row.get(*f)
+        for (f, field) in &images {
+            if let Some(Value::Str(t)) = row.get(f.as_str())
                 && !strip(t).is_empty()
-                && !image_name(strip(t))
+                && !upload_name(strip(t), &field.ty.extensions())
             {
                 return Ok(Decision::Skip(format!(
                     "the host holds {rid} with an upload in {f} that git holds by file name; pull first"

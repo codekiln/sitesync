@@ -113,7 +113,10 @@ fn image_field_with_text_options_is_refused() {
 #[test]
 fn max_bytes_on_a_text_field_is_refused() {
     let e = refused(&photos("git", r#"{"type": "text", "max_bytes": 10}"#, NONE));
-    assert!(e.contains("max_bytes applies to image fields"), "{e}");
+    assert!(
+        e.contains("max_bytes applies to image and file fields"),
+        "{e}"
+    );
 }
 
 #[test]
