@@ -77,12 +77,12 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 
 ## 10. `sitesync-s3`
 
-- [ ] 10.1 Read the documentation of `curl`'s `--aws-sigv4` and of Backblaze B2's S3-compatible interface and application keys, and record in `docs/media-store.md` only what they state: the endpoint and region form, the requests used, how a key is limited to one bucket, and how a bucket keeps versions.
-- [ ] 10.2 Add the crate `crates/sitesync-s3` with the standard library alone and `unsafe_code = "forbid"`; read and check its settings before any connection; verify with `plain_http_endpoint_is_refused`, `missing_key_starts_no_curl`, `bucket_shaped_like_an_option_is_refused` and `describe_needs_no_settings`.
-- [ ] 10.3 Run `curl` with an argument list, the key in a configuration on standard input, no redirects and the configured host only; verify with a stand-in `curl` that records its arguments and input: `key_is_in_no_argument`, `redirect_to_another_host_is_not_followed` and `storage_error_repeating_headers_leaks_no_key`.
-- [ ] 10.4 Answer errors with the request, the object and the status only; verify with `denied_put_repeats_no_response_body`.
-- [ ] 10.5 Serve `stat`, `list`, `put` and `get` under `<prefix><name>`; refuse any other name; leave other objects out of `list`; write a fetched object through a temporary file and a rename; verify with `name_shaped_like_a_path_starts_no_curl`, `foreign_object_under_the_prefix_is_not_listed`, `download_that_stops_halfway_leaves_no_file`, `get_folder_that_is_a_link_is_refused` and `refused_upload_is_not_counted_as_stored`.
-- [ ] 10.6 Confirm `mise run deps:check` lists no package outside the workspace.
+- [x] 10.1 Read the documentation of `curl`'s `--aws-sigv4` and of Backblaze B2's S3-compatible interface and application keys, and record in `docs/media-store.md` only what they state: the endpoint and region form, the requests used, how a key is limited to one bucket, and how a bucket keeps versions.
+- [x] 10.2 Add the crate `crates/sitesync-s3` with the standard library alone and `unsafe_code = "forbid"`; read and check its settings before any connection; verify with `plain_http_endpoint_is_refused`, `missing_key_starts_no_curl`, `bucket_shaped_like_an_option_is_refused` and `describe_needs_no_settings`.
+- [x] 10.3 Run `curl` with an argument list, the key in a configuration on standard input, no redirects and the configured host only; verify with a stand-in `curl` that records its arguments and input: `key_is_in_no_argument`, `redirect_to_another_host_is_not_followed` and `storage_error_repeating_headers_leaks_no_key`.
+- [x] 10.4 Answer errors with the request, the object and the status only; verify with `denied_put_repeats_no_response_body`.
+- [x] 10.5 Serve `stat`, `list`, `put` and `get` under `<prefix><name>`; refuse any other name; leave other objects out of `list`; write a fetched object through a temporary file and a rename; verify with `name_shaped_like_a_path_starts_no_curl`, `foreign_object_under_the_prefix_is_not_listed`, `download_that_stops_halfway_leaves_no_file`, `get_folder_that_is_a_link_is_refused` and `refused_upload_is_not_counted_as_stored`.
+- [x] 10.6 Confirm `mise run deps:check` lists no package outside the workspace.
 
 ## 11. Scheduled sync
 
