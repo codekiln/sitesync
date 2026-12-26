@@ -222,6 +222,11 @@ pub fn page(
                     .collect(),
             ),
         );
+        // The optional `schema` column: a positive integer, and none for a
+        // table without the column, a null or anything else.
+        if let Some(n @ Value::Int(1..)) = r.get("schema") {
+            row.insert("schema".to_string(), n.clone());
+        }
         row.insert("fields".to_string(), Value::Obj(fields));
         p.rows.push(Value::Obj(row));
     }
@@ -388,6 +393,50 @@ mod tests {
         assert_eq!(name(&p.rows[1]), None);
         // 100 letters of 3 bytes each: the limit counts characters.
         assert_eq!(name(&p.rows[2]), Some(Value::Str(at)));
+    }
+
+    #[test]
+    fn table_without_schema_column_sends_none() {
+        let o = result(
+            &row("messages", "m1", "u_a", r#"{"text":"Hi"}"#),
+            0,
+            1,
+            false,
+        );
+        let p = page(&o, P, "DB", "rows", 0, "messages").unwrap();
+        let Value::Obj(r) = &p.rows[0] else { panic!() };
+        assert!(!r.contains_key("schema"));
+        // With the column: a positive integer is sent, anything else is not.
+        let with = |id: &str, schema: Value| {
+            let Value::Obj(mut o) =
+                json::parse(&row("messages", id, "u_a", r#"{"text":"t"}"#), json::LIMITS).unwrap()
+            else {
+                panic!()
+            };
+            o.insert("schema".into(), schema);
+            json::to_string(&Value::Obj(o))
+        };
+        let o = result(
+            &[
+                with("m1", Value::Int(2)),
+                with("m2", Value::Null),
+                with("m3", Value::Str("2".into())),
+                with("m4", Value::Int(0)),
+            ]
+            .join(","),
+            0,
+            4,
+            false,
+        );
+        let p = page(&o, P, "DB", "rows", 0, "messages").unwrap();
+        let schema = |r: &Value| match r {
+            Value::Obj(o) => o.get("schema").cloned(),
+            _ => None,
+        };
+        assert_eq!(schema(&p.rows[0]), Some(Value::Int(2)));
+        for r in &p.rows[1..] {
+            assert_eq!(schema(r), None);
+        }
     }
 
     #[test]

@@ -48,7 +48,7 @@ fn failed(e: &str) -> String {
 
 /// The answer to `describe`.
 pub fn describe() -> String {
-    r#"{"ok":true,"versions":[1],"publish":"files","access":["form"],"agent":false,"abilities":[]}"#
+    r#"{"ok":true,"versions":[1],"publish":"files","access":["form"],"agent":false,"abilities":[],"row_schema":true}"#
         .to_string()
 }
 

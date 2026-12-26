@@ -540,3 +540,17 @@ test("a row time becomes a time element, and an unreadable one shows nothing", (
   assert.equal(timeElement("", doc), null);
   assert.equal(timeElement(undefined, doc), null);
 });
+
+// ---------- rows a page stores ----------
+
+test("written_row_carries_the_schema", async () => {
+  const { site } = await open({ manifest: { ...COACH, schema: 2 } });
+  assert.equal(site.schema, 2);
+  assert.deepEqual(site.storedRow("tips", { text: "Ask twice.", schema: 9, author_id: "someone", host: "git" }), {
+    text: "Ask twice.",
+    schema: 2,
+  });
+  const { site: plain } = await open({});
+  assert.equal(plain.schema, 1);
+  assert.deepEqual(plain.storedRow("tips", { text: "hi" }), { text: "hi", schema: 1 });
+});

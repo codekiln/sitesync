@@ -63,7 +63,7 @@ pub fn describe() -> String {
         .map(|t| format!("\"{t}\""))
         .collect();
     format!(
-        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"files":{},"bytes":{},"file_bytes":{},"types":[{}]}},"paths":"exact","abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true,"status_build":true,"restore":true}}"#,
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"files":{},"bytes":{},"file_bytes":{},"types":[{}]}},"paths":"exact","abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true,"status_build":true,"restore":true,"row_schema":true}}"#,
         artifact::MAX_FILES,
         artifact::MAX_TOTAL_BYTES,
         artifact::MAX_FILE_BYTES,

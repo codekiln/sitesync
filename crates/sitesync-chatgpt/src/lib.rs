@@ -47,7 +47,7 @@ pub const WRITE_TOOLS: [&str; 5] = [
 /// The answer to `describe`.
 pub fn describe() -> String {
     format!(
-        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai"],"checks_from":true}}"#,
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"bytes":{}}},"abilities":["ai"],"checks_from":true,"row_schema":true}}"#,
         sitesync_sdk::digest::MAX_BYTES
     )
 }
