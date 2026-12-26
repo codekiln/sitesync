@@ -181,3 +181,87 @@ fn skipped_state_row_keeps_git_row_and_is_not_counted_as_removed() {
     // Without the skipped ids, the same empty read is refused.
     assert!(merge::merge_keeping(existing(), &[], &pull, &keep(&[])).is_err());
 }
+
+fn state_manifest() -> Manifest {
+    let text = r#"{"site":"t","copies":["claude","chatgpt"],"collections":{"marks":{"kind":"state","reach":"git","fields":{"mark":{"type":"text","max":40}},"on":{"claude":"write","chatgpt":"write"}}}}"#;
+    manifest::parse(&json::parse(text, json::LIMITS).unwrap()).unwrap()
+}
+
+const TOMBSTONE: &str = r#"{"host":"claude","host_id":"r1-m2","id":"claude:r1-m2","removed":true}"#;
+
+/// The requirement "A tombstoned row never comes back": a host that still
+/// holds a removed row cannot add it back, and the pull counts it.
+#[test]
+fn host_row_with_a_tombstone_is_not_added() {
+    let m = manifest(r#"{"message":{"type":"text","max":200}}"#);
+    let col = &m.collections["notes"];
+    let existing = merge::read_rows(&format!("{TOMBSTONE}\n")).unwrap();
+    let input = [
+        json::parse(r#"{"id":"r1-m2","message":"erase me"}"#, json::LIMITS).unwrap(),
+        json::parse(r#"{"id":"r1-m3","message":"keep me"}"#, json::LIMITS).unwrap(),
+    ];
+    let pull = merge::Pull {
+        col,
+        host: "claude",
+        complete: true,
+        allow_removal: false,
+    };
+    let out = merge::merge(existing, &input, &pull).unwrap();
+    assert_eq!(out.left_out, vec!["claude:r1-m2".to_string()]);
+    assert_eq!(out.new, vec!["claude:r1-m3".to_string()]);
+    let written = merge::write_rows(&out.rows);
+    assert!(written.contains(TOMBSTONE), "{written}");
+    assert!(!written.contains("erase me"), "{written}");
+}
+
+/// A complete read of a state collection that no longer holds a
+/// tombstoned row keeps the tombstone, and the removal guard does not count
+/// it as a row the read removes.
+#[test]
+fn state_read_keeps_the_tombstone() {
+    let m = state_manifest();
+    let col = &m.collections["marks"];
+    let keep = r#"{"host":"claude","host_id":"r1-m1","id":"claude:r1-m1","mark":"a"}"#;
+    let existing = merge::read_rows(&format!("{keep}\n{TOMBSTONE}\n")).unwrap();
+    let input = [json::parse(r#"{"id":"r1-m1","mark":"a"}"#, json::LIMITS).unwrap()];
+    let pull = merge::Pull {
+        col,
+        host: "claude",
+        complete: true,
+        allow_removal: false,
+    };
+    let out = merge::merge(existing, &input, &pull).unwrap();
+    assert!(out.removed.is_empty(), "{:?}", out.removed);
+    assert_eq!(
+        merge::write_rows(&out.rows),
+        format!("{keep}\n{TOMBSTONE}\n")
+    );
+}
+
+/// An empty read of a host whose only row in git is a tombstone removes
+/// nothing and does not trip the removal guard.
+#[test]
+fn empty_state_read_keeps_a_lone_tombstone() {
+    let m = state_manifest();
+    let col = &m.collections["marks"];
+    let existing = merge::read_rows(&format!("{TOMBSTONE}\n")).unwrap();
+    let pull = merge::Pull {
+        col,
+        host: "claude",
+        complete: true,
+        allow_removal: false,
+    };
+    let out = merge::merge(existing, &[], &pull).unwrap();
+    assert!(out.removed.is_empty());
+    assert_eq!(merge::write_rows(&out.rows), format!("{TOMBSTONE}\n"));
+}
+
+#[test]
+fn a_field_named_removed_is_refused() {
+    let text = r#"{"site":"t","copies":["claude"],"collections":{"notes":{"kind":"append","reach":"git","fields":{"removed":{"type":"bool"}},"on":{"claude":"write"}}}}"#;
+    let errs = manifest::parse(&json::parse(text, json::LIMITS).unwrap()).unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.contains("marks a removed row")),
+        "{errs:?}"
+    );
+}

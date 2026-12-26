@@ -417,3 +417,66 @@ fn restore_keys_differ_between_collections_of_an_empty_host() {
     c.rows[0].insert("message".into(), Value::Str("edited".into()));
     assert_ne!(a.key(), c.key());
 }
+
+fn tombstone(host: &str, hid: &str) -> String {
+    format!(r#"{{"host":"{host}","host_id":"{hid}","id":"{host}:{hid}","removed":true}}"#)
+}
+
+/// The requirement "A tombstoned row never comes back": git holds 3
+/// messages and a tombstone for a fourth, the host holds none, and the plan
+/// holds the 3 rows and not the fourth.
+#[test]
+fn restore_never_sends_a_removed_row() {
+    let git = rows(&[
+        &msg("claude", "r1-m1", "r1"),
+        &tombstone("claude", "r1-m2"),
+        &msg("claude", "r2-m1", "r2"),
+        &msg("claude", "r3-m1", "r3"),
+    ]);
+    let p = planned(plan(&git, "messages", "claude", &read(vec![], &[])));
+    assert_eq!(
+        ids(&p),
+        vec!["claude:r1-m1", "claude:r2-m1", "claude:r3-m1"]
+    );
+    assert_eq!(p.no_author, 0);
+}
+
+/// A host row whose id has a tombstone counts as a row git holds, so it
+/// stops neither the restore of the other rows nor, in a state
+/// collection, the rule that the host holds none.
+#[test]
+fn tombstone_does_not_stop_the_restore_of_other_rows() {
+    let git = rows(&[
+        &msg("claude", "r1-m1", "r1"),
+        &tombstone("claude", "r2-m9"),
+        &msg("claude", "r3-m1", "r3"),
+    ]);
+    // The host still holds the removed row, with no list line for its author.
+    let p = planned(plan(
+        &git,
+        "messages",
+        "claude",
+        &read(vec![host_msg("r2-m9", "r2")], &[]),
+    ));
+    assert_eq!(ids(&p), vec!["claude:r1-m1", "claude:r3-m1"]);
+    assert_eq!(p.held, vec!["claude:r2-m9".to_string()]);
+
+    let reaction = |hid: &str, author: &str| {
+        format!(
+            r#"{{"author_id":"{author}","emoji":"+1","host":"claude","host_id":"{hid}","id":"claude:{hid}","message_id":"git:m1"}}"#
+        )
+    };
+    let git = rows(&[&reaction("r1-x1", "r1"), &tombstone("claude", "r2-x1")]);
+    let host_row = json::parse(
+        r#"{"id":"r2-x1","author_id":"r2","emoji":"+1","message_id":"git:m1"}"#,
+        json::LIMITS,
+    )
+    .unwrap();
+    let p = planned(plan(
+        &git,
+        "reactions",
+        "claude",
+        &read(vec![host_row], &[]),
+    ));
+    assert_eq!(ids(&p), vec!["claude:r1-x1"]);
+}

@@ -776,3 +776,106 @@ fn list_request_goes_only_to_an_adapter_that_says_restore() {
     let e = check_list_request(&with_have, &describe(true)).unwrap_err();
     assert!(e.contains("no have"), "{e}");
 }
+
+fn describe(extra: &str) -> sitesync_sdk::protocol::Describe {
+    let line = format!(
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":false{extra}}}"#
+    );
+    match read(Op::Describe, &[&line]).unwrap() {
+        Answer::Describe(d) => d,
+        a => panic!("{a:?}"),
+    }
+}
+
+#[test]
+fn row_schema_that_is_text_is_refused() {
+    for bad in [r#""2""#, "0", "-1", "null", "true"] {
+        let row = format!(r#"{{"row":{{"id":"r1-m1","schema":{bad},"fields":{{}}}}}}"#);
+        let e = read(
+            Op::Pull,
+            &[&row, r#"{"ok":true,"cursor":null,"complete":true}"#],
+        )
+        .unwrap_err();
+        assert!(e.contains("schema is not a positive integer"), "{bad}: {e}");
+    }
+    let e = read(
+        Op::Describe,
+        &[r#"{"ok":true,"versions":[1],"publish":"files","access":[],"agent":false,"row_schema":"yes"}"#],
+    )
+    .unwrap_err();
+    assert!(e.contains("row_schema is not true or false"), "{e}");
+}
+
+#[test]
+fn schema_from_an_adapter_without_row_schema_is_refused() {
+    let p = page(&[
+        r#"{"row":{"id":"r1-m1","schema":2,"fields":{}}}"#,
+        r#"{"ok":true,"cursor":null,"complete":true}"#,
+    ]);
+    let e = sitesync_sdk::protocol::check_row_schema(&p, &describe("")).unwrap_err();
+    assert!(e.contains("does not say row_schema"), "{e}");
+    let with = describe(r#","row_schema":true"#);
+    assert!(with.row_schema);
+    sitesync_sdk::protocol::check_row_schema(&p, &with).unwrap();
+    // A row without schema passes either way.
+    let plain = page(&[
+        r#"{"row":{"id":"r1-m1","fields":{}}}"#,
+        r#"{"ok":true,"cursor":null,"complete":true}"#,
+    ]);
+    sitesync_sdk::protocol::check_row_schema(&plain, &describe("")).unwrap();
+}
+
+#[test]
+fn schema_zero_is_refused() {
+    let base = r#""copies":["claude"],"collections":{"n":{"kind":"append","reach":"git","fields":{"m":{"type":"text"}},"on":{"claude":"write"}}}"#;
+    for bad in ["0", r#""2""#, "-3", "1.5", "true"] {
+        let text = format!(r#"{{"site":"t","schema":{bad},{base}}}"#);
+        let Ok(v) = json::parse(&text, json::LIMITS) else {
+            continue; // the reader already refuses a fraction
+        };
+        let errs = manifest::parse(&v).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("schema: expected a positive integer")),
+            "{bad}: {errs:?}"
+        );
+    }
+    let m =
+        manifest::parse(&json::parse(&format!(r#"{{"site":"t",{base}}}"#), json::LIMITS).unwrap())
+            .unwrap();
+    assert_eq!(m.schema, 1);
+    let m = manifest::parse(
+        &json::parse(
+            &format!(r#"{{"site":"t","schema":3,{base}}}"#),
+            json::LIMITS,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(m.schema, 3);
+}
+
+#[test]
+fn rev_shaped_like_an_option_is_refused() {
+    use sitesync_sdk::git::{Git, valid_rev};
+    for bad in [
+        "--output=/tmp/x",
+        "-p",
+        "",
+        "HEAD:secret",
+        "HEAD~1 HEAD",
+        "a\nb",
+    ] {
+        assert!(!valid_rev(bad), "{bad:?}");
+    }
+    for good in ["HEAD", "HEAD~1", "main", "abc123", "origin/main"] {
+        assert!(valid_rev(good), "{good:?}");
+    }
+    // git never runs for a refused rev: this folder is not a checkout.
+    let g = Git::new(
+        std::path::Path::new("/nonexistent-sitesync"),
+        Default::default(),
+    );
+    let e = g.commit_at("--upload-pack=touch /tmp/x").unwrap_err();
+    assert!(e.contains("not a revision"), "{e}");
+}
