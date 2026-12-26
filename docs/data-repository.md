@@ -86,3 +86,144 @@ A private collection's rows are not read.
 ### A build of your own
 
 sitesync does not run your build and cannot stop it from opening a folder. If your site has its own build, give it the export folder as its only data input, and run it where the data root is absent, such as a CI job that receives only the export.
+
+## Back up and restore
+
+A backup is one plain folder that holds a site's rows and every upload they name. It needs neither the data repository's remote nor the media store, so the site can be put back when both are gone. sitesync checks a backup before anyone relies on it, and puts a site back from it with the same row ids.
+
+The commands below use made-up paths: the site in `site/recipes`, its data root in `~/src/recipes-data/recipes`, its state folder in `~/.local/state/sitesync/recipes`, and the adapters file in `~/.config/sitesync/adapters.json`, which sitesync finds without a flag.
+
+### Write a backup
+
+Bring every upload into the verified media folder, then write the backup into a folder that does not exist yet, outside both checkouts:
+
+```sh
+sitesync media fetch site/recipes \
+  --data ~/src/recipes-data/recipes --state ~/.local/state/sitesync/recipes
+sitesync backup site/recipes --out ~/backups/recipes-1 \
+  --data ~/src/recipes-data/recipes --state ~/.local/state/sitesync/recipes
+```
+
+The backup folder holds:
+
+| Path | What it holds |
+| --- | --- |
+| `sitesync-data.json` | The data root's file, as committed. |
+| `data/<collection>.jsonl` | Each rows file, as committed, tombstones included. |
+| `media/<sha256>.<ext>` | Every upload a row names, published or private, for a site with a [media store](media-store.md). |
+| `data/files/<sha256>.<ext>` | Every upload a row names, for a site without a media store. |
+
+The folder and its files are readable only by their owner, because they hold private rows. The backup holds no time, no credential and no file of the state folder, so the same data commit always gives the same folder.
+
+`backup --out` writes nothing and exits 1 when the data root fails `sitesync check`, or when an upload a row names is missing from the verified media folder or does not hash to its name; run `media fetch` and try again. It exits 2 when the folder exists, lies inside either checkout, or when the data checkout has uncommitted changes to its rows.
+
+### Check a backup
+
+Check a backup before you rely on it, such as after copying it to other storage and back:
+
+```sh
+sitesync backup site/recipes --verify ~/backups/recipes-1
+```
+
+`--verify` needs only the site folder and the backup. It reads the backup and writes nothing. It exits 1, and names what it found, for a data id that differs from the manifest's, a row that breaks the manifest, a named upload that is missing or whose content does not hash to its name, an entry that is a link or not a regular file, and a file no row names.
+
+### Restore from a backup
+
+To put a site back when its data checkout, its media store and its copy's host are all lost:
+
+1. Check the backup with `sitesync backup site/recipes --verify ~/backups/recipes-1`.
+
+2. Make a data checkout, such as a clone of a new, empty repository, and a branch in it:
+
+   ```sh
+   git -C ~/src/recipes-data switch -c restore
+   ```
+
+3. Copy the backup's `sitesync-data.json` and `data/` into the data root, commit, and check:
+
+   ```sh
+   mkdir ~/src/recipes-data/recipes
+   cp ~/backups/recipes-1/sitesync-data.json ~/src/recipes-data/recipes/
+   cp -R ~/backups/recipes-1/data ~/src/recipes-data/recipes/
+   git -C ~/src/recipes-data add recipes
+   git -C ~/src/recipes-data commit -m "restore rows from a backup"
+   sitesync check site/recipes --data ~/src/recipes-data/recipes
+   ```
+
+4. Fill the store from the backup. `media push` checks each file against its name and its type's rules, sends it, and reads it back:
+
+   ```sh
+   sitesync media push site/recipes --from ~/backups/recipes-1/media \
+     --data ~/src/recipes-data/recipes --state ~/.local/state/sitesync/recipes
+   ```
+
+5. Merge the branch into the data repository's default branch. Publish the copy again, then put its readers' rows back on its host with `plan --restore` and `apply`, as [Restore a copy's rows](adapters.md#restore-a-copys-rows) describes:
+
+   ```sh
+   sitesync plan site/recipes --restore claude \
+     --data ~/src/recipes-data/recipes --state ~/.local/state/sitesync/recipes
+   sitesync apply ~/.local/state/sitesync/recipes/plan.json \
+     --data ~/src/recipes-data/recipes --state ~/.local/state/sitesync/recipes
+   ```
+
+   `plan` and `apply` need the data checkout on its default branch, which sitesync reads from `refs/remotes/origin/HEAD`. In a checkout without one, such as a new repository with no remote yet, add `--data-default-branch main` to each command.
+
+6. Confirm that nothing is left to do: `sitesync media check` reports no file missing, `sitesync media fetch --fresh` reports none failed, a second `plan --restore` has no step, and a `pull` on a branch of the data checkout changes no rows file. A new `sitesync backup --out` holds the same files as the backup you started from.
+
+Every row keeps its id, because ids come from the rows files. A row with a tombstone stays removed: `pull` and `plan --restore` never bring it back.
+
+The test `site_is_restored_from_a_backup_into_empty_targets` in `crates/sitesync/tests/backup.rs` runs these steps with made-up rows, a fake store and a fake host, after deleting the original data checkout, store and state folder. Run it with `cargo test -p sitesync --test backup`. `mise run drill:backup` installs sitesync into a folder of its own under `~/.cache/sitesync/` and runs the same tests against that copy.
+
+## Recovery
+
+Each loss below is repaired with commands sitesync already has, and every row keeps its id.
+
+| What was lost | What remains | How it comes back |
+| --- | --- | --- |
+| The data checkout | The data repository's remote, or another clone | `git clone`, then `sitesync check --data DIR` |
+| The bucket, or objects in it | A copy of the verified media folder, or a second store | `sitesync media push --from DIR`, then `sitesync media check` |
+| An object's content | The verified media folder, and the object's earlier version | `sitesync media push --repair`; see [Recover an object](media-store.md#recover-an-object) |
+| The data repository and the bucket | A backup folder | [Restore from a backup](#restore-from-a-backup) |
+| A host's rows | The data repository | `sitesync plan --restore COPY` and `apply`, for an adapter that restores |
+| The verified media folder | The store | `sitesync media fetch` |
+
+## What each host can give back
+
+A backup holds only what reached the data repository, so pull a copy's rows while its host still holds them. Hosts differ in what they give back:
+
+- **A Claude artifact** gives back every row and upload a pull reads, and its rows can be restored with `plan --restore`.
+- **A ChatGPT Site** is read 25 rows at a time, with no snapshot across pages, and the Sites plugin reads at most 10,025 rows of a table. A `state` collection is replaced only when the whole table fits in one page. The plugin has no tool that writes a row or exports a file, so no row can be restored to a ChatGPT Site and no upload can be pulled from one. [The ChatGPT Sites adapter](adapters.md) describes the reads.
+- **GitHub Pages** serves no rows of its own; rows sent through its issue forms are pulled from the issues.
+
+## Move an existing site into a data repository
+
+To move a site's rows:
+
+1. Create the data repository and, in it, a data root folder holding `sitesync-data.json` with a new id: `{"v": 1, "id": "k7q2m9x4c1v8b3n6", "schema": 1}`, with an id of your own.
+2. Move the site's `data/*.jsonl` files into the data root's `data/` unchanged, and commit.
+3. Add `"data": {"id": "k7q2m9x4c1v8b3n6"}` to the manifest and remove `data/` from the site folder.
+4. Run `sitesync check site/recipes --data ~/src/recipes-data/recipes`. The rows keep their ids, and the next pull writes no change for rows the host still holds.
+
+To move its images into a media store, add `"media": {"store": "photos"}` to the manifest and a `stores` entry to the adapters file, as [The media store](media-store.md) describes, then:
+
+```sh
+sitesync media push site/recipes --from ~/src/recipes-data/recipes/data/files \
+  --data ~/src/recipes-data/recipes --state ~/.local/state/sitesync/recipes
+sitesync media check site/recipes \
+  --data ~/src/recipes-data/recipes --state ~/.local/state/sitesync/recipes
+```
+
+Then remove `data/files/` in a commit. Git history keeps the old files; rewriting history to drop them is your choice.
+
+To go back, remove the manifest keys and move the files back. Rows and upload values are the same in both layouts.
+
+## Install a sitesync that has `backup`
+
+No published release holds `sitesync backup` yet. Until one does, install the program from a checkout of this repository into a folder of your own, and check that it has the command:
+
+```sh
+cargo install --locked --path crates/sitesync --root ~/.local/sitesync
+~/.local/sitesync/bin/sitesync help backup
+```
+
+`cargo install` also installs the test programs `sitesync-fake-adapter` and `sitesync-fake-store` beside it; they serve no host or store. Once a release holds the command, pin it as [Install a release with mise](releases.md#install-a-release-with-mise) describes, and check the download as [Download and check an archive](releases.md#download-and-check-an-archive) describes.
