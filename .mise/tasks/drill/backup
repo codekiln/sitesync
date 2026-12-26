@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#MISE description="Install sitesync into a new folder of its own and run the backup and restore drill against that copy"
+set -euo pipefail
+# The drill uses made-up repositories, the fake adapter and the fake store;
+# it reaches no account and no network. Each run installs into a new folder
+# that mktemp creates under the user's cache folder, so it never replaces or
+# removes a program that is already installed anywhere, and it takes no
+# folder from the environment beyond the cache folder itself.
+base="${XDG_CACHE_HOME:-$HOME/.cache}/sitesync"
+case "$base" in
+  /*) ;;
+  *) echo "drill:backup: $base is not an absolute folder" >&2; exit 2 ;;
+esac
+mkdir -p "$base"
+before=$(cd "$base" && find . -mindepth 1 -maxdepth 1 -print | LC_ALL=C sort)
+root=$(mktemp -d "$base/drill-backup.XXXXXX")
+# A new, empty folder, so the install replaces nothing and needs no --force.
+cargo install --quiet --locked --path crates/sitesync \
+  --bin sitesync --bin sitesync-fake-adapter --bin sitesync-fake-store \
+  --root "$root" --target-dir "$root/build"
+"$root/bin/sitesync" --version
+SITESYNC_DRILL_BIN_DIR="$root/bin" cargo test --locked -p sitesync --test backup
+# Everything else in the cache folder is as it was.
+after=$(cd "$base" && find . -mindepth 1 -maxdepth 1 -print | LC_ALL=C sort | grep -vxF "./$(basename "$root")" || true)
+if [[ "$before" != "$after" ]]; then
+  echo "drill:backup: the cache folder $base changed outside $root" >&2
+  diff <(echo "$before") <(echo "$after") >&2 || true
+  exit 1
+fi
+echo "drill:backup: passed against $root/bin/sitesync"
+echo "drill:backup: the install stays in $root; remove it when you no longer need it"

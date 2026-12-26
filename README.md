@@ -67,6 +67,8 @@ sitesync reaches each host through an adapter: a separate program that publishes
 - [Make your own copy](docs/make-your-own-copy.md): publish the demos to your own accounts and run the live test there.
 - [The manifest](docs/manifest.md): every key a manifest may hold.
 - [Rows in git](docs/rows.md): the format of saved submissions and how `pull` merges them.
+- [A data repository](docs/data-repository.md): keep submissions in a private repository of their own, back them up to one folder and restore a site from it.
+- [The media store](docs/media-store.md): keep uploaded files in object storage instead of git.
 - [Host abilities](docs/abilities.md): let a page ask its host for a model, speech, dictation, uploads, presence or connectors, and see what each host offers and who pays.
 - [Security](docs/security.md): what sitesync refuses, and why it uses no third-party Rust packages.
 - [Architecture](docs/architecture.md): the crates and how each command flows through them, for contributors.
@@ -82,6 +84,8 @@ sitesync reaches each host through an adapter: a separate program that publishes
 | ChatGPT Site | Live: the demos, published to Sites through Codex | Live read of a Site's rows; the live test's rows come from the Site's database migration, because no Sites tool writes rows. The demo pages cannot yet save a submission to a Site |
 
 Host abilities, such as asking a model or reading text aloud, are tested against stand-ins only; [Host abilities](docs/abilities.md) lists what each host offers. Keeping uploaded images in git and restoring a copy's lost submissions to its host work in sitesync, but no shipped adapter sends images or restores yet ([#7](https://github.com/codekiln/sitesync/issues/7)); [Restore a copy's rows](docs/adapters.md#restore-a-copys-rows) describes the commands.
+
+A data repository, a media store and `sitesync backup` are tested against stand-ins only: a fake store program and a fake host. A test deletes a made-up site's data checkout, store and host, then restores the site from its backup folder alone. The store program for S3-compatible storage, `sitesync-s3`, has not been run against a live service.
 
 The design behind sitesync is the report [A Rust CLI to publish and sync database-backed sites across ChatGPT Sites, Claude Artifacts and GitHub Pages](https://codekiln.github.io/logseq-encode-garden/ChatGPT/Sites/Report/26/12/A-Rust-CLI-to-Publish-and-Sync-Database-Backed-Sites-Across-ChatGPT-Sites-Claude-Artifacts-and-GitHub-Pages/).
 

@@ -27,6 +27,19 @@ A reader can upload a picture for an `image` field. The picture becomes a file i
 
 A row holds only the file's name, never a path or an address. [Rows in git](rows.md#image-values) describes the value, and [Manifest](manifest.md#an-image-field) describes the field.
 
+## Uploads in a media store
+
+A site with `media` keeps its uploads in a store, and a store program, not sitesync, holds the storage key. [The media store](media-store.md) describes the setup.
+
+- **The key stays out of sitesync.** sitesync refuses a `stores` entry whose `env` holds a name containing `KEY`, `SECRET`, `TOKEN` or `PASSWORD`. The key enters only through a launcher script the entry names as its program, which reads it from your secrets tool. A key under another name would pass this rule, so give it only through the launcher.
+- **Content is proved by reading it back.** sitesync trusts a stored file only after it fetched the file and found the hash in its name. A size, a checksum or any other answer from the store is not proof.
+- **No removal.** No request sitesync sends removes or renames an object, so the key needs no right to delete. To erase a file a reader asked to have removed, delete the object and its earlier versions in the storage provider's console.
+- **`file` fields keep what their author left in them.** sitesync accepts a PDF, MP3, MP4 or WAV file by its leading bytes and stores it as sent, because it cannot rebuild these types. A PDF can hold its author's name, and a video its location. A `file` field refuses an image, so an image reaches a site only through the image checks above.
+
+## A backup folder
+
+`sitesync backup --out` writes every row, private ones included, and every upload into one folder, readable only by its owner. sitesync refuses to write it inside the site's or the data repository's checkout. Keep the folder, and the SHA256SUMS list that [Back up and restore](data-repository.md#back-up-and-restore) asks you to keep beside it, where only you can read them. The folder holds no credential and no file of the state folder.
+
 ## No crates
 
 The SDK and the CLI use the Rust standard library and nothing else. A crate that a build pulls in runs with the developer's rights at build time, through build scripts and procedural macros, and with the user's rights at run time. With no crates, the code that reads and writes the git record of reader data has no such path.

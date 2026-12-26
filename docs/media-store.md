@@ -5,7 +5,73 @@ A site whose manifest has `media` keeps readers' uploads in object storage inste
 **What has been tested so far:**
 
 - `sitesync-s3` has been tested only against a stand-in for `curl` and a local test server that checks each request's signature. It has not been run against Backblaze B2 or any other live service. The B2 profile below comes from Backblaze's documentation, listed under [Sources](#sources), and has not been tried on a real bucket.
-- The sitesync side of the media store is still being built: the manifest's `media` key, the `stores` entry in the adapters file, and the `sitesync media` commands this guide names. Until that work is merged, sitesync does not start a store program.
+- The sitesync side, the manifest's `media` key, the `stores` entry, `pull` with a store, the `sitesync media` commands and `sitesync backup`, is tested against a fake store program that keeps objects in a folder, including a restore from a backup into an empty store. It has not been run with `sitesync-s3` against a live service.
+
+## Keep a site's uploads in a store
+
+Name the store in the manifest. The name is a key of the adapters file's `stores`, never an address:
+
+```json
+{
+  "site": "recipes",
+  "media": {"store": "photos"},
+  "collections": {
+    "recipes": {
+      "kind": "append", "reach": "git",
+      "fields": {
+        "photo": {"type": "image"},
+        "video": {"type": "file", "types": ["mp4"], "max_bytes": 536870912}
+      },
+      "on": {"claude": "write"}
+    }
+  }
+}
+```
+
+With `media`, `pull` writes nothing to `data/files/`, and `check` reports any file there. A row holds the same value as without a store, `<sha256>.<ext>`, and the store holds the file under that name. Before `pull` writes a rows file, it asks the store which of the newly named files it holds, sends the others, and reads every one of them back; it writes the rows only when each file it got back hashes to its name.
+
+A `file` field holds a PDF, MP3, MP4 or WAV file, named in `types`, of at most `max_bytes`, up to 1 GiB. sitesync accepts a file by its leading bytes, not its name, and refuses an image there: an image reaches a site only through an `image` field, whose checks [Security](security.md#uploaded-images) describes. A `file` field is allowed only with `media`, and not in a collection kept on its host or written through a form. A stored file keeps everything its author left in it, such as a PDF's author name; sitesync cannot clean these types. A page offers a `file` value only as a download link, with `site.fileLink(value)`.
+
+The `stores` entry in the adapters file names the store program and its environment, with the same rules as an adapter's entry. A key `<absolute site folder>#<store>` overrides `<store>` for one site. sitesync refuses an entry whose `env` holds a name containing `KEY`, `SECRET`, `TOKEN` or `PASSWORD`: a storage key reaches the program only from a launcher script, as step 6 of the B2 setup below shows.
+
+## The media commands
+
+Each command takes the site folder and the same `--adapters`, `--data` and `--state` options as `pull`. The verified media folder is `<state>/media/`: a copy of each file sitesync accepted or fetched, checked against its name every time it is used.
+
+| Command | What it does |
+| --- | --- |
+| `sitesync media check` | Asks the store for every name the rows hold, names each one missing and exits 1. Lists objects no row names, without failing. |
+| `sitesync media fetch` | Copies each named file the verified media folder lacks into it. `--fresh` reads every named file again and reports each one whose content fails. |
+| `sitesync media push` | Sends each named file the store lacks, from the verified media folder or `--from DIR`, and reads it back. `--repair` also reads every stored object and sends again each one whose content fails. |
+| `sitesync media import FILE...` | Brings a PDF, MP3, MP4 or WAV file from your disk into the store, and prints the value to put in a row. |
+| `sitesync backup --out OUT` | Writes the rows and every upload they name into one folder. See [Back up and restore](data-repository.md#back-up-and-restore). |
+
+No command removes an object from the store.
+
+### Import a large file
+
+An adapter carries an upload on one line of at most 16 MiB, so a file sent by a reader is at most about 8 MiB. A larger file, such as a recipe video, comes from your own disk:
+
+```sh
+sitesync media import site/recipes ~/Videos/pie.mp4 \
+  --data ~/src/recipes-data/recipes --state ~/.local/state/sitesync/recipes
+```
+
+`media import` hashes the file while it reads it and never holds it whole in memory. It accepts the file by its leading bytes among the `file` types the manifest declares, within the largest `max_bytes` of the fields that take that type, stores it, reads it back, and prints its value, such as `<sha256>.mp4`. Put that value in a row in git, such as a row with host `git`.
+
+## Write a store program
+
+A store program serves one store for sitesync. sitesync starts it once per request, writes one JSON line on its standard input, and reads JSON lines from its standard output. The program gets only the environment its `stores` entry gives.
+
+| Request | Answer |
+| --- | --- |
+| `{"v":1,"op":"describe"}` | `{"ok":true,"versions":[1]}` |
+| `stat` with `names` | One `{"object":{"name":…}}` line per name the store holds, then `{"ok":true}` |
+| `list` with `cursor` | Object lines, then `{"ok":true,"cursor":…}`, or `{"ok":true}` on the last page |
+| `put` with `dir` and `names` | `{"ok":true,"stored":N}`, after storing the file `dir/<name>` for each name |
+| `get` with `dir` and `names` | `{"ok":true}`, after writing `dir/<name>` for each name the store holds |
+
+A failed request answers `{"ok":false,"error":…}`. sitesync refuses an answer with an unknown key, a name it did not ask for or that is not `<sha256>.<ext>`, a repeated cursor, a `stored` count that differs from the names sent, or a request for an agent step. sitesync chooses every folder and name. After a `get` it accepts only regular files with the names it asked for, and trusts a file only when its content hashes to its name; nothing the program says about content counts as proof. No request removes or renames an object. For a site with `data`, sitesync saves what the program writes to standard error, and its `error` text, in the state folder and prints neither.
 
 ## Set up `sitesync-s3` with Backblaze B2
 

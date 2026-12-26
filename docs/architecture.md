@@ -24,7 +24,7 @@ flowchart TB
   Agent --> Hosts
 ```
 
-- **`crates/sitesync`** parses arguments, calls the library and prints. It holds no logic of its own; `src/media_cmd.rs` holds the `media` command. `src/bin/sitesync-fake-adapter.rs` is an adapter driven by a script file, and `src/bin/sitesync-fake-store.rs` a store program that keeps objects in a folder; both are used only by tests.
+- **`crates/sitesync`** parses arguments, calls the library and prints. It holds no logic of its own; `src/media_cmd.rs` holds the `media` command and `src/backup_cmd.rs` the `backup` command. `src/bin/sitesync-fake-adapter.rs` is an adapter driven by a script file, and `src/bin/sitesync-fake-store.rs` a store program that keeps objects in a folder; both are used only by tests. With `SITESYNC_FAKE_HOST`, the fake adapter also keeps rows a `restore` sends and gives them back to a later `pull`, so a test can restore into an empty host.
 - **`crates/sitesync-sdk`** does everything else, with the Rust standard library alone.
 - **`crates/sitesync-pages`** is the GitHub Pages adapter. It runs `git` and `gh` itself. `src/branch.rs` publishes to a Pages branch; `src/workflow.rs` serves workflow mode, where the repository's GitHub Actions workflow deploys Pages and the adapter reads what it deployed and waits for it.
 - **`crates/sitesync-claude`** is the Claude artifact adapter. It talks to no host: it answers with tool calls for an agent and reads the results the agent saves.
@@ -47,6 +47,7 @@ flowchart TB
     sync["sync: pull through an adapter, check with adapters, resume"]
     media["media: the verified media folder, media check, fetch, push and import"]
     export["export: the published collections for a build"]
+    backup["backup: write and verify a backup folder"]
   end
   subgraph Hosts["Talking to adapters"]
     agent["agent: one request, and the agent step"]
@@ -99,6 +100,7 @@ flowchart TB
 | `store` | The requests to a store program, `describe`, `stat`, `list`, `put` and `get`, and the checks on every answer and on a `get` folder. No request removes an object. |
 | `media` | The verified media folder, `<state>/media/`, and `media check`, `fetch`, `push` and `import`, each file checked against its name every time it is used. |
 | `export` | For a site with `data`: `sitesync export`, which writes the published collections' rows without tombstones and the uploads they name to `<state>/export/`, and the check `plan` and `apply` make that the folder holds exactly that for the data checkout's commit. |
+| `backup` | For a site with `data`: `backup --out`, which copies the rows of one commit and every upload they name into a new folder while it holds the data checkout's write lock, and `backup --verify`, which checks such a folder with `site::check_data` and each file against its name. |
 
 ## How the commands flow
 
@@ -197,6 +199,14 @@ flowchart TB
 ```
 
 The plan puts back only rows whose `host` is the copy and that have an author id, and never adds to a list a reader already has, because a reader who deleted their rows looks the same as a lost list. The read after the write, not the adapter's count, decides whether the step succeeded. A restore that stopped halfway runs again from the same plan: the read before the write finds the rows already written and sends only the rest. Afterwards a second `plan --restore` and a `pull` change nothing.
+
+### Backing up and restoring
+
+`backup --out` copies the data root's `sitesync-data.json`, its rows files and every upload a row names into a new folder outside both checkouts. It takes the data checkout's write lock, takes a snapshot of both checkouts, runs `check`, and requires each upload in the verified media folder to hash to its name. It writes into a hidden folder beside the target, compares a second snapshot and each copied file's hash with the first, and only then renames the folder into place.
+
+`backup --verify` treats the folder as a data root: it runs the same row and file checks as `check`, through `site::check_data`, then checks every file under `media/` against its name and reports any entry no row names.
+
+A restore uses no command of its own: the rows files are copied into a data checkout, `media push --from` refills the store, and `plan --restore` with `apply` refills a host. The test `site_is_restored_from_a_backup_into_empty_targets` runs that path against the fake store and the fake adapter's host mode. [A data repository](data-repository.md#back-up-and-restore) gives the steps.
 
 ### The agent step
 

@@ -60,6 +60,8 @@ A field of type `image` holds the name of a file in the site's `data/files/` fol
 
 `check` reports a row in `data/` whose value has another form, or whose file is missing, is a folder or is a symbolic link.
 
+A site whose manifest names a `media` store keeps the files in that store instead, under the same names, and writes nothing to `data/files/`. [The media store](media-store.md) describes how `pull` stores each file and reads it back before it writes a row.
+
 One `pull` adds at most 200 new files and 64 MiB of files, counted as the adapter sent them. `--allow-large-files` accepts more.
 
 `mise run site:build` copies each file that a row in the site's `data/` names into the build's `files/` folder, and leaves out `data/files/`. A page turns a value into an image address with `site.imageSource(value, upload)`, described in [Host abilities](abilities.md#the-browser-api).
@@ -87,7 +89,9 @@ To change the shape of the rows:
 
 1. On a branch, raise `schema` in the manifest by one and change its collections and fields.
 2. Rewrite the rows files with any tool you like, and raise `schema` in `sitesync-data.json` in the same commit.
-3. Run `sitesync check --migrated-from REV`, where `REV` is the commit before the migration, such as `main`. For a site with `data`, make steps 2 and 3 in the data checkout: add `--data DIR`, and give a commit of the data checkout as `REV`.
+3. Run `sitesync check --migrated-from REV`, where `REV` is the commit before the migration, such as `main`.
+
+A site whose manifest says `data` keeps the manifest and `sitesync-data.json` in two repositories, so its migration is two commits, one in each; [Change the shape of the rows](data-repository.md#change-the-shape-of-the-rows) gives the steps.
 
 The migration check compares the rows and `sitesync-data.json` at `REV` with the working files, writes nothing, and exits 1 when it finds a problem:
 
