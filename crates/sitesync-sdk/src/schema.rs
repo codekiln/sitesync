@@ -10,7 +10,7 @@
 
 use crate::git::Git;
 use crate::json::{self, Value};
-use crate::manifest::{REMOVED, valid_name};
+use crate::manifest::{Manifest, REMOVED, valid_name};
 use crate::merge::{self, KEEP, Row};
 use crate::site::{self, Site, quoted};
 use std::collections::{BTreeMap, BTreeSet};
@@ -189,16 +189,21 @@ fn s<'a>(r: &'a Row, k: &str) -> &'a str {
     }
 }
 
-/// The keys of a row that hold the collection's field values.
-fn field_keys(r: &Row) -> impl Iterator<Item = &String> {
-    r.keys().filter(|k| {
-        !matches!(k.as_str(), "id" | "host" | "host_id" | REMOVED) && !KEEP.contains(&k.as_str())
+/// The keys of a row that hold the collection's field values: `removed`
+/// among them only in a collection without tombstones, which declares it.
+fn field_keys(r: &Row, tombstones: bool) -> impl Iterator<Item = &String> {
+    r.keys().filter(move |k| {
+        !matches!(k.as_str(), "id" | "host" | "host_id")
+            && !(tombstones && k.as_str() == REMOVED)
+            && !KEEP.contains(&k.as_str())
     })
 }
 
 /// Compare one collection's rows at `rev` with the rows now.
+#[allow(clippy::too_many_arguments)]
 fn compare(
     name: &str,
+    tombstones: (bool, bool),
     before: &[Row],
     after: &[Row],
     retire: &[Retired],
@@ -211,21 +216,26 @@ fn compare(
             .collect()
     };
     let (b, a) = (index(before), index(after));
+    // Whether a line is a tombstone depends on the manifest each side was
+    // written under: a collection that declares a field named removed has
+    // none.
+    let was_tombstone = |r: &Row| tombstones.0 && merge::marks_removed(r);
+    let is_tombstone = |r: &Row| tombstones.1 && merge::marks_removed(r);
     let mut c = CollectionChange {
         name: name.to_string(),
         ..CollectionChange::default()
     };
     for (id, old) in &b {
         let now = a.get(id);
-        if merge::is_tombstone(old) {
-            if !now.is_some_and(merge::is_tombstone) {
+        if was_tombstone(old) {
+            if !now.is_some_and(is_tombstone) {
                 c.missing_tombstones.push(id.clone());
             }
             continue;
         }
         match now {
             None => c.missing.push(id.clone()),
-            Some(n) if merge::is_tombstone(n) => c.missing.push(id.clone()),
+            Some(n) if is_tombstone(n) => c.missing.push(id.clone()),
             Some(n) => {
                 if KEEP.iter().any(|k| old.get(*k) != n.get(*k)) {
                     c.identity_changed.push(id.clone());
@@ -240,16 +250,19 @@ fn compare(
         .filter(|id| !b.contains_key(*id))
         .cloned()
         .collect();
-    let held = |rows: &[Row]| -> BTreeMap<String, usize> {
+    let held = |rows: &[Row], tombstones: bool| -> BTreeMap<String, usize> {
         let mut m = BTreeMap::new();
-        for r in rows.iter().filter(|r| !merge::is_tombstone(r)) {
-            for k in field_keys(r) {
+        for r in rows
+            .iter()
+            .filter(|r| !(tombstones && merge::marks_removed(r)))
+        {
+            for k in field_keys(r, tombstones) {
                 *m.entry(k.clone()).or_default() += 1;
             }
         }
         m
     };
-    let (then, now) = (held(before), held(after));
+    let (then, now) = (held(before, tombstones.0), held(after, tombstones.1));
     let retired: BTreeSet<&str> = retire
         .iter()
         .filter(|r| r.collection == name)
@@ -338,6 +351,20 @@ pub fn check_migration(site: &Site, git: &Git, m: &Migration) -> Result<Migratio
         Some(b) => parse_marker(&b, &format!("{marker_rel} at {}", m.rev))?,
     };
     report.to = stored_schema(site)?;
+    // The manifest at REV, when the checkout holds it there, says how the
+    // rows at REV were written; otherwise the current one does.
+    let manifest_rel = relative(&top, &site.dir.join(site::MANIFEST))?;
+    let earlier = match git.file_at(&commit, &manifest_rel, json::LIMITS.max_bytes as u64)? {
+        None => None,
+        Some(b) => {
+            let v = json::parse_bytes(&b, json::LIMITS)
+                .map_err(|e| format!("{manifest_rel} at {}: {e}", m.rev))?;
+            Some(
+                crate::manifest::parse(&v)
+                    .map_err(|errs| format!("{manifest_rel} at {}: {}", m.rev, errs.join("; ")))?,
+            )
+        }
+    };
     if report.to != report.from + 1 {
         report.problems.push(format!(
             "the rows went from schema {} to schema {}; a migration raises the schema by one",
@@ -382,8 +409,16 @@ pub fn check_migration(site: &Site, git: &Git, m: &Migration) -> Result<Migratio
         if before.is_empty() && after.is_empty() {
             continue;
         }
+        // A collection a manifest lacks is read as one with tombstones, as
+        // every collection without a field named removed is.
+        let has = |m: &Manifest| m.collections.get(&name).is_none_or(|c| c.has_tombstones());
+        let tombstones = (
+            has(earlier.as_ref().unwrap_or(&site.manifest)),
+            has(&site.manifest),
+        );
         let c = compare(
             &name,
+            tombstones,
             &before,
             &after,
             m.retire,

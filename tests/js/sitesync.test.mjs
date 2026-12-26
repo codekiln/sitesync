@@ -546,11 +546,15 @@ test("a row time becomes a time element, and an unreadable one shows nothing", (
 test("written_row_carries_the_schema", async () => {
   const { site } = await open({ manifest: { ...COACH, schema: 2 } });
   assert.equal(site.schema, 2);
-  assert.deepEqual(site.storedRow("tips", { text: "Ask twice.", schema: 9, author_id: "someone", host: "git" }), {
+  assert.deepEqual(site.storedRow("tips", { text: "Ask twice.", _schema: 9, author_id: "someone", host: "git" }), {
     text: "Ask twice.",
-    schema: 2,
+    _schema: 2,
   });
   const { site: plain } = await open({});
   assert.equal(plain.schema, 1);
-  assert.deepEqual(plain.storedRow("tips", { text: "hi" }), { text: "hi", schema: 1 });
+  assert.deepEqual(plain.storedRow("tips", { text: "hi" }), { text: "hi", _schema: 1 });
+  // A collection with a field named schema keeps that field's value.
+  const forms = { ...COACH, schema: 3, collections: { forms: { kind: "append", reach: "git", fields: { schema: { type: "text" } }, on: COACH.collections.tips.on } } };
+  const { site: f } = await open({ manifest: forms });
+  assert.deepEqual(f.storedRow("forms", { schema: "contact-v2" }), { schema: "contact-v2", _schema: 3 });
 });

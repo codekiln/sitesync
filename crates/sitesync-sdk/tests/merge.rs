@@ -256,12 +256,47 @@ fn empty_state_read_keeps_a_lone_tombstone() {
     assert_eq!(merge::write_rows(&out.rows), format!("{TOMBSTONE}\n"));
 }
 
+/// A collection written before tombstones may declare a field named
+/// `removed`; there `"removed": true` is that field's value, and every line
+/// is a row a pull may add, change and remove as before.
 #[test]
-fn a_field_named_removed_is_refused() {
-    let text = r#"{"site":"t","copies":["claude"],"collections":{"notes":{"kind":"append","reach":"git","fields":{"removed":{"type":"bool"}},"on":{"claude":"write"}}}}"#;
-    let errs = manifest::parse(&json::parse(text, json::LIMITS).unwrap()).unwrap_err();
-    assert!(
-        errs.iter().any(|e| e.contains("marks a removed row")),
-        "{errs:?}"
+fn legacy_field_named_removed_is_a_field_not_a_tombstone() {
+    let text = r#"{"site":"t","copies":["claude"],"collections":{"todos":{"kind":"state","reach":"git","fields":{"title":{"type":"text"},"removed":{"type":"bool"}},"on":{"claude":"write"}}}}"#;
+    let m = manifest::parse(&json::parse(text, json::LIMITS).unwrap()).unwrap();
+    let col = &m.collections["todos"];
+    assert!(!col.has_tombstones());
+    let done = r#"{"host":"claude","host_id":"t1","id":"claude:t1","removed":true,"title":"a"}"#;
+    let open = r#"{"host":"claude","host_id":"t2","id":"claude:t2","removed":false,"title":"b"}"#;
+    let existing = merge::read_rows(&format!("{done}\n{open}\n")).unwrap();
+    assert!(merge::tombstoned(&existing, col).is_empty());
+    let input = [
+        json::parse(r#"{"id":"t1","title":"a","removed":false}"#, json::LIMITS).unwrap(),
+        json::parse(r#"{"id":"t2","title":"b","removed":true}"#, json::LIMITS).unwrap(),
+    ];
+    let pull = merge::Pull {
+        col,
+        host: "claude",
+        complete: true,
+        allow_removal: false,
+    };
+    let out = merge::merge(existing, &input, &pull).unwrap();
+    assert!(out.left_out.is_empty());
+    assert_eq!(
+        out.changed,
+        vec!["claude:t1".to_string(), "claude:t2".to_string()]
     );
+    let written = merge::write_rows(&out.rows);
+    assert!(
+        written.contains(r#""id":"claude:t1","removed":false"#),
+        "{written}"
+    );
+    assert!(
+        written.contains(r#""id":"claude:t2","removed":true"#),
+        "{written}"
+    );
+    // A complete read without t1 removes it, as any state row.
+    let existing = merge::read_rows(&written).unwrap();
+    let input = [json::parse(r#"{"id":"t2","title":"b","removed":true}"#, json::LIMITS).unwrap()];
+    let out = merge::merge(existing, &input, &pull).unwrap();
+    assert_eq!(out.removed, vec!["claude:t1".to_string()]);
 }

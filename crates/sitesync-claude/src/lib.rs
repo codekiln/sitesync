@@ -165,7 +165,25 @@ fn answer(
                 return Err(Flow::Fail("the restore's rows are not a list".into()));
             };
             let copy = name_of(o, "copy")?;
-            restore::restore(&mut sess, &cfg, known, &copy, &collection, key, rows)?
+            let schema = match o.get("schema") {
+                None => None,
+                Some(Value::Int(n)) if *n > 0 => Some(*n),
+                Some(_) => {
+                    return Err(Flow::Fail(
+                        "the restore's schema is not a positive integer".into(),
+                    ));
+                }
+            };
+            restore::restore(
+                &mut sess,
+                &cfg,
+                known,
+                &copy,
+                &collection,
+                key,
+                rows,
+                schema,
+            )?
         }
         _ => {
             let collection = name_of(o, "collection")?;

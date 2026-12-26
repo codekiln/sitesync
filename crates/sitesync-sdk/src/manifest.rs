@@ -20,7 +20,9 @@ pub const RESERVED: [&str; 7] = [
 ];
 
 /// The key that marks a line of a rows file as a tombstone: a row the owner
-/// removed. A field may not take it.
+/// removed. A collection that declares a field of this name, as one written
+/// before tombstones existed may, has no tombstones; see
+/// [`Collection::has_tombstones`].
 pub const REMOVED: &str = "removed";
 
 /// The origin of a row written by hand in git, not pulled from a host.
@@ -135,6 +137,13 @@ pub struct Collection {
 }
 
 impl Collection {
+    /// Whether a line of the collection's rows file can be a tombstone: the
+    /// collection declares no field named [`REMOVED`]. In one that does,
+    /// `"removed": true` is that field's value and every line is a row.
+    pub fn has_tombstones(&self) -> bool {
+        !self.fields.iter().any(|(n, _)| n == REMOVED)
+    }
+
     /// Whether the collection has an `image` field.
     pub fn has_image(&self) -> bool {
         self.fields
@@ -1087,10 +1096,6 @@ fn collection(v: &Value, at: &str, copies: &[String]) -> Result<Collection, Vec<
                 let fat = format!("{at}.fields.{fname}");
                 if !valid_name(fname) {
                     errs.push(format!("{fat}: not a name"));
-                } else if fname == REMOVED {
-                    errs.push(format!(
-                        "{fat}: {fname:?} marks a removed row in a rows file and cannot be a field"
-                    ));
                 } else if RESERVED.contains(&fname.as_str()) {
                     errs.push(format!(
                         "{fat}: {fname:?} is stamped by the merge and cannot be a field"

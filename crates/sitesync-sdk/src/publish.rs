@@ -332,12 +332,22 @@ impl RestoreStep {
     /// then `collection`, `key` and the rows exactly as git holds them.
     /// Refuses a record of another site or copy.
     pub fn request(&self, site: &str, record: &Record) -> Result<Value, String> {
-        self.request_rows(site, record, &self.rows)
+        self.request_rows(site, record, &self.rows, None)
     }
 
     /// The `restore` request for this step carrying only `rows`, the planned
-    /// rows the host still lacks. The key stays the whole step's.
-    pub fn request_rows(&self, site: &str, record: &Record, rows: &[Row]) -> Result<Value, String> {
+    /// rows the host still lacks. The key stays the whole step's. `schema`,
+    /// the manifest's schema number, goes only to an adapter whose
+    /// `describe` says `row_schema`, so the host stores it with each
+    /// restored row and a later pull reads the row as written in the
+    /// current shape.
+    pub fn request_rows(
+        &self,
+        site: &str,
+        record: &Record,
+        rows: &[Row],
+        schema: Option<u64>,
+    ) -> Result<Value, String> {
         if record.site != site || record.copy != self.copy {
             return Err(format!(
                 "{}: the record is for {} {}, so sitesync sends this restore nowhere",
@@ -346,7 +356,7 @@ impl RestoreStep {
                 quoted(&record.copy)
             ));
         }
-        Ok(obj([
+        let mut req = obj([
             ("v", Value::Int(1)),
             ("op", Value::Str("restore".into())),
             ("site", Value::Str(site.into())),
@@ -358,7 +368,11 @@ impl RestoreStep {
                 "rows",
                 Value::Arr(rows.iter().map(|r| Value::Obj(r.clone())).collect()),
             ),
-        ]))
+        ]);
+        if let (Some(n), Value::Obj(o)) = (schema, &mut req) {
+            o.insert("schema".into(), Value::Int(n as i64));
+        }
+        Ok(req)
     }
 
     /// Check the adapter's answer to this step's `restore` request. Only

@@ -20,3 +20,12 @@ The `describe` answer SHALL accept an optional boolean `row_schema`, false when 
 
 - **WHEN** an adapter without `row_schema: true` sends a row with `schema`
 - **THEN** the core refuses the answer and exits 2
+
+### Requirement: A restore carries the schema to an adapter that reports it
+
+A `restore` request SHALL carry `schema`, the manifest's schema number, when the adapter's `describe` says `row_schema: true`, and SHALL carry no `schema` otherwise.
+
+#### Scenario: A restore at schema 2
+
+- **WHEN** the manifest is at schema 2 and `apply` sends a restore to an adapter that says `row_schema: true`
+- **THEN** the request holds `"schema": 2`

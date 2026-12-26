@@ -480,3 +480,35 @@ fn tombstone_does_not_stop_the_restore_of_other_rows() {
     ));
     assert_eq!(ids(&p), vec!["claude:r1-x1"]);
 }
+
+/// In a collection that declares a field named `removed`, `"removed": true`
+/// is a value: the row is restored like any other.
+#[test]
+fn legacy_removed_field_rows_are_restored() {
+    let text = r#"{"site":"t","copies":["claude"],"collections":{"todos":{"kind":"append","reach":"git","fields":{"title":{"type":"text"},"removed":{"type":"bool"}},"on":{"claude":"write"}}}}"#;
+    let m = manifest::parse(&json::parse(text, json::LIMITS).unwrap()).unwrap();
+    let git = rows(&[
+        r#"{"author_id":"r1","host":"claude","host_id":"r1-t1","id":"claude:r1-t1","removed":true,"title":"a"}"#,
+        r#"{"author_id":"r2","host":"claude","host_id":"r2-t1","id":"claude:r2-t1","removed":false,"title":"b"}"#,
+    ]);
+    let p = planned(
+        restore::plan(&git, &m.collections["todos"], "claude", &read(vec![], &[])).unwrap(),
+    );
+    assert_eq!(ids(&p), vec!["claude:r1-t1", "claude:r2-t1"]);
+}
+
+#[test]
+fn restore_request_carries_the_schema_only_when_given() {
+    let s = twelve();
+    let with = s
+        .request_rows("t", &record("claude"), &s.rows, Some(2))
+        .unwrap();
+    let Value::Obj(o) = &with else { panic!() };
+    assert_eq!(o["schema"], Value::Int(2));
+    assert_eq!(o["key"], Value::Str(s.key()));
+    let without = s
+        .request_rows("t", &record("claude"), &s.rows, None)
+        .unwrap();
+    let Value::Obj(o) = &without else { panic!() };
+    assert!(!o.contains_key("schema"));
+}

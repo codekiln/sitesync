@@ -32,8 +32,9 @@ pub const PULL: [&str; 3] = ["collection", "kind", "cursor"];
 /// whose `describe` says `restore`.
 pub const LISTS: &str = "lists";
 /// The extra keys of a `restore` request, sent only to an adapter whose
-/// `describe` says `restore`.
-pub const RESTORE: [&str; 3] = ["collection", "key", "rows"];
+/// `describe` says `restore`. `schema`, the manifest's schema number, comes
+/// only to an adapter whose `describe` also says `row_schema`.
+pub const RESTORE: [&str; 4] = ["collection", "key", "rows", "schema"];
 
 /// The request keys an adapter accepts beyond every adapter's.
 #[derive(Clone, Copy, Debug, Default)]

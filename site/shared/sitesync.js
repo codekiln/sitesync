@@ -280,16 +280,17 @@ export function createSitesync(env) {
 
     /**
      * The row a page stores on its host for `collection`: the fields of
-     * `values` the manifest declares, and `schema`, the manifest's schema
+     * `values` the manifest declares, and `_schema`, the manifest's schema
      * number, so a pull can tell a row an older page wrote from one in the
-     * current shape. The host's adapter stamps the id, the author and the
-     * time; a page never sets them.
+     * current shape. No field can be named `_schema`, so a field named
+     * `schema` keeps its value. The host's adapter stamps the id, the
+     * author and the time; a page never sets them.
      */
     storedRow(collection, values = {}) {
       const fields = this.manifest.collections[collection].fields;
       const row = {};
       for (const [k, v] of Object.entries(values)) if (Object.hasOwn(fields, k)) row[k] = v;
-      row.schema = this.schema;
+      row._schema = this.schema;
       return row;
     }
 

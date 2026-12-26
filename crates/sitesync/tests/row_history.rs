@@ -840,3 +840,128 @@ fn migration_check_writes_nothing() {
     assert_eq!(code(&o), 2, "{}", out(&o));
     assert!(out(&o).contains("not a revision"), "{}", out(&o));
 }
+
+// Fields named like the new keys, in a site written before them
+
+const LEGACY: &str = r#"{
+  "site": "todo",
+  "copies": ["claude", "chatgpt"],
+  "collections": {
+    "todos": {
+      "kind": "state", "reach": "git",
+      "fields": {"title": {"type": "text", "max": 80}, "removed": {"type": "bool"}},
+      "on": {"claude": "write", "chatgpt": "write"}
+    }
+  }
+}"#;
+
+#[test]
+fn legacy_field_named_removed_keeps_working() {
+    let t = T::new("legacy-removed", LEGACY);
+    let done = r#"{"host":"claude","host_id":"r1-t1","id":"claude:r1-t1","removed":true,"title":"buy seeds"}"#;
+    let open = r#"{"host":"claude","host_id":"r1-t2","id":"claude:r1-t2","removed":false,"title":"water"}"#;
+    t.write_rows("todos", &[done, open]);
+    let o = t.run(&["check"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains("rows: 2 from claude"), "{}", out(&o));
+    t.commit("todos");
+    // The host flips both values; the pull changes both rows and leaves
+    // nothing out.
+    t.script(
+        DESCRIBE,
+        vec![page(
+            "todos",
+            &[
+                r#"{"id":"r1-t1","fields":{"title":"buy seeds","removed":false}}"#,
+                r#"{"id":"r1-t2","fields":{"title":"water","removed":true}}"#,
+            ],
+            true,
+        )],
+    );
+    let o = t.with(&["pull", "--from", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains("2 changed"), "{}", out(&o));
+    assert!(!out(&o).contains("left out"), "{}", out(&o));
+    let rows = t.rows("todos");
+    assert!(
+        rows.contains(r#""id":"claude:r1-t1","removed":false"#),
+        "{rows}"
+    );
+    assert!(
+        rows.contains(r#""id":"claude:r1-t2","removed":true"#),
+        "{rows}"
+    );
+    t.commit("pulled");
+    // A migration that drops the field's values must name it.
+    fs::write(
+        t.site.join("sitesync.json"),
+        LEGACY
+            .replace(r#""site": "todo","#, r#""site": "todo", "schema": 2,"#)
+            .replace(r#", "removed": {"type": "bool"}"#, ""),
+    )
+    .unwrap();
+    t.marker(2);
+    t.write_rows(
+        "todos",
+        &[
+            r#"{"host":"claude","host_id":"r1-t1","id":"claude:r1-t1","title":"buy seeds"}"#,
+            r#"{"host":"claude","host_id":"r1-t2","id":"claude:r1-t2","title":"water"}"#,
+        ],
+    );
+    let o = t.run(&["check", "--migrated-from", "HEAD"]);
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(
+        out(&o).contains("todos.removed: held a value in 2 rows"),
+        "{}",
+        out(&o)
+    );
+    let o = t.run(&[
+        "check",
+        "--migrated-from",
+        "HEAD",
+        "--retire",
+        "todos.removed",
+    ]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+}
+
+#[test]
+fn data_field_named_schema_is_kept() {
+    let t = T::new(
+        "field-named-schema",
+        &manifest(Some(2), r#"{"schema": {"type": "text", "max": 40}}"#),
+    );
+    t.marker(2);
+    t.commit("schema 2");
+    t.script(
+        DESCRIBE_SCHEMA,
+        vec![
+            page("marks", &[], true),
+            page(
+                "messages",
+                &[
+                    // The row's schema number and a field named schema.
+                    r#"{"id":"r1-m1","schema":2,"fields":{"schema":"contact-v2"}}"#,
+                    // A field holding "2" is not the row's schema number.
+                    r#"{"id":"r1-m2","fields":{"schema":"2"}}"#,
+                ],
+                true,
+            ),
+        ],
+    );
+    let o = t.with(&["pull", "--from", "claude"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let rows = t.rows("messages");
+    assert!(
+        rows.contains(r#""id":"claude:r1-m1","schema":"contact-v2""#),
+        "{rows}"
+    );
+    assert!(!rows.contains("r1-m2"), "{rows}");
+    assert!(
+        out(&o).contains("skipped 1 row written under schema 1"),
+        "{}",
+        out(&o)
+    );
+    let o = t.run(&["check"]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+}

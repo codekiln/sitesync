@@ -601,7 +601,7 @@ fn check_rows(
 ) {
     let files = path.parent().unwrap_or(Path::new(".")).join("files");
     let mut seen = BTreeSet::new();
-    let removed = merge::tombstoned(rows);
+    let removed = merge::tombstoned(rows, col);
     let mut both = BTreeSet::new();
     for r in rows {
         let (id, host) = (row_str(r, "id"), row_str(r, "host"));
@@ -612,7 +612,7 @@ fn check_rows(
         } else {
             "a row".to_string()
         };
-        if merge::is_tombstone(r) {
+        if merge::is_tombstone(r, col) {
             check_tombstone(name, r, &id, m, &mut seen, problems);
             continue;
         }

@@ -147,7 +147,7 @@ fn decide(
     // A host row whose id has a tombstone in git counts as a row git holds,
     // so the tombstone stops neither the restore of other rows nor, in a
     // `state` collection, the rule that the host holds none of it.
-    let removed = tombstoned(git);
+    let removed = tombstoned(git, col);
     let is_removed = |v: &Value| match v {
         Value::Obj(row) => {
             host_row_id(row).is_some_and(|h| removed.contains(&format!("{copy}:{h}")))
@@ -232,7 +232,7 @@ fn decide(
     let mut no_author = 0;
     for r in git {
         let (id, host, hid) = (s(r, "id"), s(r, "host"), s(r, "host_id"));
-        if host != copy || hid.is_empty() || id != format!("{copy}:{hid}") || is_tombstone(r) {
+        if host != copy || hid.is_empty() || id != format!("{copy}:{hid}") || is_tombstone(r, col) {
             continue;
         }
         let author = s(r, "author_id");

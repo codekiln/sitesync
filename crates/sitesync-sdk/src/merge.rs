@@ -20,18 +20,25 @@ fn s<'a>(r: &'a Row, k: &str) -> &'a str {
     }
 }
 
-/// Whether a line of a rows file is a tombstone: it says `"removed": true`.
-/// A tombstone marks a row the owner removed, such as a message a reader
-/// asked to have erased; `check` reports one that holds any key besides
-/// `id`, `host`, `host_id` and `removed`.
-pub fn is_tombstone(r: &Row) -> bool {
+/// Whether a line says `"removed": true`, which makes it a tombstone in a
+/// collection that has them.
+pub fn marks_removed(r: &Row) -> bool {
     r.get(REMOVED) == Some(&Value::Bool(true))
 }
 
-/// The ids of the tombstones among `rows`.
-pub fn tombstoned(rows: &[Row]) -> BTreeSet<String> {
+/// Whether a line of `col`'s rows file is a tombstone: it says `"removed":
+/// true` and the collection declares no field named `removed`. A tombstone
+/// marks a row the owner removed, such as a message a reader asked to have
+/// erased; `check` reports one that holds any key besides `id`, `host`,
+/// `host_id` and `removed`.
+pub fn is_tombstone(r: &Row, col: &Collection) -> bool {
+    col.has_tombstones() && marks_removed(r)
+}
+
+/// The ids of the tombstones among `col`'s rows.
+pub fn tombstoned(rows: &[Row], col: &Collection) -> BTreeSet<String> {
     rows.iter()
-        .filter(|r| is_tombstone(r))
+        .filter(|r| is_tombstone(r, col))
         .map(|r| s(r, "id").to_string())
         .collect()
 }
@@ -278,11 +285,13 @@ pub fn merge_keeping(
         .iter()
         .map(|r| (s(r, "id").to_string(), r.clone()))
         .collect();
-    let removed_ids = tombstoned(&existing);
+    let removed_ids = tombstoned(&existing, col);
     let mut rows: Vec<Row> = if state {
         existing
             .into_iter()
-            .filter(|r| s(r, "host") != host || keep.contains(s(r, "host_id")) || is_tombstone(r))
+            .filter(|r| {
+                s(r, "host") != host || keep.contains(s(r, "host_id")) || is_tombstone(r, col)
+            })
             .collect()
     } else {
         existing
@@ -356,7 +365,7 @@ pub fn merge_keeping(
     if state {
         let had: Vec<&String> = before
             .iter()
-            .filter(|(_, r)| s(r, "host") == host && !is_tombstone(r))
+            .filter(|(_, r)| s(r, "host") == host && !is_tombstone(r, col))
             .map(|(id, _)| id)
             .collect();
         out.removed = had

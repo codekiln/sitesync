@@ -48,7 +48,7 @@ A site's manifest is `sitesync.json` at the top of the site folder. `sitesync ch
 | `collections` | One entry per collection of rows that readers write. |
 | `features` | Optional. One entry per thing the page asks its host to do, such as asking a model or reading text aloud. See [A feature](#a-feature). |
 
-A field may not be named `removed`, which marks a [removed row](rows.md#removed-rows).
+A collection that declares a field named `removed` has no [tombstones](rows.md#removed-rows): there `"removed": true` is the field's value.
 
 Every name (site, copy, collection, feature, field, form) uses lowercase letters, digits, `-` and `_`, starts with a letter, and is at most 64 characters. These names become file names and arguments, so the rule is strict.
 

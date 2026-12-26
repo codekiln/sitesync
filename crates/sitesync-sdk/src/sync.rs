@@ -609,7 +609,7 @@ pub fn pull(
         let mut skipped = Vec::new();
         let mut input = Vec::new();
         let (git_rows, _) = site.load_rows(name)?;
-        let removed = crate::merge::tombstoned(&git_rows);
+        let removed = crate::merge::tombstoned(&git_rows, col);
         let git_ids: BTreeSet<&str> = git_rows
             .iter()
             .filter(|r| r.get("host") == Some(&Value::Str(p.copy.to_string())))
