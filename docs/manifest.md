@@ -46,6 +46,7 @@ A site's manifest is `sitesync.json` at the top of the site folder. `sitesync ch
 | `schema` | Optional. The schema number of the site's rows, a positive integer; 1 when absent. Raise it when a migration changes the shape of the rows. See [Schema numbers and migrations](rows.md#schema-numbers-and-migrations). |
 | `copies` | The hosts the site is published to, such as `claude`, `chatgpt` and `pages`. `git` is reserved for rows written in git. |
 | `collections` | One entry per collection of rows that readers write. |
+| `media` | Optional. `{"store": "<name>"}`: readers' uploads live in the media store the adapters file's `stores` entry `<name>` serves, not in `data/files/`. See [The media store](media-store.md). |
 | `features` | Optional. One entry per thing the page asks its host to do, such as asking a model or reading text aloud. See [A feature](#a-feature). |
 | `data` | Optional. `{"id": "..."}`, an id of 16 to 64 lowercase letters and digits: the site's rows live in a [data repository](data-repository.md), given with `--data`, and each collection is private unless it says `publish`. |
 
@@ -75,12 +76,14 @@ Choose `reach` with care. A row that reaches git stays in the repository's histo
 
 | Key | Applies to | Value |
 | --- | --- | --- |
-| `type` | all | `text`, `int`, `bool` or `image`. |
+| `type` | all | `text`, `int`, `bool`, `image` or `file`. |
 | `required` | all | `true` if a row without it is skipped. |
 | `max` | `text`, `int` | The most characters, or the largest value. |
 | `min` | `int` | The smallest value. |
 | `pattern` | `text` | The whole value must match. |
 | `max_bytes` | `image` | The largest file a reader may upload, in bytes: 1 to 4 MiB (4,194,304). Without it, 2 MiB (2,097,152). |
+| `types` | `file` | The kinds of file the field takes, from `pdf`, `mp3`, `mp4` and `wav`. Required. |
+| `max_bytes` | `file` | The largest file, in bytes: 1 to 1 GiB (1,073,741,824). Without it, 2 MiB (2,097,152). |
 
 A field may not be named `id`, `host`, `host_id`, `author_id`, `author_name`, `created_at` or `source_url`, because `pull` sets those keys on every row.
 
@@ -112,6 +115,16 @@ An image field takes only `type`, `required` and `max_bytes`. `sitesync check` r
 - in a collection that a copy reaches through `{"form": ...}`, because an issue form cannot carry the file.
 
 [Rows in git](rows.md#image-values) describes the value a row holds and what `check` reports about it.
+
+### A file field
+
+A `file` field holds a PDF, MP3, MP4 or WAV file, such as a recipe's video, kept in the site's [media store](media-store.md):
+
+```json
+"video": {"type": "file", "types": ["mp4"], "max_bytes": 536870912}
+```
+
+A file field takes only `type`, `required`, `types` and `max_bytes`. `sitesync check` refuses one in a site without `media`, in a collection with `reach` `host`, and in a collection a copy reaches through `{"form": ...}`. A file over 8 MiB cannot come through an adapter; bring it in with `sitesync media import`, as [Import a large file](media-store.md#import-a-large-file) describes.
 
 ## Access on a copy
 

@@ -60,6 +60,8 @@ A field of type `image` holds the name of a file in the site's `data/files/` fol
 
 `check` reports a row in `data/` whose value has another form, or whose file is missing, is a folder or is a symbolic link.
 
+A site whose manifest names a `media` store keeps the files in that store instead, under the same names, and writes nothing to `data/files/`. [The media store](media-store.md) describes how `pull` stores each file and reads it back before it writes a row.
+
 One `pull` adds at most 200 new files and 64 MiB of files, counted as the adapter sent them. `--allow-large-files` accepts more.
 
 `mise run site:build` copies each file that a row in the site's `data/` names into the build's `files/` folder, and leaves out `data/files/`. A page turns a value into an image address with `site.imageSource(value, upload)`, described in [Host abilities](abilities.md#the-browser-api).

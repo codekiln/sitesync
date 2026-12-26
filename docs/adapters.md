@@ -35,6 +35,7 @@ The adapters file maps each copy to the program that serves it. sitesync reads i
 - `tools` lists the tool calls the adapter may ask an agent to make; see [The agent step](#the-agent-step). For the Claude artifact adapter it lists operations, which [Claude operations](#claude-operations) maps to tools. A tool may be listed under `read`, `write` or `restore`, and under only one of them; a `restore` tool is one the adapter may ask for only while it puts rows back into a host's store. An adapter that needs no agent leaves it out.
 - A key `<absolute site folder>#<copy>` overrides `<copy>` for that site only.
 - `git` gives the environment `git` runs with. Without it, `git` gets only your `PATH` and `HOME`, and never a `GIT_*` variable.
+- `stores` maps the store name a manifest's `media` gives to the store program that serves it, with `program` and `env` as an adapter has and the same refusals. Its `env` may not hold a name containing `KEY`, `SECRET`, `TOKEN` or `PASSWORD`. [The media store](media-store.md) describes store programs and the requests sitesync sends them.
 
 sitesync refuses the adapters file, and any program in it, when the path is relative, passes through a symbolic link, lies inside the site's git checkout, or can be written by a user other than its owner (group or other write permission, on the file or its folder). The repository can change what is published, but never which program runs or what it can see.
 
