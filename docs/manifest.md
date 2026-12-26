@@ -43,9 +43,12 @@ A site's manifest is `sitesync.json` at the top of the site folder. `sitesync ch
 | Key | Value |
 | --- | --- |
 | `site` | The site's name. |
+| `schema` | Optional. The schema number of the site's rows, a positive integer; 1 when absent. Raise it when a migration changes the shape of the rows. See [Schema numbers and migrations](rows.md#schema-numbers-and-migrations). |
 | `copies` | The hosts the site is published to, such as `claude`, `chatgpt` and `pages`. `git` is reserved for rows written in git. |
 | `collections` | One entry per collection of rows that readers write. |
 | `features` | Optional. One entry per thing the page asks its host to do, such as asking a model or reading text aloud. See [A feature](#a-feature). |
+
+A field may not be named `removed`, which marks a [removed row](rows.md#removed-rows).
 
 Every name (site, copy, collection, feature, field, form) uses lowercase letters, digits, `-` and `_`, starts with a letter, and is at most 64 characters. These names become file names and arguments, so the rule is strict.
 

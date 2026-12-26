@@ -60,6 +60,7 @@ flowchart TB
     git["git: commit, branch, changes"]
     merge["merge: rows files and the merge"]
     restore["restore: which lost rows to put back"]
+    schema["schema: schema numbers, the migration check"]
     manifest["manifest: sitesync.json"]
     data_root["data_root: the --data checkout"]
   end
@@ -79,9 +80,10 @@ flowchart TB
 | `digest` | SHA-256, and the digest of a build folder. |
 | `files` | Uploaded files: strict base64 decoding and checking the bytes against the SHA-256 an adapter sent. |
 | `manifest` | Parsing `sitesync.json` into types where a contradiction cannot be represented, such as a link with no reason, including each feature's ability and the merged abilities a copy uses. |
-| `merge` | The format of `data/<collection>.jsonl`, and merging one host's rows of one collection into it, with the removal guard. |
+| `merge` | The format of `data/<collection>.jsonl`, including tombstones for removed rows, and merging one host's rows of one collection into it, with the removal guard. |
+| `schema` | The stored rows' schema number in `sitesync-data.json`, the refusal when it differs from the manifest's, and `check --migrated-from`, which compares the rows at a commit with the working files. |
 | `restore` | Deciding, from git's rows and one list read, which rows of one collection to put back on a copy's host, or why to put back none. |
-| `git` | The few questions the core asks `git`, run with an argument list and a cleared environment. |
+| `git` | The few questions the core asks `git`, run with an argument list and a cleared environment, including reading a file at a commit for the migration check. |
 | `data_root` | For a site whose manifest says `data`: checking the `--data` folder and its `sitesync-data.json`, the snapshot of both checkouts that a pull compares before it writes and a work order keeps for `resume`, and the write lock a pull holds while it checks and writes. |
 | `record` | A copy's record, `records/<copy>.json`: the fixed keys and their checks. |
 | `site` | A site on disk: `check`, including each `ai` feature's instructions file, and `pull` from a rows file. |

@@ -62,6 +62,50 @@ One `pull` adds at most 200 new files and 64 MiB of files, counted as the adapte
 
 `mise run site:build` copies each file that a row in the site's `data/` names into the build's `files/` folder, and leaves out `data/files/`. A page turns a value into an image address with `site.imageSource(value, upload)`, described in [Host abilities](abilities.md#the-browser-api).
 
+## Removed rows
+
+To remove a row for good, such as a message a reader asked to have erased, replace its line with a tombstone: a line holding only the row's `id`, `host` and `host_id`, and `"removed": true`.
+
+```json
+{"host":"claude","host_id":"r1-m2","id":"claude:r1-m2","removed":true}
+```
+
+- `pull`, through an adapter or from a rows file, never adds or replaces a row whose id has a tombstone, keeps the tombstone, and says how many rows it left out. A complete read of a `state` collection that no longer holds the row keeps the tombstone too, and the removal guard does not count it.
+- `plan --restore` never plans a tombstoned row. A host row with a tombstone counts as a row git holds, so it stops neither the restore of the other rows nor, in a `state` collection, the rule that the host holds none.
+- `check` reports a tombstone with any other key, and an id held by both a tombstone and a row.
+
+A tombstone keeps the row out of git and out of every copy published from git. The row stays on its host until someone removes it there.
+
+## Schema numbers and migrations
+
+The manifest's `schema` says which shape the rows follow; it is 1 when absent. The stored rows' number is in `sitesync-data.json` beside `sitesync.json`, holding exactly `{"schema":2,"v":1}`; a site without the file is at schema 1. `check` reports a problem, and `pull`, `plan` and `apply` exit 2 and write nothing, when the two numbers differ, and say which is behind.
+
+To change the shape of the rows:
+
+1. On a branch, raise `schema` in the manifest by one and change its collections and fields.
+2. Rewrite the rows files with any tool you like, and raise `schema` in `sitesync-data.json` in the same commit.
+3. Run `sitesync check --migrated-from REV`, where `REV` is the commit before the migration, such as `main`.
+
+The migration check compares the rows and `sitesync-data.json` at `REV` with the working files, writes nothing, and exits 1 when it finds a problem:
+
+- the schema went up by anything other than one;
+- a row at `REV` is missing now, unless `--allow-removal` is given; a row replaced by a tombstone counts as missing;
+- a row or tombstone is present now that `REV` lacks, so a changed id shows as one row missing and one added;
+- a tombstone at `REV` is missing now, whatever flags are given;
+- a row's `author_id`, `author_name`, `created_at` or `source_url` changed;
+- a field held a value at `REV` and holds none now, unless `--retire COLLECTION.FIELD` names it;
+- the working files break the manifest, as plain `check` reports.
+
+It prints, for each collection, how many rows changed, and for each retired field how many rows held a value. A rename such as `note` to `comment` passes with `--retire messages.note`.
+
+### Rows written by an older page
+
+After a migration, a host still holds rows in the old shape, and its page writes the old shape until the copy is published again. A page built with `site/shared/sitesync.js` stores the manifest's schema with every row: `site.storedRow(collection, values)` returns the declared fields and `schema`. An adapter whose `describe` says `row_schema: true` sends that number with each pulled row, and a row without one was written under schema 1.
+
+`pull` leaves a row whose schema differs from the manifest's whole, lower or higher: an `append` row git already holds stays unchanged; any other such row is skipped and counted under its schema number; and in a `state` collection git's row for that id stays. No field is dropped from a skipped row. To bring a skipped row in, write it into a rows file in the current shape and pull that file with `pull --from COPY FILE`; later pulls through the adapter leave it unchanged.
+
+Once `schema` is above 1, `check --adapters` reports, and `plan` and `pull` refuse, a copy with `write` or `form` access to a collection kept in git whose adapter does not say `row_schema: true`.
+
 ## Rows written in git
 
 A row with host `git` is one a person wrote in git, such as a demo's starting content. `check` accepts it when its fields keep the rules. `pull --from git` is refused: those rows change only through commits.
