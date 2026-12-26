@@ -134,6 +134,10 @@ pub struct Collection {
     pub target: Option<String>,
     pub fields: Vec<(String, Field)>,
     pub on: BTreeMap<String, Access>,
+    /// `publish`: whether `sitesync export` gives the collection's rows to
+    /// a build. Allowed only in a site with `data`; false when absent, so a
+    /// collection of a data repository stays private unless it says so.
+    pub publish: bool,
 }
 
 impl Collection {
@@ -877,6 +881,15 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
             }
         },
     };
+    if !top.contains_key("data") {
+        for (name, c) in &collections {
+            if c.publish {
+                errs.push(format!(
+                    "collections.{name}.publish: allowed only in a site with data, whose collections are private unless they say publish; this site's rows are in its own data/ folder, which every build already reads"
+                ));
+            }
+        }
+    }
     let manifest = Manifest {
         site,
         schema,
@@ -1071,8 +1084,21 @@ fn feature(v: &Value, at: &str, copies: &[String]) -> Result<Feature, Vec<String
 }
 
 fn collection(v: &Value, at: &str, copies: &[String]) -> Result<Collection, Vec<String>> {
-    let o = obj(v, at, &["kind", "reach", "target", "fields", "on"]).map_err(|e| vec![e])?;
+    let o = obj(
+        v,
+        at,
+        &["kind", "reach", "target", "fields", "on", "publish"],
+    )
+    .map_err(|e| vec![e])?;
     let mut errs = Vec::new();
+    let publish = match o.get("publish") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            errs.push(format!("{at}.publish: expected true or false"));
+            false
+        }
+    };
     let kind = match o.get("kind") {
         Some(Value::Str(s)) if s == "append" => Kind::Append,
         Some(Value::Str(s)) if s == "state" => Kind::State,
@@ -1190,6 +1216,7 @@ fn collection(v: &Value, at: &str, copies: &[String]) -> Result<Collection, Vec<
             target,
             fields,
             on,
+            publish,
         })
     } else {
         Err(errs)

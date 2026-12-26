@@ -1093,11 +1093,11 @@ fn plan_with_uncommitted_rows_is_refused() {
 }
 
 #[test]
-fn private_publish_is_refused_until_export() {
+fn private_publish_is_refused_without_an_export() {
     let t = restorable("publish-fail-closed");
     let o = t.run(&["plan"]);
     assert_eq!(code(&o), 2, "{}", out(&o));
-    assert!(out(&o).contains("publishes no build"), "{}", out(&o));
+    assert!(out(&o).contains("holds no export"), "{}", out(&o));
     assert!(t.requests().is_empty());
     assert!(!t.plan_file().exists());
 }

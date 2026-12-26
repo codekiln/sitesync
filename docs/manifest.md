@@ -47,6 +47,7 @@ A site's manifest is `sitesync.json` at the top of the site folder. `sitesync ch
 | `copies` | The hosts the site is published to, such as `claude`, `chatgpt` and `pages`. `git` is reserved for rows written in git. |
 | `collections` | One entry per collection of rows that readers write. |
 | `features` | Optional. One entry per thing the page asks its host to do, such as asking a model or reading text aloud. See [A feature](#a-feature). |
+| `data` | Optional. `{"id": "..."}`, an id of 16 to 64 lowercase letters and digits: the site's rows live in a [data repository](data-repository.md), given with `--data`, and each collection is private unless it says `publish`. |
 
 A collection that declares a field named `removed` has no [tombstones](rows.md#removed-rows): there `"removed": true` is the field's value.
 
@@ -61,6 +62,7 @@ Every name (site, copy, collection, feature, field, form) uses lowercase letters
 | `fields` | The fields a row may hold. Anything else is dropped. |
 | `on` | What a reader can do on each copy. Every copy must appear. |
 | `target` | Optional. For a `state` collection, the field that names what a row is about, such as the book a rating rates. A row whose other fields are all empty is a cleared mark and is not stored. |
+| `publish` | Optional, and only in a site with `data`. `true` lets `sitesync export` give the collection's rows and the uploads they name to a build; false when absent. See [Private and published collections](data-repository.md#private-and-published-collections). |
 
 `kind` decides how `pull` merges a host's rows:
 

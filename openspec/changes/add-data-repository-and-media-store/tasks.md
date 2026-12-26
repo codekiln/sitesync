@@ -19,10 +19,10 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 
 ## 3. Published collections and the export
 
-- [ ] 3.1 Parse `publish` on a collection, false when absent, and refuse it in a site without `data`; verify with `publish_without_data_is_refused`.
-- [ ] 3.2 Add `sitesync export`: write `<state>/export/data/<collection>.jsonl` for published collections without tombstones and `<state>/export/files/` with the uploads those rows name from the verified media folder, replacing an earlier export; exit 1 naming a missing upload; verify with `export_holds_no_private_collection`, `export_leaves_out_a_photo_only_private_rows_name`, `export_leaves_out_tombstones`, `collection_made_private_leaves_the_export` and `export_names_a_missing_upload`.
-- [ ] 3.3 Make `plan` compute the export from the data commit and refuse a missing or different `<state>/export/`, and make `apply` repeat the check; verify with `plan_refuses_a_stale_export` and `apply_refuses_an_export_changed_after_the_plan`.
-- [ ] 3.4 Make `mise run site:build` read rows and uploads only from the export folder for a site with `data`, and fail without one; verify with a build test, `build_with_data_root_present_holds_no_private_row`, that runs the build while the data root holds a private collection.
+- [x] 3.1 Parse `publish` on a collection, false when absent, and refuse it in a site without `data`; verify with `publish_without_data_is_refused`.
+- [x] 3.2 Add `sitesync export`: write `<state>/export/data/<collection>.jsonl` for published collections without tombstones and `<state>/export/files/` with the uploads those rows name from the verified media folder, replacing an earlier export; exit 1 naming a missing upload; verify with `export_holds_no_private_collection`, `export_leaves_out_a_photo_only_private_rows_name`, `export_leaves_out_tombstones`, `collection_made_private_leaves_the_export` and `export_names_a_missing_upload`.
+- [x] 3.3 Make `plan` compute the export from the data commit and refuse a missing or different `<state>/export/`, and make `apply` repeat the check; verify with `plan_refuses_a_stale_export` and `apply_refuses_an_export_changed_after_the_plan`.
+- [x] 3.4 Make `mise run site:build` read rows and uploads only from the export folder for a site with `data`, and fail without one; verify with a build test, `build_with_data_root_present_holds_no_private_row`, that runs the build while the data root holds a private collection.
 
 ## 4. Tombstones
 

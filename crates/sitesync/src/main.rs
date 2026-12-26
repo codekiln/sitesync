@@ -30,6 +30,7 @@ Commands:
   pull    Merge one host's rows into the site's data folder
   plan    List the copies whose host does not show their build
   apply   Publish the copies a plan lists, through their adapters
+  export  Write the published collections of a site with data for its build
   result  Save the output of one tool call of a work order
   resume  Continue a command that stopped for an agent
   order   Show a work order's calls as JSON, for an agent
@@ -45,9 +46,10 @@ check, pull, plan, apply and resume take --state DIR: a folder outside the
 repository that holds the records, plans, work orders and stage in place of
 SITE/records/ and SITE/.sitesync/.
 A site whose manifest says data keeps its rows in a checkout of their own:
-check, pull, plan and apply then need --data DIR, and pull, plan and apply
-need --state DIR outside both checkouts. Such a site prints counts, ids
-only with --show-ids and rows only with --show-rows.
+check, pull, plan, apply and export then need --data DIR, and pull, plan,
+apply and export need --state DIR outside both checkouts. Such a site prints
+counts, ids only with --show-ids and rows only with --show-rows, and its
+build reads only the collections that say publish, through sitesync export.
 Adapters are chosen in the user's adapters file; see docs/adapters.md.
 Run `sitesync help <command>` for a command's options.
 
@@ -226,8 +228,46 @@ prints COPY's record address and host id, then every row each step would
 write, and why it planned nothing for a collection.
 
 For a site with data, plan needs the data checkout clean on its default
-branch and records its commit as data_commit. It publishes no build of such
-a site yet; plan --restore runs.";
+branch and records its commit as data_commit. It computes the export from
+that commit's rows and refuses, exiting 2, when DIR/export/ is missing or
+differs: run sitesync export and build again. plan --restore needs no export.";
+
+const EXPORT_HELP: &str = "\
+Write the published collections of a site with data for its build
+
+Usage: sitesync export [SITE] --data <DIR> --state <DIR>
+
+Arguments:
+  [SITE]  The site folder [default: .]
+
+Options:
+  --data <DIR>               The folder, in a checkout of the data repository,
+                             that holds sitesync-data.json and data/
+  --data-default-branch <NAME>
+                             The data checkout's default branch
+  --state <DIR>              The state folder; the export is DIR/export/
+
+A collection of a site whose manifest says data is private unless it says
+\"publish\": true. export writes DIR/export/ anew, replacing what an earlier
+export left:
+
+  data/<collection>.jsonl  each published collection's rows, without tombstones
+  files/<sha256>.<ext>     each upload those rows name, from the verified media
+                           folder (DIR/media/), or from the data root's
+                           data/files/ for a site without media
+
+Nothing of a private collection enters it, not even a file only a private
+row names. Give the build this folder as its only data input, such as
+mise run site:build --export DIR/export. plan refuses an export that differs
+from the data checkout's commit.
+
+A published row keeps its author metadata (author_id, author_name,
+created_at, source_url), which a build can show.
+
+export removes the earlier export first, so a failed export leaves none.
+Exits 2 when a published rows file holds a row check would report, naming
+the collection and a count only. Exits 1 and names each upload that is
+missing or does not hash to its name.";
 
 const APPLY_HELP: &str = "\
 Publish the copies a plan lists, through their adapters
@@ -1115,6 +1155,37 @@ fn resume(order: &Path, default_branch: Option<&str>, opts: &AdapterOpts) -> Res
     )
 }
 
+/// `sitesync export`: print counts per collection and the folder. A
+/// missing upload is named: a published row names it, so the build would
+/// show the name anyway.
+fn export(dir: &Path, opts: &AdapterOpts) -> Result<Done, String> {
+    let site = open_site(dir, opts)?;
+    let r = sitesync_sdk::export::export(&site)?;
+    if !r.missing.is_empty() {
+        for (_, why) in &r.missing {
+            eprintln!("missing upload {}", printable(why));
+        }
+        println!(
+            "export: {} uploads the published rows name are missing or damaged; wrote no export to {}",
+            r.missing.len(),
+            r.dir.display()
+        );
+        return Ok(Done::Problems);
+    }
+    for (name, n) in &r.contents.counts {
+        println!("published {name}: {n} rows");
+    }
+    for name in &r.contents.private {
+        println!("private {name}: left out");
+    }
+    println!(
+        "export: {} files, written to {}",
+        r.contents.files.len(),
+        r.dir.display()
+    );
+    Ok(Done::Ok)
+}
+
 fn order_show(order: &Path) -> Result<Done, String> {
     let l = agent::read_order(&orders_dir()?, order)?;
     println!("{}", json::to_string(&agent::show(&l)?));
@@ -1139,6 +1210,7 @@ enum Run {
     Result(PathBuf, String, Option<PathBuf>, bool),
     Resume(PathBuf, Option<String>, AdapterOpts),
     Media(Vec<String>),
+    Export(PathBuf, AdapterOpts),
 }
 
 fn topic(c: &str) -> Option<&'static str> {
@@ -1147,6 +1219,7 @@ fn topic(c: &str) -> Option<&'static str> {
         "pull" => Some(PULL_HELP),
         "plan" => Some(PLAN_HELP),
         "apply" => Some(APPLY_HELP),
+        "export" => Some(EXPORT_HELP),
         "result" => Some(RESULT_HELP),
         "resume" => Some(RESUME_HELP),
         "order" => Some(ORDER_HELP),
@@ -1208,16 +1281,18 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
             "--copy" if c == "plan" => only.push(val()?),
             "--restore" if c == "plan" => restore = Some(val()?),
             "--failed" if c == "result" => failed = true,
-            "--data" if matches!(c, "check" | "pull" | "plan" | "apply") => {
+            "--data" if matches!(c, "check" | "pull" | "plan" | "apply" | "export") => {
                 data = Some(PathBuf::from(val()?));
             }
-            "--data-default-branch" if matches!(c, "check" | "pull" | "plan" | "apply") => {
+            "--data-default-branch"
+                if matches!(c, "check" | "pull" | "plan" | "apply" | "export") =>
+            {
                 data_branch = Some(val()?);
             }
             "--allow-dirty" if c == "pull" => allow_dirty = true,
             "--show-ids" if adapter_cmd => show.ids = true,
             "--show-rows" if adapter_cmd => show.rows = true,
-            "--state" if adapter_cmd => state = Some(PathBuf::from(val()?)),
+            "--state" if adapter_cmd || c == "export" => state = Some(PathBuf::from(val()?)),
             "--adapters" if adapter_cmd => {
                 adapters = Some(PathBuf::from(val()?));
                 used_adapters = true;
@@ -1300,6 +1375,11 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
                 opts,
             ))
         }
+        "export" => match positional.len() {
+            0 => Ok(Run::Export(PathBuf::from("."), opts)),
+            1 => Ok(Run::Export(positional.remove(0), opts)),
+            _ => Err(format!("export takes one site folder\n\n{usage}")),
+        },
         "apply" => match site_and(positional, "one plan file")? {
             (dir, Some(plan)) => Ok(Run::Apply(dir, plan, branch, opts)),
             _ => Err(format!("apply needs a plan file\n\n{usage}")),
@@ -1382,6 +1462,7 @@ fn main() -> ExitCode {
         Run::Result(order, n, file, failed) => result(&order, &n, file.as_deref(), failed),
         Run::Resume(order, branch, opts) => resume(&order, branch.as_deref(), &opts),
         Run::Media(args) => media_cmd::run(args),
+        Run::Export(dir, opts) => export(&dir, &opts),
     });
     match result {
         Ok(Done::Ok) => ExitCode::SUCCESS,
