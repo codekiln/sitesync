@@ -993,6 +993,12 @@ fn site_is_restored_from_a_backup_into_empty_targets() {
 
     // The copy, published again to a new host, gets its readers' rows back.
     merge_to_main(&new.repo, "restore");
+    // The copy's record was in the lost state folder: without one there is
+    // no host to restore to. Publishing the copy again writes a new record;
+    // here it is written directly, in place of that publish.
+    let o = new.run(&["plan", "--restore", "claude"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("has no record"), "{}", out(&o));
     new.record("claude-2");
     let plan = new.state.join("plan.json");
     let o = new.run(&[

@@ -89,7 +89,27 @@ sitesync does not run your build and cannot stop it from opening a folder. If yo
 
 ## Removed rows and migrations
 
-The rows files in a data root follow the same rules as rows beside the code. To remove a row for good, replace its line with a tombstone, as [Removed rows](rows.md#removed-rows) describes; `pull`, `plan --restore` and a backup keep the tombstone, and no command brings the row back. To change the shape of the rows, raise `schema` in the manifest and in the data root's `sitesync-data.json` in the same commit, and check the rewritten rows with `sitesync check --data DIR --migrated-from REV`, as [Schema numbers and migrations](rows.md#schema-numbers-and-migrations) describes. `backup --verify` reports a backup whose schema differs from the manifest's.
+The rows files in a data root follow the same rules as rows beside the code. To remove a row for good, replace its line with a tombstone, as [Removed rows](rows.md#removed-rows) describes. `pull`, `plan --restore` and a backup keep the tombstone, and no command brings the row back.
+
+### Change the shape of the rows
+
+For a site with `data`, the manifest is in the site's repository and `sitesync-data.json` is in the data repository, so a migration is two commits, one in each repository. [Schema numbers and migrations](rows.md#schema-numbers-and-migrations) gives the rules the check applies.
+
+1. Pause scheduled pulls of the data repository until both commits are merged. While the two schema numbers differ, `check` reports a problem and `pull`, `plan` and `apply` refuse, each saying which side is behind, so a scheduled pull would only fail.
+
+2. In the data checkout, on a branch, rewrite the rows files and raise `schema` in `sitesync-data.json` by one, together in one commit.
+
+3. In the site's checkout, on a branch, raise `schema` in `sitesync.json` by one and change the collections and fields, in a commit of its own.
+
+4. With both branches checked out, check the rewritten rows from the site's checkout. `REV` is a commit of the data checkout from before the migration, such as its default branch:
+
+   ```sh
+   sitesync check site/recipes --data ~/src/recipes-data/recipes --migrated-from main
+   ```
+
+5. Merge both pull requests, then resume the scheduled pulls. Each plan records the site's commit and the data checkout's commit (`data_commit`), and a copy's record keeps `data_commit`, so every publish names the pair of commits it was made from.
+
+`backup --verify` reports a backup whose schema differs from the manifest's.
 
 ## Back up and restore
 
@@ -177,7 +197,18 @@ To put a site back when its data checkout, its media store and its copy's host a
      --data ~/src/recipes-data/recipes --state ~/.local/state/sitesync/recipes
    ```
 
-5. Merge the branch into the data repository's default branch. Publish the copy again, then put its readers' rows back on its host with `plan --restore` and `apply`, as [Restore a copy's rows](adapters.md#restore-a-copys-rows) describes:
+5. Move the data repository's default branch to the restored rows. `plan` and `apply` need the data checkout on its default branch, which sitesync reads from `refs/remotes/origin/HEAD`:
+
+   ```sh
+   git -C ~/src/recipes-data switch main
+   git -C ~/src/recipes-data merge --ff-only restore
+   ```
+
+   In a checkout without `refs/remotes/origin/HEAD`, such as a new repository with no remote yet, add `--data-default-branch main` to each `plan` and `apply` below.
+
+6. Give the copy a record again. The record was in the lost state folder, and `plan --restore` refuses a copy without one, because it names the host to restore to. Publish the copy again as [The export and the build](#the-export-and-the-build) describes: `sitesync export`, the build, then `sitesync plan` and `sitesync apply`, each with `--data` and `--state`. `apply` writes the new record. When the copy's host still shows its build, `plan` plans only a record step.
+
+7. Put the readers' rows back on the copy's host, as [Restore a copy's rows](adapters.md#restore-a-copys-rows) describes. sitesync reads the adapters file from `~/.config/sitesync/adapters.json`; give `--adapters FILE` to `media`, `plan` and `apply` when yours is elsewhere:
 
    ```sh
    sitesync plan site/recipes --restore claude \
@@ -186,13 +217,11 @@ To put a site back when its data checkout, its media store and its copy's host a
      --data ~/src/recipes-data/recipes --state ~/.local/state/sitesync/recipes
    ```
 
-   `plan` and `apply` need the data checkout on its default branch, which sitesync reads from `refs/remotes/origin/HEAD`. In a checkout without one, such as a new repository with no remote yet, add `--data-default-branch main` to each command.
-
-6. Confirm that nothing is left to do: `sitesync media check` reports no file missing, `sitesync media fetch --fresh` reports none failed, a second `plan --restore` has no step, and a `pull` on a branch of the data checkout changes no rows file. A new `sitesync backup --out` holds the same files as the backup you started from.
+8. Confirm that nothing is left to do: `sitesync media check` reports no file missing, `sitesync media fetch --fresh` reports none failed, a second `plan --restore` has no step, and a `pull` on a branch of the data checkout changes no rows file. A new `sitesync backup --out` holds the same files as the backup you started from.
 
 Every row keeps its id, because ids come from the rows files. A row with a tombstone stays removed: `pull` and `plan --restore` never bring it back.
 
-The test `site_is_restored_from_a_backup_into_empty_targets` in `crates/sitesync/tests/backup.rs` runs these steps with made-up rows, a fake store and a fake host, after deleting the original data checkout, store and state folder. Run it with `cargo test -p sitesync --test backup`. `mise run drill:backup` installs sitesync into a new folder under `~/.cache/sitesync/` and runs the same tests against that copy.
+The test `site_is_restored_from_a_backup_into_empty_targets` in `crates/sitesync/tests/backup.rs` runs these steps with made-up rows, a fake store and a fake host, after deleting the original data checkout, store, state folder and host. It checks that `plan --restore` refuses the copy until it has a record, then writes the record directly in place of publishing the copy again. Run it with `cargo test -p sitesync --test backup`. `mise run drill:backup` installs sitesync into a new folder under `~/.cache/sitesync/` and runs the same tests against that copy.
 
 ## Recovery
 

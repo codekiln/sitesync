@@ -89,7 +89,9 @@ To change the shape of the rows:
 
 1. On a branch, raise `schema` in the manifest by one and change its collections and fields.
 2. Rewrite the rows files with any tool you like, and raise `schema` in `sitesync-data.json` in the same commit.
-3. Run `sitesync check --migrated-from REV`, where `REV` is the commit before the migration, such as `main`. For a site with `data`, make steps 2 and 3 in the data checkout: add `--data DIR`, and give a commit of the data checkout as `REV`.
+3. Run `sitesync check --migrated-from REV`, where `REV` is the commit before the migration, such as `main`.
+
+A site whose manifest says `data` keeps the manifest and `sitesync-data.json` in two repositories, so its migration is two commits, one in each; [Change the shape of the rows](data-repository.md#change-the-shape-of-the-rows) gives the steps.
 
 The migration check compares the rows and `sitesync-data.json` at `REV` with the working files, writes nothing, and exits 1 when it finds a problem:
 
