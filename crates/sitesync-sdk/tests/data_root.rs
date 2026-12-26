@@ -9,12 +9,26 @@ use sitesync_sdk::record::{self, Record};
 use sitesync_sdk::site::Site;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+/// A fresh folder for one test. The target folder may lie in a checkout,
+/// as it does in CI, where it is inside the repository, and sitesync keeps
+/// a state folder outside every repository; then use the system's
+/// temporary folder.
 fn tmp(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("sdk-data-root")
-        .join(name);
+    let in_a_checkout = |p: &Path| p.ancestors().any(|a| a.join(".git").exists());
+    let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let base = if in_a_checkout(&target) {
+        let t = fs::canonicalize(std::env::temp_dir()).unwrap();
+        assert!(
+            !in_a_checkout(&t),
+            "no folder outside a checkout to test with"
+        );
+        t.join(format!("sitesync-sdk-data-root-{}", std::process::id()))
+    } else {
+        target.join("sdk-data-root")
+    };
+    let d = base.join(name);
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     fs::canonicalize(&d).unwrap()
