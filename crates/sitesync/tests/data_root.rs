@@ -1482,3 +1482,73 @@ fn data_site_runs_check_pull_twice_plan_apply_and_resume() {
     assert!(!out(&o).contains("Hello."), "{}", out(&o));
     assert!(git_in(&t.app, &["status", "--porcelain"]).is_empty());
 }
+
+#[test]
+fn store_text_of_a_site_with_data_is_saved_not_printed() {
+    let t = T::new("store-text");
+    let m = data_manifest().replacen(
+        r#""copies""#,
+        r#""media": {"store": "photos"},
+  "copies""#,
+        1,
+    );
+    fs::write(t.site.join("sitesync.json"), m).unwrap();
+    commit_all(&t.app, "media store");
+    let store = t.cfg.join("leaky-store.sh");
+    fs::write(
+        &store,
+        "#!/bin/sh\necho 'fake-private-row-text' >&2\necho 'fake-private-row-text'\nexit 1\n",
+    )
+    .unwrap();
+    mode(&store, 0o755);
+    let p = t.cfg.join("adapters.json");
+    let body = fs::read_to_string(&p).unwrap();
+    let body = format!(
+        r#"{}, "stores": {{"photos": {{"program": "{}", "env": {{"PATH": "/usr/bin:/bin"}}}}}}}}"#,
+        body.trim_end().strip_suffix('}').unwrap(),
+        store.display()
+    );
+    fs::write(&p, body).unwrap();
+    let o = t.run(&["media", "check"]);
+    let text = out(&o);
+    assert_ne!(code(&o), 0, "{text}");
+    assert!(!text.contains("fake-private-row-text"), "{text}");
+    assert!(text.contains("saved in"), "{text}");
+    let errors = t.state.join("errors");
+    let saved: Vec<_> = fs::read_dir(&errors).unwrap().flatten().collect();
+    assert_eq!(saved.len(), 1, "{text}");
+    let f = saved[0].path();
+    assert!(
+        fs::read_to_string(&f)
+            .unwrap()
+            .contains("fake-private-row-text")
+    );
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn check_of_a_media_site_with_data_hides_a_file_name_in_git() {
+    let t = T::new("media-file-name");
+    let m = data_manifest().replacen(
+        r#""copies""#,
+        r#""media": {"store": "photos"},
+  "copies""#,
+        1,
+    );
+    fs::write(t.site.join("sitesync.json"), m).unwrap();
+    commit_all(&t.app, "media store");
+    fs::create_dir_all(t.data.join("data/files")).unwrap();
+    fs::write(t.data.join("data/files/fake-private-name.png"), "x").unwrap();
+    commit_all(&t.repo, "a file in git");
+    let o = t.run(&["check"]);
+    let text = out(&o);
+    assert_ne!(code(&o), 0, "{text}");
+    assert!(text.contains("media store"), "{text}");
+    assert!(!text.contains("fake-private-name"), "{text}");
+    let o = t.run(&["check", "--show-ids"]);
+    assert!(out(&o).contains("fake-private-name"), "{}", out(&o));
+}
