@@ -51,6 +51,7 @@ changelog_include = [
   "sitesync-agent-step",
   "sitesync-chatgpt",
   "sitesync-live",
+  "sitesync-s3",
 ]
 
 [[package]]
@@ -75,4 +76,8 @@ version_group = "sitesync"
 
 [[package]]
 name = "sitesync-live"
+version_group = "sitesync"
+
+[[package]]
+name = "sitesync-s3"
 version_group = "sitesync"

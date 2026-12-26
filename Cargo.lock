@@ -50,5 +50,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sitesync-s3"
+version = "0.1.0"
+dependencies = [
+ "sitesync-sdk",
+]
+
+[[package]]
 name = "sitesync-sdk"
 version = "0.1.0"

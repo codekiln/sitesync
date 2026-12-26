@@ -1,0 +1,20 @@
+[package]
+name = "sitesync-s3"
+description = "A sitesync store program that keeps a site's uploads in one bucket of an S3-compatible object store, through curl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sitesync-s3"
+path = "src/main.rs"
+
+[dependencies]
+# The library for the strict JSON reader, SHA-256 and the name rule; it adds
+# nothing to the dependency tree.
+sitesync-sdk = { path = "../sitesync-sdk" }
+
+[lints]
+workspace = true
