@@ -73,7 +73,7 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 
 - [x] 9.1 Add `sitesync backup --out OUT`: refuse an existing `OUT`, an `OUT` inside either checkout, a data root that fails `check`, uncommitted rows and a missing or mismatched upload; write `sitesync-data.json`, `data/` and `media/`; verify with `backup_holds_private_rows_and_their_files`, `same_backup_twice_is_identical`, `backup_into_an_existing_folder_is_refused`, `backup_into_the_app_checkout_is_refused` and `backup_names_a_missing_upload`.
 - [x] 9.2 Add `sitesync backup --verify OUT`; verify with `copied_backup_verifies`, `same_size_corruption_in_a_backup_is_reported`, `row_edited_in_a_backup_is_reported`, `stray_file_in_a_backup_is_reported` and `backup_verify_changes_nothing`.
-- [ ] 9.3 Add the restore test with made-up data: from a backup folder alone, fill an empty data checkout, an empty fake store and an empty fake host, then confirm `media check`, `media fetch --fresh`, a second `plan --restore` and a `pull` report nothing to do, every row id is the backup's, and a tombstoned row is in no rows file, export or restore request; name it `site_is_restored_from_a_backup_into_empty_targets`.
+- [x] 9.3 Add the restore test with made-up data: from a backup folder alone, fill an empty data checkout, an empty fake store and an empty fake host, then confirm `media check`, `media fetch --fresh`, a second `plan --restore` and a `pull` report nothing to do, every row id is the backup's, and a tombstoned row is in no rows file, export or restore request; name it `site_is_restored_from_a_backup_into_empty_targets`.
 
 ## 10. `sitesync-s3`
 
@@ -92,7 +92,7 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 
 ## 12. Documentation and integration
 
-- [ ] 12.1 Write `docs/data-repository.md`: the id, `--data` with `--state`, private and published collections, the export and a build that sees only it, tombstones, a migration and its check, moving an existing site, and the recovery table.
+- [x] 12.1 Write `docs/data-repository.md`: the id, `--data` with `--state`, private and published collections, the export and a build that sees only it, tombstones, a migration and its check, moving an existing site, and the recovery table.
 - [x] 12.2 Write `docs/media-store.md`: the `media` key, the `file` type and what a stored file keeps, the `stores` entry and the launcher, the store requests for someone writing a store program, the `media` and `backup` commands, importing a large file, and the B2 profile from task 10.1.
 - [x] 12.3 Update `docs/manifest.md`, `docs/rows.md`, `docs/adapters.md`, `docs/security.md` and `docs/architecture.md`, and the README; after the README changes, run the `assess-readme-style` and `assess-readme-purpose` skills and resolve what they report.
-- [ ] 12.4 Run `mise run ci` and confirm every test named above passes.
+- [x] 12.4 Run `mise run ci` and confirm every test named above passes.
