@@ -454,9 +454,12 @@ fn row_str(r: &Row, k: &str) -> String {
     }
 }
 
-/// Check a site's rows against its manifest. The manifest itself was
-/// checked when the site was opened.
-pub fn check(site: &Site) -> Result<CheckReport, String> {
+/// The rows-and-files part of `check`: each collection's rows against the
+/// manifest, rows files no collection declares, and the uploads `data/files/`
+/// holds. It reads only the folder that holds `data/`, so `backup --verify`
+/// runs it on a backup folder. Returns each collection's summary and every
+/// problem found.
+pub fn check_data(site: &Site) -> Result<(Vec<CollectionSummary>, Vec<String>), String> {
     let m = &site.manifest;
     let data = site.data_dir()?;
     let mut problems = Vec::new();
@@ -523,6 +526,14 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
     } else {
         check_files(&data, &named, &mut problems, site.shows_ids());
     }
+    Ok((collections, problems))
+}
+
+/// Check a site's rows against its manifest. The manifest itself was
+/// checked when the site was opened.
+pub fn check(site: &Site) -> Result<CheckReport, String> {
+    let m = &site.manifest;
+    let (collections, mut problems) = check_data(site)?;
     if site.data.is_some() {
         problems.extend(rows_beside_the_code(&site.dir));
     }

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+mod backup_cmd;
 mod media_cmd;
 
 const HELP: &str = "\
@@ -35,6 +36,7 @@ Commands:
   resume  Continue a command that stopped for an agent
   order   Show a work order's calls as JSON, for an agent
   media   Check, fetch, push and import the files a site keeps in its media store
+  backup  Write or verify a backup folder of a site's rows and uploads
   help    Print help for sitesync or for one command
 
 Options:
@@ -1211,6 +1213,7 @@ enum Run {
     Resume(PathBuf, Option<String>, AdapterOpts),
     Media(Vec<String>),
     Export(PathBuf, AdapterOpts),
+    Backup(Vec<String>),
 }
 
 fn topic(c: &str) -> Option<&'static str> {
@@ -1224,6 +1227,7 @@ fn topic(c: &str) -> Option<&'static str> {
         "resume" => Some(RESUME_HELP),
         "order" => Some(ORDER_HELP),
         "media" => Some(media_cmd::HELP),
+        "backup" => Some(backup_cmd::HELP),
         _ => None,
     }
 }
@@ -1245,6 +1249,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
             };
         }
         "media" => return Ok(Run::Media(it.collect())),
+        "backup" => return Ok(Run::Backup(it.collect())),
         c if topic(c).is_some() => {}
         other => return Err(format!("no command {}\n\n{HELP}", quoted(other))),
     }
@@ -1463,6 +1468,7 @@ fn main() -> ExitCode {
         Run::Resume(order, branch, opts) => resume(&order, branch.as_deref(), &opts),
         Run::Media(args) => media_cmd::run(args),
         Run::Export(dir, opts) => export(&dir, &opts),
+        Run::Backup(args) => backup_cmd::run(args),
     });
     match result {
         Ok(Done::Ok) => ExitCode::SUCCESS,

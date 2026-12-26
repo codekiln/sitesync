@@ -14,6 +14,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod adapter;
 pub mod agent;
+pub mod backup;
 pub mod data_root;
 pub mod digest;
 pub mod export;

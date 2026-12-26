@@ -17,6 +17,13 @@
 //! is missing) answers. Its `lines` are written as they are, so a test can
 //! send malformed output. Each request is appended to `SITESYNC_FAKE_LOG`
 //! with the adapter's environment and working folder.
+//!
+//! When no rule answers and `SITESYNC_FAKE_HOST` names a folder, the adapter
+//! acts as a host that keeps rows: `<folder>/<collection>.jsonl` holds one
+//! row per line in the form a pull answer sends it. A `pull` answers every
+//! row there, and for a list read one `list` line per author; a `restore`
+//! appends the rows it carries, so a later pull reads them back. A missing
+//! file is an empty host.
 
 use sitesync_sdk::json::{self, Value};
 use std::collections::BTreeMap;
@@ -94,6 +101,10 @@ fn main() {
         Some(r.clone())
     });
     let Some(rule) = rule else {
+        if let Some(host) = env.get("SITESYNC_FAKE_HOST") {
+            serve_host(std::path::Path::new(host), req);
+            return;
+        }
         println!(r#"{{"ok":false,"error":"the fake adapter has no rule for this request"}}"#);
         return;
     };
@@ -134,5 +145,108 @@ fn main() {
     }
     if let Some(Value::Int(code)) = rule.get("exit") {
         std::process::exit(*code as i32);
+    }
+}
+
+/// A string field of a request or row.
+fn text(o: &BTreeMap<String, Value>, k: &str) -> Option<String> {
+    match o.get(k) {
+        Some(Value::Str(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// Serve `pull` and `restore` from the rows kept in `host`.
+fn serve_host(host: &std::path::Path, req: &BTreeMap<String, Value>) {
+    let Some(collection) = text(req, "collection").filter(|c| {
+        !c.is_empty()
+            && c.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    }) else {
+        println!(r#"{{"ok":false,"error":"the fake host needs a collection"}}"#);
+        return;
+    };
+    let file = host.join(format!("{collection}.jsonl"));
+    let held: Vec<Value> = std::fs::read_to_string(&file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| json::parse(l, json::LIMITS).ok())
+        .collect();
+    match text(req, "op").as_deref() {
+        Some("pull") => {
+            let lists = req.get("lists") == Some(&Value::Bool(true));
+            let mut authors: Vec<String> = Vec::new();
+            for row in &held {
+                let mut o = BTreeMap::new();
+                o.insert("row".to_string(), row.clone());
+                println!("{}", json::to_string(&Value::Obj(o)));
+                if let Value::Obj(r) = row
+                    && let Some(Value::Obj(a)) = r.get("author")
+                    && let Some(id) = text(a, "id")
+                    && !authors.contains(&id)
+                {
+                    authors.push(id);
+                }
+            }
+            if lists {
+                for a in &authors {
+                    println!(
+                        r#"{{"list":{{"author":{}}}}}"#,
+                        json::to_string(&Value::Str(a.clone()))
+                    );
+                }
+                println!(r#"{{"ok":true,"cursor":null,"complete":true,"lists":true}}"#);
+            } else {
+                println!(r#"{{"ok":true,"cursor":null,"complete":true}}"#);
+            }
+        }
+        Some("restore") => {
+            let rows = match req.get("rows") {
+                Some(Value::Arr(r)) => r.clone(),
+                _ => Vec::new(),
+            };
+            let mut body = String::new();
+            for r in &held {
+                body.push_str(&json::to_string(r));
+                body.push('\n');
+            }
+            for r in &rows {
+                let Value::Obj(r) = r else { continue };
+                let mut out = BTreeMap::new();
+                let mut author = BTreeMap::new();
+                let mut fields = BTreeMap::new();
+                for (k, v) in r {
+                    match k.as_str() {
+                        "id" | "host" => {}
+                        "host_id" => {
+                            out.insert("id".to_string(), v.clone());
+                        }
+                        "author_id" => {
+                            author.insert("id".to_string(), v.clone());
+                        }
+                        "author_name" => {
+                            author.insert("name".to_string(), v.clone());
+                        }
+                        "created_at" => {
+                            out.insert("at".to_string(), v.clone());
+                        }
+                        _ => {
+                            fields.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+                out.insert("author".to_string(), Value::Obj(author));
+                out.insert("fields".to_string(), Value::Obj(fields));
+                body.push_str(&json::to_string(&Value::Obj(out)));
+                body.push('\n');
+            }
+            let _ = std::fs::create_dir_all(host);
+            if std::fs::write(&file, body).is_err() {
+                println!(r#"{{"ok":false,"error":"the fake host could not keep the rows"}}"#);
+                return;
+            }
+            println!(r#"{{"ok":true,"restored":{}}}"#, rows.len());
+        }
+        _ => println!(r#"{{"ok":false,"error":"the fake host serves only pull and restore"}}"#),
     }
 }

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+#MISE description="Install sitesync into a folder of its own and run the backup and restore drill against that copy"
+set -euo pipefail
+# The drill uses made-up repositories, the fake adapter and the fake store;
+# it reaches no account and no network. The install lives under the user's
+# cache folder, apart from ~/.cargo/bin and this checkout's target/, so the
+# drill runs the program a person would install and nothing else.
+root="${SITESYNC_DRILL_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/sitesync/drill-backup}"
+case "$root" in
+  /*) ;;
+  *) echo "drill:backup: $root is not an absolute folder" >&2; exit 2 ;;
+esac
+rm -rf "$root/bin"
+cargo install --quiet --locked --force --path crates/sitesync \
+  --root "$root" --target-dir "$root/build"
+"$root/bin/sitesync" --version
+SITESYNC_DRILL_BIN_DIR="$root/bin" cargo test --locked -p sitesync --test backup
+echo "drill:backup: passed against $root/bin/sitesync"
