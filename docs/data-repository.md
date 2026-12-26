@@ -87,6 +87,10 @@ A private collection's rows are not read.
 
 sitesync does not run your build and cannot stop it from opening a folder. If your site has its own build, give it the export folder as its only data input, and run it where the data root is absent, such as a CI job that receives only the export.
 
+## Removed rows and migrations
+
+The rows files in a data root follow the same rules as rows beside the code. To remove a row for good, replace its line with a tombstone, as [Removed rows](rows.md#removed-rows) describes; `pull`, `plan --restore` and a backup keep the tombstone, and no command brings the row back. To change the shape of the rows, raise `schema` in the manifest and in the data root's `sitesync-data.json` in the same commit, and check the rewritten rows with `sitesync check --data DIR --migrated-from REV`, as [Schema numbers and migrations](rows.md#schema-numbers-and-migrations) describes. `backup --verify` reports a backup whose schema differs from the manifest's.
+
 ## Back up and restore
 
 A backup is one plain folder that holds a site's rows and every upload they name. It needs neither the data repository's remote nor the media store, so the site can be put back when both are gone. sitesync checks a backup before anyone relies on it, and puts a site back from it with the same row ids.
