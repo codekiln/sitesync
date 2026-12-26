@@ -178,6 +178,36 @@ pub struct Manifest {
     pub features: BTreeMap<String, Feature>,
     /// The store that holds the site's uploads, when the manifest names one.
     pub media: Option<Media>,
+    /// `data`: the site's rows live in a separate checkout, given with
+    /// `--data DIR`, whose `sitesync-data.json` carries this id.
+    pub data: Option<Data>,
+}
+
+/// The manifest's `data` object: an opaque id the owner made up once. It
+/// names no repository, owner or host, and the core builds no path or
+/// address from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Data {
+    pub id: String,
+}
+
+/// A data id: 16 to 64 lowercase letters and digits.
+pub fn valid_data_id(s: &str) -> bool {
+    (16..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+fn data(v: &Value) -> Result<Data, String> {
+    let o = obj(v, "data", &["id"])?;
+    match o.get("id") {
+        Some(Value::Str(id)) if valid_data_id(id) => Ok(Data { id: id.clone() }),
+        Some(_) => Err(
+            "data.id: expected 16 to 64 lowercase letters and digits, which name no repository"
+                .into(),
+        ),
+        None => Err("data: needs id, 16 to 64 lowercase letters and digits".into()),
+    }
 }
 
 /// A host ability a feature needs. The names are fixed here; adding one is
@@ -708,7 +738,7 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
     let top = match obj(
         v,
         "manifest",
-        &["site", "copies", "collections", "features", "media"],
+        &["site", "copies", "collections", "features", "media", "data"],
     ) {
         Ok(o) => o,
         Err(e) => return Err(vec![e]),
@@ -805,12 +835,23 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
         }
         Some(_) => errs.push("features: expected an object".into()),
     }
+    let data = match top.get("data") {
+        None => None,
+        Some(v) => match data(v) {
+            Ok(d) => Some(d),
+            Err(e) => {
+                errs.push(e);
+                None
+            }
+        },
+    };
     let manifest = Manifest {
         site,
         copies,
         collections,
         features,
         media,
+        data,
     };
     for c in &manifest.copies {
         if let Err(e) = manifest.uses(c).check() {

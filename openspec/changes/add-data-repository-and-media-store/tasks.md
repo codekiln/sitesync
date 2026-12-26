@@ -4,18 +4,18 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 
 ## 1. The data root
 
-- [ ] 1.1 Parse `data` in `manifest.rs` as an object with only `id`, 16 to 64 lowercase letters and digits; verify with `data_id_naming_a_repository_is_refused` and `data_with_an_address_key_is_refused`.
-- [ ] 1.2 Add an SDK module for the data root: accept `--data DIR` only when absolute, free of symbolic links, in a git working tree, outside the site's working tree and writable only by its owner; read `sitesync-data.json` with exactly `v`, `id` and `schema`; refuse another id; verify with `data_root_inside_the_app_checkout_is_refused`, `data_root_behind_a_symlink_is_refused`, `data_root_writable_by_another_user_is_refused`, `data_marker_with_extra_key_is_refused`, `data_marker_that_is_a_symlink_is_refused` and `data_root_of_another_site_is_refused`.
-- [ ] 1.3 Add `--data` and `--data-default-branch` to `check`, `pull`, `plan` and `apply` in `main.rs`; refuse a site with `data` and no `--data`, and `--data` for a site without `data`; read and write rows only in `DIR/data/`; make `check` report `SITE/data/`; verify with `pull_without_data_root_starts_no_adapter`, `rows_left_beside_the_code_are_reported` and `pull_changes_only_the_data_checkout`.
-- [ ] 1.4 Require `--state` for a site with `data` and refuse a state folder inside the data checkout; verify with `pull_with_data_and_no_state_is_refused` and `state_folder_inside_the_data_checkout_is_refused`.
-- [ ] 1.5 Apply the default-branch refusal of `pull` to the checkout that holds the rows; this changes the requirement "Pull refuses the default branch" in `openspec/specs/row-merge/spec.md`, so run `cargo test -p sitesync-sdk --test merge`; verify with `pull_on_the_data_default_branch_is_refused` and `pull_with_the_app_on_its_default_branch_runs`.
-- [ ] 1.6 Show that rows moved unchanged into a data root pass `check` and that the next pull writes nothing; verify with `moved_rows_keep_their_ids`.
+- [x] 1.1 Parse `data` in `manifest.rs` as an object with only `id`, 16 to 64 lowercase letters and digits; verify with `data_id_naming_a_repository_is_refused` and `data_with_an_address_key_is_refused`.
+- [x] 1.2 Add an SDK module for the data root: accept `--data DIR` only when absolute, free of symbolic links, in a git working tree, outside the site's working tree and writable only by its owner; read `sitesync-data.json` with exactly `v`, `id` and `schema`; refuse another id; verify with `data_root_inside_the_app_checkout_is_refused`, `data_root_behind_a_symlink_is_refused`, `data_root_writable_by_another_user_is_refused`, `data_marker_with_extra_key_is_refused`, `data_marker_that_is_a_symlink_is_refused` and `data_root_of_another_site_is_refused`.
+- [x] 1.3 Add `--data` and `--data-default-branch` to `check`, `pull`, `plan` and `apply` in `main.rs`; refuse a site with `data` and no `--data`, and `--data` for a site without `data`; read and write rows only in `DIR/data/`; make `check` report `SITE/data/`; verify with `pull_without_data_root_starts_no_adapter`, `rows_left_beside_the_code_are_reported` and `pull_changes_only_the_data_checkout`.
+- [x] 1.4 Require `--state` for a site with `data` and refuse a state folder inside the data checkout; verify with `pull_with_data_and_no_state_is_refused` and `state_folder_inside_the_data_checkout_is_refused`.
+- [x] 1.5 Apply the default-branch refusal of `pull` to the checkout that holds the rows; this changes the requirement "Pull refuses the default branch" in `openspec/specs/row-merge/spec.md`, so run `cargo test -p sitesync-sdk --test merge`; verify with `pull_on_the_data_default_branch_is_refused` and `pull_with_the_app_on_its_default_branch_runs`.
+- [x] 1.6 Show that rows moved unchanged into a data root pass `check` and that the next pull writes nothing; verify with `moved_rows_keep_their_ids`.
 
 ## 2. Private rows in output
 
-- [ ] 2.1 For a site with `data`, print counts per collection and rule in `check`, `pull`, `plan`, `apply` and `resume`; add `--show-ids` and `--show-rows`; change `print_pull`, `print_adapter_pull` and `print_restore_plan` in `crates/sitesync/src/main.rs`; verify with `skipped_row_prints_no_id_or_text`, `reader_chosen_id_is_not_printed`, `restore_plan_prints_counts_only`, `show_ids_prints_ids_and_no_values` and `show_rows_prints_the_plan_rows`.
-- [ ] 2.2 For a site with `data`, save an adapter's or store program's standard error and `error` text under the state folder and print only the program's role, the request, how it failed and the file's path; verify with `adapter_error_holding_a_row_is_not_printed` and `store_stderr_is_saved_not_printed`.
-- [ ] 2.3 Keep the output of a site without `data` as it is; verify the existing output tests pass unchanged.
+- [x] 2.1 For a site with `data`, print counts per collection and rule in `check`, `pull`, `plan`, `apply` and `resume`; add `--show-ids` and `--show-rows`; change `print_pull`, `print_adapter_pull` and `print_restore_plan` in `crates/sitesync/src/main.rs`; verify with `skipped_row_prints_no_id_or_text`, `reader_chosen_id_is_not_printed`, `restore_plan_prints_counts_only`, `show_ids_prints_ids_and_no_values` and `show_rows_prints_the_plan_rows`.
+- [x] 2.2 For a site with `data`, save an adapter's or store program's standard error and `error` text under the state folder and print only the program's role, the request, how it failed and the file's path; verify with `adapter_error_holding_a_row_is_not_printed` and `store_stderr_is_saved_not_printed`.
+- [x] 2.3 Keep the output of a site without `data` as it is; verify the existing output tests pass unchanged.
 
 ## 3. Published collections and the export
 
@@ -33,10 +33,10 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 
 ## 5. Both checkouts in plans and work orders
 
-- [ ] 5.1 Record `data_commit` in the plan, refuse a `plan` with the data checkout off its default branch or with changes, and add `data_commit` to `record.rs` for a site with `data` only; verify with `plan_from_a_pull_branch_is_refused`, `record_of_a_site_with_data_holds_data_commit` and `data_commit_in_a_site_without_data_is_reported`.
-- [ ] 5.2 Make `apply` refuse a data checkout at another commit, with changes or off its default branch; verify with `apply_refuses_rows_merged_after_the_plan` and `apply_refuses_uncommitted_rows`.
-- [ ] 5.3 Record the data root, the data checkout's branch and commit and the site's commit in a work order in `agent.rs`, inside its hash; make `resume` refuse a change in any of them; verify with `resume_refuses_a_moved_data_checkout`, `resume_refuses_a_moved_app_checkout` and `resume_needs_no_data_flag`.
-- [ ] 5.4 In `pull`, refuse uncommitted changes to a rows file it would write unless given `--allow-dirty`; note each rows file's hash when read; before writing, check the data checkout's branch and commit and each file's hash; verify with `pull_refuses_uncommitted_rows`, `second_writer_between_read_and_write_is_detected` and `branch_switched_during_pull_is_detected`.
+- [x] 5.1 Record `data_commit` in the plan, refuse a `plan` with the data checkout off its default branch or with changes, and add `data_commit` to `record.rs` for a site with `data` only; verify with `plan_from_a_pull_branch_is_refused`, `record_of_a_site_with_data_holds_data_commit` and `data_commit_in_a_site_without_data_is_reported`.
+- [x] 5.2 Make `apply` refuse a data checkout at another commit, with changes or off its default branch; verify with `apply_refuses_rows_merged_after_the_plan` and `apply_refuses_uncommitted_rows`.
+- [x] 5.3 Record the data root, the data checkout's branch and commit and the site's commit in a work order in `agent.rs`, inside its hash; make `resume` refuse a change in any of them; verify with `resume_refuses_a_moved_data_checkout`, `resume_refuses_a_moved_app_checkout` and `resume_needs_no_data_flag`.
+- [x] 5.4 In `pull`, refuse uncommitted changes to a rows file it would write unless given `--allow-dirty`; note each rows file's hash when read; before writing, check the data checkout's branch and commit and each file's hash; verify with `pull_refuses_uncommitted_rows`, `second_writer_between_read_and_write_is_detected` and `branch_switched_during_pull_is_detected`.
 
 ## 6. Schema numbers and migrations
 

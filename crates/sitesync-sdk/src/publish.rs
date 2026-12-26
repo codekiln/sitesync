@@ -249,6 +249,9 @@ pub struct Step {
 pub struct Plan {
     pub site: String,
     pub commit: String,
+    /// For a site with `data`, the data checkout's commit the plan was made
+    /// from; `apply` refuses the plan at any other.
+    pub data_commit: Option<String>,
     pub steps: Vec<Step>,
     /// For information: the collections a pull from each copy would read.
     pub pulls: Vec<(String, Vec<String>)>,
@@ -521,6 +524,9 @@ impl Plan {
         ]);
         // A publish plan keeps the keys it always had.
         if let Value::Obj(o) = &mut v {
+            if let Some(d) = &self.data_commit {
+                o.insert("data_commit".into(), Value::Str(d.clone()));
+            }
             if !self.restores.is_empty() {
                 o.insert(
                     "restores".into(),
@@ -542,6 +548,7 @@ impl Plan {
             "v",
             "site",
             "commit",
+            "data_commit",
             "steps",
             "pulls",
             "restores",
@@ -561,6 +568,11 @@ impl Plan {
         if !valid_commit(commit) {
             return Err("the plan's commit is not 40 hexadecimal digits".into());
         }
+        let data_commit = match o.get("data_commit") {
+            None => None,
+            Some(Value::Str(d)) if valid_commit(d) => Some(d.clone()),
+            Some(_) => return Err("the plan's data_commit is not 40 hexadecimal digits".into()),
+        };
         let steps = steps
             .iter()
             .map(Step::from_value)
@@ -607,6 +619,7 @@ impl Plan {
         Ok(Plan {
             site: site.clone(),
             commit: commit.clone(),
+            data_commit,
             steps,
             pulls,
             restores,
@@ -690,6 +703,49 @@ pub(crate) fn write_file(path: &Path, text: &str) -> Result<(), String> {
     crate::site::write_new_then_rename(&tmp, path, text)
 }
 
+/// For a site with `data`, the data checkout's HEAD, after refusing a data
+/// checkout that is off its default branch or has uncommitted changes: a
+/// plan and an apply use only rows that reached the default branch. `None`
+/// for a site without `data`.
+pub fn data_commit(site: &Site, git: &Git) -> Result<Option<String>, String> {
+    let Some(d) = &site.data else {
+        return Ok(None);
+    };
+    let dg = d.git(git);
+    let default = dg.default_branch(d.default_branch.as_deref())?;
+    if dg.branch()?.as_deref() != Some(default.name.as_str()) {
+        return Err(format!(
+            "the data checkout is not on its default branch {}; merge the pulled rows there and plan from it",
+            quoted(&default.name)
+        ));
+    }
+    let changed = dg.changes()?;
+    if !changed.is_empty() {
+        return Err(format!(
+            "the data checkout has {} uncommitted changes; commit or remove them first",
+            changed.len()
+        ));
+    }
+    let commit = dg
+        .head()?
+        .ok_or_else(|| "the data checkout has no commit yet".to_string())?;
+    Ok(Some(commit))
+}
+
+/// Refuse to publish a build of a site with `data`. Its build may read only
+/// an export of the collections it publishes, and this sitesync has no
+/// `export` yet, so nothing it could publish is known to hold no private
+/// row. `plan --restore` and `apply` of a restore plan still run.
+pub fn refuse_private_publish(site: &Site) -> Result<(), String> {
+    if site.private() {
+        return Err(format!(
+            "site {} keeps its rows in a data repository, and this sitesync cannot yet export the collections it publishes, so it publishes no build of it; plan --restore still runs",
+            quoted(&site.manifest.site)
+        ));
+    }
+    Ok(())
+}
+
 /// The default plan file: `plan.json` in the state folder.
 pub fn default_plan_path(site: &Site) -> Result<PathBuf, String> {
     Ok(crate::agent::state_dir(site)?.join("plan.json"))
@@ -706,8 +762,12 @@ pub fn plan(
     pending: Option<Pending>,
 ) -> Result<(Plan, PathBuf), Stop> {
     let site = ctx.site;
+    site.need_state("plan")?;
     refuse_changes(git, &[])?;
     let commit = head(git)?;
+    let data_commit = data_commit(site, git)?;
+    refuse_private_publish(site)?;
+    ctx.data = crate::data_root::snapshot(site, git)?;
     let (mut index, mut steps, mut out, mut pend) = (0usize, Vec::new(), out.to_path_buf(), None);
     let mut only = only.to_vec();
     if let Some(p) = pending {
@@ -849,6 +909,7 @@ pub fn plan(
     let plan = Plan {
         site: site.manifest.site.clone(),
         commit,
+        data_commit,
         steps,
         pulls,
         restores: Vec::new(),
@@ -943,6 +1004,29 @@ pub fn check_apply(
             "HEAD is not the tip of the default branch {}; apply publishes only what the default branch holds",
             quoted(&default.name)
         ));
+    }
+    site.need_state("apply")?;
+    let data = data_commit(site, git)?;
+    match (&plan.data_commit, &data) {
+        (None, None) => {}
+        (Some(was), Some(now)) if was == now => {}
+        (Some(was), Some(now)) => {
+            return Err(format!(
+                "the data checkout is at {now}, but the plan was made at {was}; run plan again"
+            ));
+        }
+        (None, Some(_)) => {
+            return Err("the plan has no data_commit, but the site keeps its rows in a data repository; run plan again".into());
+        }
+        (Some(_), None) => {
+            return Err(
+                "the plan has a data_commit, but the site keeps its rows in its own data/ folder"
+                    .into(),
+            );
+        }
+    }
+    if !plan.steps.is_empty() {
+        refuse_private_publish(site)?;
     }
     Ok(Checked {
         plan,
@@ -1109,6 +1193,7 @@ pub fn apply(
 ) -> Result<ApplyReport, Stop> {
     let site = ctx.site;
     let checked = check_apply(site, git, plan_path, default_branch)?;
+    ctx.data = crate::data_root::snapshot(site, git)?;
     let (start, mut phase, mut pend, mut restart, mut delegated, restore) = match resume {
         Some((digest, r)) => {
             if digest != checked.plan_digest {
@@ -1172,6 +1257,7 @@ pub fn apply(
                 host_id: live.host_id.clone(),
                 digest: step.to.clone(),
                 commit: plan.commit.clone(),
+                data_commit: plan.data_commit.clone(),
             };
             record::write(site, &r)?;
             let p = record::record_path(site, copy)?;

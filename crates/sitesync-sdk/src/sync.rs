@@ -6,8 +6,9 @@
 //! writes the rows files, all together.
 
 use crate::agent::{self, Ctx, Loaded, Pending, Resumed, Stop};
+use crate::data_root;
 use crate::files;
-use crate::git::{Git, refuse_default_branch};
+use crate::git::Git;
 use crate::json::{self, Value};
 use crate::manifest::{Access, Collection, FILE_ADAPTER_MAX_BYTES, Kind, Type};
 use crate::media;
@@ -32,6 +33,9 @@ pub struct AdapterPull<'a> {
     /// [`MAX_NEW_FILE_BYTES`] bytes of files.
     pub allow_large_files: bool,
     pub default_branch: Option<&'a str>,
+    /// Pull into a rows file of a site with `data` that has uncommitted
+    /// changes.
+    pub allow_dirty: bool,
 }
 
 /// The most new files one pull may add without `--allow-large-files`.
@@ -195,6 +199,7 @@ impl PullState {
             ),
             ("allow_removal", Value::Bool(p.allow_removal)),
             ("allow_large_files", Value::Bool(p.allow_large_files)),
+            ("allow_dirty", Value::Bool(p.allow_dirty)),
             (
                 "default_branch",
                 p.default_branch
@@ -301,20 +306,30 @@ impl PullState {
     }
 }
 
+/// The options a pull order was started with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullOptions {
+    pub allow_removal: bool,
+    pub allow_large_files: bool,
+    pub allow_dirty: bool,
+    pub default_branch: Option<String>,
+}
+
 /// The options a pull order was started with: `--allow-removal`,
-/// `--allow-large-files` and the default branch.
-pub fn pull_options(progress: &Value) -> (bool, bool, Option<String>) {
+/// `--allow-large-files`, `--allow-dirty` and the default branch.
+pub fn pull_options(progress: &Value) -> PullOptions {
     let Value::Obj(o) = progress else {
-        return (false, false, None);
+        return PullOptions::default();
     };
-    (
-        o.get("allow_removal") == Some(&Value::Bool(true)),
-        o.get("allow_large_files") == Some(&Value::Bool(true)),
-        match o.get("default_branch") {
+    PullOptions {
+        allow_removal: o.get("allow_removal") == Some(&Value::Bool(true)),
+        allow_large_files: o.get("allow_large_files") == Some(&Value::Bool(true)),
+        allow_dirty: o.get("allow_dirty") == Some(&Value::Bool(true)),
+        default_branch: match o.get("default_branch") {
             Some(Value::Str(b)) => Some(b.clone()),
             _ => None,
         },
-    )
+    }
 }
 
 /// The keys a pull request adds for a collection with `image` fields:
@@ -365,7 +380,8 @@ pub fn pull(
     resumed: Option<(&Loaded, Pending)>,
 ) -> Result<AdapterPullReport, Stop> {
     let site = ctx.site;
-    refuse_default_branch(git, p.default_branch, "pull")?;
+    site.need_state("pull")?;
+    site::refuse_pull_on_default(site, git, p.default_branch)?;
     site::check_host(&site.manifest, p.copy)?;
     // A site with a media store needs its store program; without one the
     // pull stops here, before any adapter or store program starts.
@@ -416,6 +432,10 @@ pub fn pull(
             )
         }
     };
+    // Before any adapter starts: the rows files this pull would write must
+    // be committed, and their hashes are noted for the check before writing.
+    let snap = data_root::start_pull(site, git, &st.names, p.allow_dirty)?;
+    ctx.data = snap.clone();
     let rec = record::read(site, p.copy)?;
     while st.index < st.names.len() {
         let name = st.names[st.index].clone();
@@ -515,7 +535,7 @@ pub fn pull(
         ..AdapterPullReport::default()
     };
     let resolved = resolve_files(&st);
-    let files_dir = site.dir.join("data").join("files");
+    let files_dir = site.data_dir()?.join("files");
     let mut candidates: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     // For a site with a media store: the names git's rows hold now, and
     // the names a pulled row holds already that the store returned with the
@@ -564,11 +584,19 @@ pub fn pull(
             ));
             continue;
         }
-        for k in &g.skipped {
+        if site.shows_ids() {
+            for k in &g.skipped {
+                report.notes.push(format!(
+                    "{name}: the adapter skipped row {}: {}",
+                    k.id,
+                    printable(&k.reason)
+                ));
+            }
+        } else if !g.skipped.is_empty() {
+            // The reason is the adapter's text, which can quote the row.
             report.notes.push(format!(
-                "{name}: the adapter skipped row {}: {}",
-                k.id,
-                printable(&k.reason)
+                "{name}: the adapter skipped {} rows",
+                g.skipped.len()
             ));
         }
         let have = if col.kind == Kind::Append && col.has_upload() {
@@ -594,7 +622,15 @@ pub fn pull(
             } else {
                 Place::Git(&files_dir)
             };
-            match resolve_images(&mut v, col, &resolved, &st.files, place, &mut candidates) {
+            match resolve_images(
+                &mut v,
+                col,
+                &resolved,
+                &st.files,
+                place,
+                &mut candidates,
+                site.shows_ids(),
+            ) {
                 Ok(()) => input.push(v),
                 Err(why) => {
                     skipped.push((format!("{}:{hid}", p.copy), why));
@@ -637,15 +673,19 @@ pub fn pull(
                 .map_err(|e| format!("{e}; no rows file was written"))?;
             report.files_read_back = newly.len();
         }
+        // Held until the rows files are written, when it is dropped.
+        let _lock = data_root::before_write(site, git, snap.as_ref())?;
         report.reports = site::write_prepared(site, prepared)?;
         return Ok(report);
     }
+    // Held until the rows files are written, when it is dropped.
+    let _lock = data_root::before_write(site, git, snap.as_ref())?;
     if prepared.iter().any(site::Prepared::writes) {
         let write: Vec<(String, Vec<u8>)> = candidates
             .into_iter()
             .filter(|(n, _)| named.as_ref().is_some_and(|s| s.contains(n)))
             .collect();
-        report.files_written = files::write_files(&site.dir, &write)?;
+        report.files_written = files::write_files(&site.rows_root(), &write)?;
     }
     report.reports = site::write_prepared(site, prepared)?;
     if let Some(named) = &named {
@@ -712,6 +752,7 @@ fn resolve_images(
     sent: &BTreeMap<String, Held>,
     place: Place,
     candidates: &mut BTreeMap<String, Vec<u8>>,
+    show: bool,
 ) -> Result<(), String> {
     let Value::Obj(o) = row else {
         return Ok(());
@@ -726,13 +767,19 @@ fn resolve_images(
                     Some(Value::Str(t)) => t.clone(),
                     Some(_) => return Err(format!("{f} is not a file reference")),
                 };
+                // A site with `data` names no value in a reason.
+                let shown = if show {
+                    printable(&t)
+                } else {
+                    "the row".into()
+                };
                 let name = match sent.get(&t) {
                     Some(h) => {
                         let cap = (*max_bytes).min(FILE_ADAPTER_MAX_BYTES);
                         if h.bytes.len() > cap {
                             return Err(format!(
                                 "{f}: the file for {} is {} bytes, more than the {cap} a pull carries for this field; import a larger file with sitesync media import",
-                                printable(&t),
+                                shown,
                                 h.bytes.len()
                             ));
                         }
@@ -740,9 +787,7 @@ fn resolve_images(
                             &h.bytes[..h.bytes.len().min(files::HEAD)],
                             types,
                         )
-                        .map_err(|e| {
-                            format!("{f}: the file for {} was refused: {e}", printable(&t))
-                        })?;
+                        .map_err(|e| format!("{f}: the file for {} was refused: {e}", shown))?;
                         let name = format!("{}.{}", files::sha256_hex(&h.bytes), kind.name());
                         candidates
                             .entry(name.clone())
@@ -750,9 +795,13 @@ fn resolve_images(
                         name
                     }
                     None => {
-                        place
-                            .allows(&t, &field.ty)
-                            .map_err(|e| format!("{f}: {e}"))?;
+                        place.allows(&t, &field.ty).map_err(|e| {
+                            if show {
+                                format!("{f}: {e}")
+                            } else {
+                                format!("{f}: the pull carried no file for the row, and the file it names is not where the site keeps uploads")
+                            }
+                        })?;
                         t
                     }
                 };
@@ -767,12 +816,18 @@ fn resolve_images(
             Some(Value::Str(t)) => t.clone(),
             Some(_) => return Err(format!("{f} is not a file reference")),
         };
+        // A site with `data` names no value in a reason: the reason is
+        // printed, and the value is a row's.
+        let shown = if show {
+            printable(&t)
+        } else {
+            "the row".into()
+        };
         match resolved.get(&t) {
             Some(Ok(r)) if r.sent > max_bytes => {
                 return Err(format!(
                     "{f}: the file for {} is {} bytes, more than its max_bytes {max_bytes}",
-                    printable(&t),
-                    r.sent
+                    shown, r.sent
                 ));
             }
             Some(Ok(r)) => {
@@ -782,14 +837,15 @@ fn resolve_images(
                 o.insert(f.clone(), Value::Str(r.name.clone()));
             }
             Some(Err(e)) => {
-                return Err(format!(
-                    "{f}: the file for {} was refused: {e}",
-                    printable(&t)
-                ));
+                return Err(format!("{f}: the file for {} was refused: {e}", shown));
             }
-            None => place
-                .allows(&t, &field.ty)
-                .map_err(|e| format!("{f}: {e}"))?,
+            None => place.allows(&t, &field.ty).map_err(|e| {
+                if show {
+                    format!("{f}: {e}")
+                } else {
+                    format!("{f}: the pull carried no file for the row, and the file it names is not where the site keeps uploads")
+                }
+            })?,
         }
     }
     Ok(())
@@ -966,7 +1022,7 @@ fn check_files(site: &Site, st: &PullState, allow_large: bool) -> Result<usize, 
     let ignored = st.files.keys().filter(|r| !named.contains(*r)).count();
     let dir = match site.manifest.media {
         Some(_) => media::media_dir(site)?,
-        None => site.dir.join("data").join("files"),
+        None => site.data_dir()?.join("files"),
     };
     let mut new = BTreeSet::new();
     let mut new_bytes = 0usize;
@@ -1080,6 +1136,7 @@ pub fn resume(
 ) -> Result<ResumeDone, Stop> {
     let site: &Site = ctx.site;
     let (loaded, state) = agent::resume(site, ctx.adapters, &ctx.orders, dir, &ctx.by)?;
+    refuse_moved_checkouts(site, git, &loaded)?;
     if ctx.by.run.is_some() && loaded.order.by.run != ctx.by.run {
         return Err(Stop::Failed(format!(
             "{}: the order belongs to another run",
@@ -1118,7 +1175,7 @@ pub fn resume(
                 .map(ResumeDone::Apply)
         }
         ("pull", Resumed::Ready(p)) => {
-            let (allow_removal, allow_large_files, branch) = pull_options(&p.progress);
+            let o = pull_options(&p.progress);
             let copy = p.copy.clone();
             pull(
                 ctx,
@@ -1126,9 +1183,10 @@ pub fn resume(
                 &AdapterPull {
                     copy: &copy,
                     collection: None,
-                    allow_removal,
-                    allow_large_files,
-                    default_branch: branch.as_deref(),
+                    allow_removal: o.allow_removal,
+                    allow_large_files: o.allow_large_files,
+                    default_branch: o.default_branch.as_deref(),
+                    allow_dirty: o.allow_dirty,
                 },
                 Some((&loaded, p)),
             )
@@ -1154,9 +1212,38 @@ pub fn resume(
     }
 }
 
-/// The site a work order belongs to, opened with the state folder the
-/// order recorded, which is checked again.
+/// Refuse to continue an order of a site with `data` when either checkout
+/// moved after the order was written: the data root, the data checkout's
+/// branch, commit, uncommitted changes or rows files, or the site's commit.
+pub fn refuse_moved_checkouts(site: &Site, git: &Git, l: &Loaded) -> Result<(), String> {
+    let now = data_root::snapshot(site, git)?;
+    match (&l.order.data, &now) {
+        (None, None) => Ok(()),
+        (Some(was), Some(now)) => match was.moved(now) {
+            None => Ok(()),
+            Some(what) => Err(format!(
+                "{}: {what} changed after the work order was written; run the command again",
+                l.dir.display()
+            )),
+        },
+        _ => Err(format!(
+            "{}: the order and the site disagree on whether the rows live in a data repository; run the command again",
+            l.dir.display()
+        )),
+    }
+}
+
+/// The site a work order belongs to, opened with the state folder and,
+/// for a site with `data`, the data root the order recorded, each checked
+/// again, so `resume` needs neither flag.
 pub fn order_site(orders: &Path, dir: &Path) -> Result<Site, String> {
-    let (site_dir, state) = agent::order_site(orders, dir)?;
-    Site::open(&site_dir)?.with_state(state.as_deref())
+    let l = agent::read_order(orders, dir)?;
+    let o = l.order;
+    let (data, branch) = match &o.data {
+        Some(d) => (Some(d.root.as_path()), d.default_branch.as_deref()),
+        None => (None, None),
+    };
+    Site::open(&o.site_dir)?
+        .with_state(o.state.as_deref())?
+        .with_data(data, branch)
 }

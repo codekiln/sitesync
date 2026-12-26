@@ -152,6 +152,7 @@ pub fn write(
         calls,
         progress,
         files: BTreeMap::new(),
+        data: None,
     };
     agent::write_order(site, orders, order, &[])
 }
