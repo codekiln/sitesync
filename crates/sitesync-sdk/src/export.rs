@@ -18,7 +18,7 @@ use crate::agent::{random_id, state_dir};
 use crate::files::verify_named;
 use crate::json::Value;
 use crate::manifest::{Collection, Reach};
-use crate::merge::{Row, upload_name, write_rows};
+use crate::merge::{Row, author_id, clean, upload_name, write_rows};
 use crate::site::{Site, quoted};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -63,7 +63,28 @@ fn need_private(site: &Site, what: &str) -> Result<(), String> {
     site.need_state(what)
 }
 
-/// What an export of the rows in the data root holds now.
+/// Whether a published row is one `check` accepts: its fields and kept
+/// keys are exactly what [`clean`] keeps, and its author id follows the
+/// rule. A row that is not would reach a build with a value no reader could
+/// have written through the manifest, such as a key the manifest does not
+/// declare, so the export refuses it rather than drop or rewrite it.
+fn row_is_clean(row: &Row, col: &Collection) -> bool {
+    let mut body = row.clone();
+    for k in ["id", "host", "host_id"] {
+        body.remove(k);
+    }
+    if let Some(a) = body.get("author_id")
+        && !matches!(a, Value::Str(t) if author_id(t))
+    {
+        return false;
+    }
+    matches!(clean(&body, col), Ok(c) if c == body)
+}
+
+/// What an export of the rows in the data root holds now. Fails, naming
+/// only the collection and a count, when a published rows file cannot be
+/// read or holds a row that breaks the manifest; a private collection's
+/// rows are not read at all.
 pub fn contents(site: &Site) -> Result<Contents, String> {
     let mut out = Contents::default();
     for (name, col) in &site.manifest.collections {
@@ -71,8 +92,20 @@ pub fn contents(site: &Site) -> Result<Contents, String> {
             out.private.push(name.clone());
             continue;
         }
-        let (rows, _) = site.load_rows(name)?;
+        let (rows, _) = site.load_rows(name).map_err(|_| {
+            format!(
+                "published collection {}: its rows file cannot be read as rows; run sitesync check",
+                quoted(name)
+            )
+        })?;
         let kept: Vec<Row> = rows.into_iter().filter(|r| !is_tombstone(r, col)).collect();
+        let bad = kept.iter().filter(|r| !row_is_clean(r, col)).count();
+        if bad > 0 {
+            return Err(format!(
+                "published collection {}: {bad} rows break the manifest, so none is exported; run sitesync check",
+                quoted(name)
+            ));
+        }
         for row in &kept {
             for (f, field) in &col.fields {
                 if let Some(Value::Str(v)) = row.get(f)
@@ -119,14 +152,17 @@ fn remove(p: &Path) -> Result<(), String> {
 }
 
 /// `sitesync export`: write `<state>/export/` anew from the data root's
-/// rows, replacing what an earlier export left. When an upload a published
-/// row names is missing or fails its check, write no export, remove the
-/// earlier one, and name the file in the report.
+/// rows, replacing what an earlier export left. The earlier export is
+/// removed first, so whatever fails afterwards, such as a row that breaks
+/// the manifest or an upload a published row names that is missing or fails
+/// its check, leaves no export for a build to read. A missing upload is
+/// named in the report.
 pub fn export(site: &Site) -> Result<Report, String> {
     need_private(site, "export")?;
-    let contents = contents(site)?;
     let state = state_dir(site)?;
     let dir = state.join("export");
+    remove(&dir)?;
+    let contents = contents(site)?;
     let tmp = state.join(format!(".export-{}", random_id()));
     let built = write_folder(site, &tmp, &contents);
     let missing = match built {
@@ -136,7 +172,6 @@ pub fn export(site: &Site) -> Result<Report, String> {
             return Err(e);
         }
     };
-    remove(&dir)?;
     if !missing.is_empty() {
         remove(&tmp)?;
     } else {

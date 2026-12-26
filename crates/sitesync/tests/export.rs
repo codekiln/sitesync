@@ -810,3 +810,153 @@ fn build_refuses_an_export_for_a_site_without_data() {
     assert_eq!(code(&o), 2, "{}", out(&o));
     assert!(out(&o).contains("applies only to a site"), "{}", out(&o));
 }
+
+// ---------- review: fail closed, and the privacy fixture ----------
+
+#[test]
+fn export_refuses_a_published_row_with_a_key_the_manifest_lacks() {
+    let t = T::new("export-undeclared-key");
+    assert_eq!(code(&t.run(&["export"])), 0);
+    let mut leaked = recipe("r1", "Bread", &t.shared.0);
+    leaked.insert_str(1, r#""email_of_reader":"PRIVATE-SENTINEL","#);
+    t.write("recipes", &[leaked, tombstone("r2")]);
+    commit(&t.repo, "a row with an undeclared key");
+    let o = t.run(&["export"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("1 rows break the manifest"), "{}", out(&o));
+    assert!(!out(&o).contains("PRIVATE-SENTINEL"), "{}", out(&o));
+    // The earlier export is gone, so no build can read stale rows.
+    assert!(!t.export().exists());
+}
+
+#[test]
+fn export_refuses_a_published_row_with_an_invalid_field() {
+    let t = T::new("export-invalid-field");
+    let long = "x".repeat(10);
+    let m = manifest(&data_key(), true).replace(
+        r#""title": {"type": "text"}"#,
+        r#""title": {"type": "text", "max": 5}"#,
+    );
+    fs::write(t.site.join("sitesync.json"), m).unwrap();
+    commit(&t.app, "titles are short");
+    t.write("recipes", &[recipe("r1", &long, &t.shared.0)]);
+    commit(&t.repo, "a long title");
+    let o = t.run(&["export"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(!out(&o).contains(&long), "{}", out(&o));
+    assert!(!t.export().exists());
+}
+
+#[test]
+fn export_refuses_a_malformed_published_rows_file() {
+    let t = T::new("export-malformed");
+    assert_eq!(code(&t.run(&["export"])), 0);
+    fs::write(
+        t.data.join("data/recipes.jsonl"),
+        "{\"title\": \"PRIVATE-SENTINEL\"\n",
+    )
+    .unwrap();
+    commit(&t.repo, "a broken rows file");
+    let o = t.run(&["export"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("cannot be read as rows"), "{}", out(&o));
+    assert!(!out(&o).contains("PRIVATE-SENTINEL"), "{}", out(&o));
+    assert!(!t.export().exists());
+}
+
+#[test]
+fn plan_after_a_failed_export_is_refused() {
+    let t = T::new("plan-after-failed-export");
+    assert_eq!(code(&t.run(&["export"])), 0);
+    t.build();
+    t.script(&[(r#"{"op":"status"}"#, &[LIVE_NONE])]);
+    fs::remove_file(t.data.join("data/files").join(&t.shared.0)).unwrap();
+    commit(&t.repo, "lose the photo");
+    assert_eq!(code(&t.run(&["export"])), 1);
+    let o = t.run(&["plan"]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("holds no export"), "{}", out(&o));
+}
+
+/// Copy `from` into `to`, file by file, replacing the photo placeholders.
+fn copy_fixture(from: &Path, to: &Path, shared: &str, secret: &str) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap().flatten() {
+        let (p, q) = (e.path(), to.join(e.file_name()));
+        if p.is_dir() {
+            copy_fixture(&p, &q, shared, secret);
+        } else {
+            let text = fs::read_to_string(&p)
+                .unwrap()
+                .replace("{SHARED_PHOTO}", shared)
+                .replace("{PRIVATE_PHOTO}", secret);
+            fs::write(q, text).unwrap();
+        }
+    }
+}
+
+#[test]
+fn privacy_fixture_reaches_no_export_build_or_output() {
+    let t = T::new("privacy-fixture");
+    let fixture = repo_top().join("crates/sitesync/tests/fixtures/private-export");
+    fs::remove_dir_all(&t.site).unwrap();
+    fs::remove_dir_all(t.data.join("data")).unwrap();
+    copy_fixture(&fixture.join("site"), &t.site, &t.shared.0, &t.secret.0);
+    copy_fixture(
+        &fixture.join("data-root"),
+        &t.data,
+        &t.shared.0,
+        &t.secret.0,
+    );
+    fs::create_dir_all(t.data.join("data/files")).unwrap();
+    t.put_file(&t.shared);
+    t.put_file(&t.secret);
+    commit(&t.app, "the fixture site");
+    commit(&t.repo, "the fixture rows");
+    let mut said = String::new();
+    let o = t.run(&["export"]);
+    said.push_str(&out(&o));
+    assert_eq!(code(&o), 0, "{said}");
+    let dist = t.state.join("dist");
+    let o = site_build(&[
+        "--site",
+        t.site.to_str().unwrap(),
+        "--copy",
+        "claude",
+        "--out",
+        dist.to_str().unwrap(),
+        "--export",
+        t.export().to_str().unwrap(),
+    ]);
+    said.push_str(&out(&o));
+    assert_eq!(code(&o), 0, "{said}");
+    t.script(&[(r#"{"op":"status"}"#, &[LIVE_NONE])]);
+    let o = t.run(&["plan"]);
+    said.push_str(&out(&o));
+    assert_eq!(code(&o), 0, "{said}");
+    let exported = T::all_text(&t.export());
+    let built = T::all_text(&dist.join("claude"));
+    let planned = fs::read_to_string(t.state.join("plan.json")).unwrap();
+    for (what, text) in [
+        ("export", &exported),
+        ("build", &built),
+        ("plan", &planned),
+        ("output", &said),
+    ] {
+        assert!(
+            !text.contains("PRIVATE-SENTINEL"),
+            "the {what} holds a private value"
+        );
+        assert!(
+            !text.contains(&t.secret.0),
+            "the {what} names a private photo"
+        );
+        assert!(!text.contains("removed"), "the {what} holds a tombstone");
+    }
+    // A published row keeps its author metadata, which the build shows.
+    for text in [&exported, &built] {
+        assert!(text.contains("\"author_name\":\"Sample Cook\""));
+        assert!(text.contains("\"author_id\":\"reader-1\""));
+        assert!(text.contains("\"created_at\":\"2026-01-02T03:04:05Z\""));
+    }
+}

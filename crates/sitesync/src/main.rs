@@ -253,8 +253,13 @@ row names. Give the build this folder as its only data input, such as
 mise run site:build --export DIR/export. plan refuses an export that differs
 from the data checkout's commit.
 
-Exits 1, names each upload that is missing or does not hash to its name,
-and leaves no export.";
+A published row keeps its author metadata (author_id, author_name,
+created_at, source_url), which a build can show.
+
+export removes the earlier export first, so a failed export leaves none.
+Exits 2 when a published rows file holds a row check would report, naming
+the collection and a count only. Exits 1 and names each upload that is
+missing or does not hash to its name.";
 
 const APPLY_HELP: &str = "\
 Publish the copies a plan lists, through their adapters

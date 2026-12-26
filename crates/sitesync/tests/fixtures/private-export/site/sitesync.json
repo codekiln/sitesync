@@ -1,0 +1,22 @@
+{
+  "site": "recipes",
+  "data": {"id": "k7q2m9x4c1v8b3n6"},
+  "copies": ["claude"],
+  "collections": {
+    "recipes": {
+      "kind": "append", "reach": "git", "publish": true,
+      "fields": {"title": {"type": "text", "max": 80}, "photo": {"type": "image"}},
+      "on": {"claude": "write"}
+    },
+    "notes": {
+      "kind": "append", "reach": "git",
+      "fields": {"text": {"type": "text"}, "photo": {"type": "image"}},
+      "on": {"claude": "write"}
+    },
+    "contacts": {
+      "kind": "state", "reach": "git", "publish": false,
+      "fields": {"phone": {"type": "text"}},
+      "on": {"claude": "write"}
+    }
+  }
+}
