@@ -93,6 +93,6 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 ## 12. Documentation and integration
 
 - [ ] 12.1 Write `docs/data-repository.md`: the id, `--data` with `--state`, private and published collections, the export and a build that sees only it, tombstones, a migration and its check, moving an existing site, and the recovery table.
-- [ ] 12.2 Write `docs/media-store.md`: the `media` key, the `file` type and what a stored file keeps, the `stores` entry and the launcher, the store requests for someone writing a store program, the `media` and `backup` commands, importing a large file, and the B2 profile from task 10.1.
-- [ ] 12.3 Update `docs/manifest.md`, `docs/rows.md`, `docs/adapters.md`, `docs/security.md` and `docs/architecture.md`, and the README; after the README changes, run the `assess-readme-style` and `assess-readme-purpose` skills and resolve what they report.
+- [x] 12.2 Write `docs/media-store.md`: the `media` key, the `file` type and what a stored file keeps, the `stores` entry and the launcher, the store requests for someone writing a store program, the `media` and `backup` commands, importing a large file, and the B2 profile from task 10.1.
+- [x] 12.3 Update `docs/manifest.md`, `docs/rows.md`, `docs/adapters.md`, `docs/security.md` and `docs/architecture.md`, and the README; after the README changes, run the `assess-readme-style` and `assess-readme-purpose` skills and resolve what they report.
 - [ ] 12.4 Run `mise run ci` and confirm every test named above passes.
