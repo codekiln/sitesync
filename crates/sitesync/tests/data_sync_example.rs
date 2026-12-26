@@ -425,21 +425,46 @@ struct S {
     work: PathBuf,
     cfg: PathBuf,
     state: PathBuf,
+    /// The site folder, and for a site with `data`, the data root.
+    site: PathBuf,
+    data: Option<PathBuf>,
 }
 
+/// The made-up id a site with `data` and its data root share.
+const DATA_ID: &str = "k7q2m9x4c1v8b3n6";
+
 impl S {
+    /// A site whose rows live beside it, in the checkout the script pushes.
     fn new(name: &str) -> S {
+        S::build(name, false)
+    }
+
+    /// A site in an app checkout of its own, whose rows live in a data
+    /// repository: the checkout the script pushes holds the data root.
+    fn with_data(name: &str) -> S {
+        S::build(name, true)
+    }
+
+    fn build(name: &str, with_data: bool) -> S {
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join("data-sync-script")
             .join(name);
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let root = fs::canonicalize(&root).unwrap();
+        let work = root.join("work");
+        let (site, data) = if with_data {
+            (root.join("app/site"), Some(work.join("reading-list")))
+        } else {
+            (work.join("site"), None)
+        };
         let s = S {
             origin: root.join("origin.git"),
-            work: root.join("work"),
+            work,
             cfg: root.join("cfg"),
             state: root.join("state"),
+            site,
+            data,
             root,
         };
         for d in [&s.cfg, &s.state] {
@@ -465,9 +490,30 @@ impl S {
                 s.work.to_str().unwrap(),
             ],
         );
-        fs::create_dir_all(s.work.join("site/data")).unwrap();
-        fs::write(s.work.join("site/sitesync.json"), MANIFEST).unwrap();
-        fs::write(s.work.join("site/data/.keep"), "").unwrap();
+        if let Some(data) = &s.data {
+            let manifest = MANIFEST.replacen(
+                r#""copies""#,
+                &format!(r#""data": {{"id": "{DATA_ID}"}}, "copies""#),
+                1,
+            );
+            fs::create_dir_all(&s.site).unwrap();
+            fs::write(s.site.join("sitesync.json"), manifest).unwrap();
+            let app = s.root.join("app");
+            s.git(&app, &["init", "--quiet"]);
+            s.git(&app, &["add", "-A"]);
+            s.git(&app, &["commit", "--quiet", "-m", "start"]);
+            fs::create_dir_all(data.join("data")).unwrap();
+            fs::write(
+                data.join("sitesync-data.json"),
+                format!(r#"{{"v":1,"id":"{DATA_ID}","schema":1}}"#),
+            )
+            .unwrap();
+            fs::write(data.join("data/.keep"), "").unwrap();
+        } else {
+            fs::create_dir_all(s.site.join("data")).unwrap();
+            fs::write(s.site.join("sitesync.json"), MANIFEST).unwrap();
+            fs::write(s.site.join("data/.keep"), "").unwrap();
+        }
         s.git(&s.work, &["add", "-A"]);
         s.git(&s.work, &["commit", "--quiet", "-m", "start"]);
         s.git(
@@ -563,11 +609,11 @@ impl S {
             .env("GH_LOG", self.root.join("gh.log"))
             .env("GH_OPEN", self.root.join("gh-open"))
             .env("SITESYNC", sitesync)
-            .env("SYNC_SITE", self.work.join("site"))
+            .env("SYNC_SITE", &self.site)
             .env("SYNC_COPY", "claude")
             .env("SYNC_STATE", &self.state)
             .env("SYNC_ADAPTERS", self.cfg.join("adapters.json"))
-            .env_remove("SYNC_DATA")
+            .env("SYNC_DATA", self.data.as_deref().unwrap_or(Path::new("")))
             .output()
             .unwrap()
     }
@@ -922,4 +968,48 @@ fn a_run_with_nothing_new_on_an_open_branch_leaves_it_as_it_was() {
         );
     }
     assert_eq!(s.gh_calls().len(), calls, "{:?}", s.gh_calls());
+}
+
+#[test]
+fn a_site_with_a_data_repository_pushes_its_rows_and_prints_none() {
+    let s = S::with_data("data-repo");
+    s.host(&[comment("c1", "made-up-private-words")], DONE, DONE);
+    let o = s.sync();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let head = s.remote_branch().expect("the branch was not pushed");
+    let rows = s.remote_file(&head, "reading-list/data/comments.jsonl");
+    assert!(rows.contains("made-up-private-words"), "{rows}");
+    for private in ["made-up-private-words", "claude:c1", "c1"] {
+        assert!(
+            !out(&o).contains(private),
+            "the run printed {private}: {}",
+            out(&o)
+        );
+    }
+    assert_eq!(
+        s.gh_calls()
+            .iter()
+            .filter(|c| c.starts_with("pr create"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_partial_pull_of_a_data_repository_fails_and_prints_no_row() {
+    let s = S::with_data("data-partial");
+    s.host(&[comment("c1", "made-up-private-words")], DONE, CUT_SHORT);
+    let o = s.sync();
+    assert_eq!(code(&o), 1, "{}", out(&o));
+    assert!(
+        out(&o).contains("pull: not a full copy: incomplete read of ratings"),
+        "{}",
+        out(&o)
+    );
+    assert!(!out(&o).contains("made-up-private-words"), "{}", out(&o));
+    let head = s.remote_branch().expect("the rows read were not pushed");
+    assert!(
+        s.remote_file(&head, "reading-list/data/comments.jsonl")
+            .contains("claude:c1")
+    );
 }
