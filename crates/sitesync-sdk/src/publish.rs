@@ -109,17 +109,24 @@ pub fn image_problems(site: &Site, copy: &str, d: &Describe) -> Vec<String> {
         if col.on.get(copy) != Some(&Access::Write) {
             continue;
         }
-        if let Some((field, _)) = col
-            .fields
-            .iter()
-            .find(|(_, f)| matches!(f.ty, crate::manifest::Type::Image { .. }))
-        {
+        if let Some((field, _)) = col.fields.iter().find(|(_, f)| f.ty.is_upload()) {
+            let what = if f_is_image(col, field) {
+                "image"
+            } else {
+                "file"
+            };
             problems.push(format!(
-                "{name}: the manifest gives {copy} write access to image field {field}, but its adapter does not send files; give {copy} link or none for {name}"
+                "{name}: the manifest gives {copy} write access to {what} field {field}, but its adapter does not send files; give {copy} link or none for {name}"
             ));
         }
     }
     problems
+}
+
+fn f_is_image(col: &crate::manifest::Collection, field: &str) -> bool {
+    col.fields
+        .iter()
+        .any(|(n, f)| n == field && matches!(f.ty, crate::manifest::Type::Image { .. }))
 }
 
 /// Refuse a pull from `copy` when its adapter cannot send the files of an

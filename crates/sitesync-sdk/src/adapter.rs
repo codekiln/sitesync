@@ -44,6 +44,8 @@ pub struct Entry {
 pub struct Adapters {
     pub path: PathBuf,
     entries: BTreeMap<String, Entry>,
+    /// Store programs, by store name or `<site folder>#<store>`.
+    stores: BTreeMap<String, Entry>,
     /// The environment `git` runs with, when the file gives one.
     pub git_env: Option<BTreeMap<String, String>>,
 }
@@ -194,6 +196,62 @@ fn env(v: Option<&Value>, at: &str) -> Result<BTreeMap<String, String>, String> 
     Ok(out)
 }
 
+/// Whether an environment name looks like it holds a credential: it
+/// contains `KEY`, `SECRET`, `TOKEN` or `PASSWORD` in any letter case.
+pub fn credential_name(name: &str) -> bool {
+    let up = name.to_ascii_uppercase();
+    ["KEY", "SECRET", "TOKEN", "PASSWORD"]
+        .iter()
+        .any(|w| up.contains(w))
+}
+
+/// Read the `stores` object: each entry has `program` and `env` under the
+/// rules an adapter's have, and no `env` name that looks like it holds a
+/// credential. A store's key reaches its program only from a launcher the
+/// entry names as its program, never from this file.
+fn store_entries(
+    list: &BTreeMap<String, Value>,
+    shown: &str,
+    worktree: &Path,
+) -> Result<BTreeMap<String, Entry>, String> {
+    let mut out = BTreeMap::new();
+    for (key, ev) in list {
+        let at = format!("{shown}: stores.{}", quoted(key));
+        let store = match key.rsplit_once('#') {
+            Some((dir, store)) if dir.starts_with('/') => store,
+            Some(_) => return Err(format!("{at}: a site folder before # must be absolute")),
+            None => key.as_str(),
+        };
+        if !valid_name(store) {
+            return Err(format!("{at}: not a store name"));
+        }
+        let e = only(ev, &at, &["program", "env"])?;
+        let program = match e.get("program") {
+            Some(Value::Str(p)) => PathBuf::from(p),
+            _ => return Err(format!("{at}: program must be an absolute path")),
+        };
+        check_trusted(&program, "the store program", worktree).map_err(|m| format!("{at}: {m}"))?;
+        let env = env(e.get("env"), &format!("{at}.env"))?;
+        if let Some(name) = env.keys().find(|k| credential_name(k)) {
+            return Err(format!(
+                "{at}.env: {} looks like it holds a credential; a store's key must come from a launcher program, never from the adapters file",
+                quoted(name)
+            ));
+        }
+        out.insert(
+            key.clone(),
+            Entry {
+                program,
+                env,
+                read_tools: Vec::new(),
+                write_tools: Vec::new(),
+                restore_tools: Vec::new(),
+            },
+        );
+    }
+    Ok(out)
+}
+
 fn only<'a>(
     v: &'a Value,
     at: &str,
@@ -216,7 +274,7 @@ impl Adapters {
         let shown = path.display();
         let bytes = fs::read(path).map_err(|e| format!("{shown}: {e}"))?;
         let v = json::parse_bytes(&bytes, json::LIMITS).map_err(|e| format!("{shown}: {e}"))?;
-        let top = only(&v, &shown.to_string(), &["v", "adapters", "git"])?;
+        let top = only(&v, &shown.to_string(), &["v", "adapters", "git", "stores"])?;
         if top.get("v") != Some(&Value::Int(1)) {
             return Err(format!("{shown}: v must be 1"));
         }
@@ -282,11 +340,24 @@ impl Adapters {
                 },
             );
         }
+        let stores = match top.get("stores") {
+            None => BTreeMap::new(),
+            Some(Value::Obj(list)) => store_entries(list, &shown.to_string(), worktree)?,
+            Some(_) => return Err(format!("{shown}: stores must be an object")),
+        };
         Ok(Adapters {
             path: path.to_path_buf(),
             entries,
+            stores,
             git_env,
         })
+    }
+
+    /// The store program of `store` for the site in `site_dir`, an absolute
+    /// path: `<site_dir>#<store>` first, then `<store>`.
+    pub fn store(&self, site_dir: &Path, store: &str) -> Option<&Entry> {
+        let key = format!("{}#{store}", site_dir.display());
+        self.stores.get(&key).or_else(|| self.stores.get(store))
     }
 
     /// The adapter of `copy` for the site in `site_dir`, an absolute path:

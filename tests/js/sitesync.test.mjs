@@ -246,6 +246,32 @@ test("image_value_holding_an_address_loads_nothing", async () => {
   assert.equal(fetch.calls.length, before);
 });
 
+// ---------- file values ----------
+
+test("file_value_becomes_a_download_link", async () => {
+  const { site, fetch } = await open({ host: "static" });
+  const doc = documentWith([]);
+  const before = fetch.calls.length;
+  const value = `${"cd".repeat(32)}.pdf`;
+  const a = site.fileLink(value, "Recipe sheet", doc);
+  assert.deepEqual(tags(a), ["A"]);
+  assert.equal(a.getAttribute("href"), `https://site.example/s/files/${value}`);
+  assert.equal(a.getAttribute("download"), value);
+  assert.equal(a.textContent, "Recipe sheet");
+  assert.equal(fetch.calls.length, before);
+  for (const ext of ["mp3", "mp4", "wav"]) {
+    assert.deepEqual(tags(site.fileLink(`${"cd".repeat(32)}.${ext}`, "x", doc)), ["A"]);
+  }
+});
+
+test("file_value_holding_an_address_builds_nothing", async () => {
+  const { site } = await open({ host: "static" });
+  const doc = documentWith([]);
+  for (const v of ["https://example.test/sheet.pdf", "//example.test/x.pdf", "javascript:alert(1)", "data:application/pdf;base64,AA", `files/${"cd".repeat(32)}.pdf`, `${"CD".repeat(32)}.pdf`, `${"cd".repeat(32)}.png`, `${"cd".repeat(32)}.html`, "", null, 7]) {
+    assert.equal(site.fileLink(v, "x", doc), null, String(v));
+  }
+});
+
 test("a host id resolves only through the upload handle's asset lookup", async () => {
   const claude = fakeClaude({ assets: { upload: async () => ({}), url: async (id) => (id === "a1" ? "https://files.example/a1" : "javascript:alert(1)") } });
   const { site } = await open({ host: "claude", claude });

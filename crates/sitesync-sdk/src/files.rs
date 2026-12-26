@@ -7,10 +7,11 @@
 //! in the unused part of the last character. Every other string is refused, so
 //! one file has exactly one encoding.
 
-use crate::digest::{hex, sha256};
+use crate::digest::{Sha256, hex, sha256};
+use crate::manifest::FileType;
 use crate::site::quoted;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The value of each byte in the standard alphabet, or 255 for a byte outside it.
@@ -878,4 +879,175 @@ pub fn write_files(site_dir: &Path, files: &[(String, Vec<u8>)]) -> Result<usize
         fs::rename(tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(staged.len())
+}
+
+/// How many leading bytes [`file_kind`] needs to tell every kind apart.
+pub const HEAD: usize = 16;
+
+/// Recognizes a PDF, MP3, MP4 or WAV file from its first bytes alone:
+/// `%PDF-`; an ID3 tag or an MPEG audio layer III frame header; an ISO base
+/// media `ftyp` box; or a RIFF header whose form type is `WAVE`. A file with
+/// the signature of PNG, JPEG, GIF or WebP is refused first, so an image
+/// reaches a site only through an `image` field and its checks.
+pub fn file_kind(head: &[u8]) -> Result<FileType, String> {
+    if image_kind(head).is_ok() {
+        return Err(
+            "file begins with an image signature; an image arrives only through an image field"
+                .to_string(),
+        );
+    }
+    if head.starts_with(b"%PDF-") {
+        Ok(FileType::Pdf)
+    } else if head.starts_with(b"ID3")
+        || (head.len() >= 2 && head[0] == 0xff && head[1] & 0xe0 == 0xe0 && (head[1] >> 1) & 3 == 1)
+    {
+        Ok(FileType::Mp3)
+    } else if head.len() >= 8 && &head[4..8] == b"ftyp" {
+        Ok(FileType::Mp4)
+    } else if head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WAVE" {
+        Ok(FileType::Wav)
+    } else {
+        Err("file does not begin with the signature of PDF, MP3, MP4 or WAV".to_string())
+    }
+}
+
+/// [`file_kind`], accepted only when the kind is one of `types`.
+pub fn check_file_kind(head: &[u8], types: &[FileType]) -> Result<FileType, String> {
+    let kind = file_kind(head)?;
+    if types.contains(&kind) {
+        Ok(kind)
+    } else {
+        let list: Vec<&str> = types.iter().map(|t| t.name()).collect();
+        Err(format!(
+            "file is {}, which the field does not take ({})",
+            kind.name(),
+            list.join(", ")
+        ))
+    }
+}
+
+/// What a streaming hash saw: the SHA-256 in hex, the length, and up to
+/// [`HEAD`] leading bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hashed {
+    pub sha256: String,
+    pub len: u64,
+    pub head: Vec<u8>,
+}
+
+/// Hashes everything `r` gives, 64 KiB at a time, copying each piece to
+/// `out` when one is given, and stops with an error past `cap` bytes. It
+/// never holds more than one piece of the input in memory.
+pub fn hash_stream(
+    mut r: impl Read,
+    mut out: Option<&mut dyn Write>,
+    cap: u64,
+) -> Result<Hashed, String> {
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut len = 0u64;
+    let mut head = Vec::with_capacity(HEAD);
+    loop {
+        let n = match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        len += n as u64;
+        if len > cap {
+            return Err(format!("larger than {cap} bytes"));
+        }
+        let take = (HEAD - head.len()).min(n);
+        head.extend_from_slice(&buf[..take]);
+        h.update(&buf[..n]);
+        if let Some(w) = out.as_mut() {
+            w.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(Hashed {
+        sha256: hex(&h.finish()),
+        len,
+        head,
+    })
+}
+
+/// The extensions an image is written with.
+pub const IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "gif", "webp"];
+
+/// Opens `path` for reading only when it is a regular file and not a
+/// symbolic link, both before and after the open.
+pub fn open_regular(path: &Path) -> Result<fs::File, String> {
+    let shown = path.display();
+    let md = fs::symlink_metadata(path).map_err(|e| format!("{shown}: {e}"))?;
+    if md.file_type().is_symlink() {
+        return Err(format!("{shown}: is a symbolic link"));
+    }
+    if !md.is_file() {
+        return Err(format!("{shown}: not a regular file"));
+    }
+    let f = fs::File::open(path).map_err(|e| format!("{shown}: {e}"))?;
+    let after = f.metadata().map_err(|e| format!("{shown}: {e}"))?;
+    if !after.is_file() {
+        return Err(format!("{shown}: not a regular file"));
+    }
+    Ok(f)
+}
+
+/// Checks the file at `path` against `name`, `<sha256>.<ext>`: the content
+/// must hash to the name, as computed while reading it, and pass every rule
+/// for an upload of its type. An image must be one the core would have
+/// written: a PNG, JPEG, GIF or WebP that cleaning leaves unchanged, named by
+/// the type its signature gives. Any other file must carry the signature of
+/// the kind its extension names. Nothing a store said about the file, such
+/// as a size or a checksum, takes part.
+pub fn verify_named(path: &Path, name: &str) -> Result<(), String> {
+    let Some((hash, ext)) = name.split_once('.') else {
+        return Err(format!("{}: not a name <sha256>.<ext>", quoted(name)));
+    };
+    if !is_sha256_hex(hash) {
+        return Err(format!("{}: not a name <sha256>.<ext>", quoted(name)));
+    }
+    let f = open_regular(path)?;
+    if IMAGE_EXTENSIONS.contains(&ext) {
+        let mut bytes = Vec::new();
+        f.take(crate::manifest::IMAGE_MAX_BYTES_CAP as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if bytes.len() > crate::manifest::IMAGE_MAX_BYTES_CAP {
+            return Err(format!("{name}: larger than any image field allows"));
+        }
+        if sha256_hex(&bytes) != hash {
+            return Err(format!("{name}: its content does not hash to its name"));
+        }
+        let (kind, rebuilt) = rebuild_image(&bytes).map_err(|e| format!("{name}: {e}"))?;
+        if kind.extension() != ext {
+            return Err(format!(
+                "{name}: its content is {}, not .{ext}",
+                kind.extension()
+            ));
+        }
+        if rebuilt != bytes {
+            return Err(format!(
+                "{name}: cleaning would change it; it holds parts beyond what an image needs to display"
+            ));
+        }
+        return Ok(());
+    }
+    let Some(want) = FileType::from_name(ext) else {
+        return Err(format!("{}: not a name <sha256>.<ext>", quoted(name)));
+    };
+    let h = hash_stream(f, None, crate::manifest::FILE_MAX_BYTES_CAP as u64)
+        .map_err(|e| format!("{name}: {e}"))?;
+    if h.sha256 != hash {
+        return Err(format!("{name}: its content does not hash to its name"));
+    }
+    let kind = file_kind(&h.head).map_err(|e| format!("{name}: {e}"))?;
+    if kind != want {
+        return Err(format!(
+            "{name}: its content is {}, not .{ext}",
+            kind.name()
+        ));
+    }
+    Ok(())
 }

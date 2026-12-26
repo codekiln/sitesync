@@ -46,6 +46,8 @@ export const MAX_MESSAGE_CHARS = 2000;
 export const MAX_SPEECH_CHARS = 2000;
 /** An `image` value git holds: a file in the site's `files/` folder, named by its SHA-256. */
 export const FILE_NAME = /^[0-9a-f]{64}\.(png|jpg|gif|webp)$/;
+/** A `file` value: a PDF, MP3, MP4 or WAV file in the site's `files/` folder, named by its SHA-256. */
+export const DOWNLOAD_NAME = /^[0-9a-f]{64}\.(pdf|mp3|mp4|wav)$/;
 
 /** The largest upload. */
 export const MAX_UPLOAD_BYTES = 32 << 20;
@@ -301,6 +303,19 @@ export function createSitesync(env) {
       } catch {
         return null;
       }
+    }
+
+    /**
+     * A download link for a `file` value, or null to show nothing. Only a
+     * value named by its hash, `<sha256>.<pdf|mp3|mp4|wav>`, becomes a link
+     * to `files/<value>` with the `download` attribute; any other value,
+     * such as an address a reader wrote, builds nothing. The page never
+     * shows or plays the file itself, so no viewer or player runs it.
+     */
+    fileLink(value, text = "Download", doc = globalThis.document) {
+      if (typeof value !== "string" || !DOWNLOAD_NAME.test(value)) return null;
+      const href = new URL(`files/${value}`, this._base).href;
+      return elIn(doc, "a", { href, download: value, rel: "noopener" }, String(text));
     }
 
     /** Where a row came from, in words. */

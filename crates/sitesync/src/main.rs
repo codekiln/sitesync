@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+mod media_cmd;
+
 const HELP: &str = "\
 sitesync: publish one web application to several hosts and keep its readers' data in git
 
@@ -30,6 +32,7 @@ Commands:
   result  Save the output of one tool call of a work order
   resume  Continue a command that stopped for an agent
   order   Show a work order's calls as JSON, for an agent
+  media   Check, fetch, push and import the files a site keeps in its media store
   help    Print help for sitesync or for one command
 
 Options:
@@ -103,7 +106,14 @@ collection whose read the adapter did not call complete is left unchanged.
 
 An append collection gains the rows git lacks. A state collection's rows
 from COPY are replaced by the rows read. Writes only
-SITE/data/<collection>.jsonl. Prints + for a new row, ~ for a changed
+SITE/data/<collection>.jsonl, and SITE/data/files/ for an uploaded image.
+
+For a site whose manifest names a media store, pull writes nothing to
+SITE/data/files/. Before it writes any rows file it asks the store which
+files the rows newly name it holds, sends the others, then reads every one
+of them back and requires the hash in its name; when any step fails it
+writes no rows file and exits 2. The store program comes from the stores
+entry of the adapters file; without one, pull starts no program. Prints + for a new row, ~ for a changed
 row, - for a removed row, and ! for a skipped row with the reason.";
 
 const PLAN_HELP: &str = "\
@@ -423,6 +433,12 @@ fn print_adapter_pull(r: &AdapterPullReport) {
     }
     if r.files_written > 0 {
         println!("data/files: wrote {} files", r.files_written);
+    }
+    if r.files_read_back > 0 {
+        println!(
+            "media store: sent {} files, read back {} with the hash in their name",
+            r.files_stored, r.files_read_back
+        );
     }
     for n in &r.files_removed {
         println!("data/files: removed {n}, which no row names");
@@ -788,6 +804,7 @@ enum Run {
     Apply(PathBuf, PathBuf, Option<String>, AdapterOpts),
     Result(PathBuf, String, Option<PathBuf>, bool),
     Resume(PathBuf, Option<String>, AdapterOpts),
+    Media(Vec<String>),
 }
 
 fn topic(c: &str) -> Option<&'static str> {
@@ -799,6 +816,7 @@ fn topic(c: &str) -> Option<&'static str> {
         "result" => Some(RESULT_HELP),
         "resume" => Some(RESUME_HELP),
         "order" => Some(ORDER_HELP),
+        "media" => Some(media_cmd::HELP),
         _ => None,
     }
 }
@@ -819,6 +837,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
                     .ok_or(format!("no command {}", quoted(&c))),
             };
         }
+        "media" => return Ok(Run::Media(it.collect())),
         c if topic(c).is_some() => {}
         other => return Err(format!("no command {}\n\n{HELP}", quoted(other))),
     }
@@ -993,6 +1012,7 @@ fn main() -> ExitCode {
         }
         Run::Result(order, n, file, failed) => result(&order, &n, file.as_deref(), failed),
         Run::Resume(order, branch, opts) => resume(&order, branch.as_deref(), &opts),
+        Run::Media(args) => media_cmd::run(args),
     });
     match result {
         Ok(Done::Ok) => ExitCode::SUCCESS,

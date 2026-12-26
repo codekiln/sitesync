@@ -72,6 +72,15 @@ pub fn image_name(t: &str) -> bool {
         && matches!(ext, "png" | "jpg" | "gif" | "webp")
 }
 
+/// Whether `t` is `<64 lowercase hex>.<ext>` with `ext` one of `exts`: the
+/// only form an `image` or `file` value takes in git.
+pub fn upload_name(t: &str, exts: &[&str]) -> bool {
+    let Some((hash, ext)) = t.split_once('.') else {
+        return false;
+    };
+    crate::files::is_sha256_hex(hash) && exts.contains(&ext)
+}
+
 /// Whether `t` follows the author-id rule: 1 to 128 ASCII letters, digits,
 /// `_` or `-`. An adapter builds paths and host ids from an author id, so
 /// one such as `../admin` must never reach git.
@@ -133,12 +142,23 @@ pub fn clean(row: &Row, col: &Collection) -> Result<Row, String> {
                     ));
                 }
             }
+            // A file value is the name of an object in the site's media
+            // store, `<sha256>.<ext>` with one of the field's types.
+            (Type::File { types, .. }, Some(Value::Str(t))) => {
+                if !upload_name(t, &spec.ty.extensions()) {
+                    let list: Vec<&str> = types.iter().map(|t| t.name()).collect();
+                    return Err(format!(
+                        "{f} is not a file name of the form <sha256>.<{}>",
+                        list.join("|")
+                    ));
+                }
+            }
             (ty, Some(_)) => {
                 let want = match ty {
                     Type::Text { .. } => "text",
                     Type::Int { .. } => "an integer",
                     Type::Bool => "true or false",
-                    Type::Image { .. } => "a file name",
+                    Type::Image { .. } | Type::File { .. } => "a file name",
                 };
                 return Err(format!("{f} is not {want}"));
             }
