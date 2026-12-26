@@ -157,7 +157,14 @@ pub fn write(site: &Site, git: &Git, out: &Path) -> Result<Result<Written, Refus
     };
     site.need_state("backup")?;
     let out = out_folder(site, out)?;
-    refuse_uncommitted(site, d, git)?;
+    // A pull holds this lock while it writes rows; holding it here keeps
+    // another sitesync from writing while the backup reads.
+    let _held = data_root::lock(d, git)?;
+    // The uncommitted check reads the snapshot's own list of changes, so a
+    // change made before the snapshot is never taken for a commit's rows.
+    let before =
+        data_root::snapshot(site, git)?.ok_or("backup: no snapshot of the data checkout")?;
+    refuse_uncommitted(site, d, &before.changes)?;
     let report = site::check(site)?;
     if !report.problems.is_empty() {
         return Ok(Err(Refused {
@@ -188,7 +195,10 @@ pub fn write(site: &Site, git: &Git, out: &Path) -> Result<Result<Written, Refus
         ));
     }
     private_dir(&tmp)?;
-    let r = fill(site, d, &tmp, &named, &uploads);
+    let r = fill(site, d, &tmp, &named, &uploads).and_then(|w| {
+        consistent(site, git, &before, &tmp)?;
+        Ok(w)
+    });
     match r {
         Ok(mut w) => {
             fs::rename(&tmp, &out).map_err(|e| {
@@ -217,8 +227,7 @@ fn uploads_folder(site: &Site) -> Result<PathBuf, String> {
 
 /// Refuse uncommitted changes to the data root's marker or rows: a backup
 /// is of a commit, so the same commit always gives the same folder.
-fn refuse_uncommitted(site: &Site, d: &DataRoot, git: &Git) -> Result<(), String> {
-    let changes = d.git(git).changes()?;
+fn refuse_uncommitted(site: &Site, d: &DataRoot, changes: &[String]) -> Result<(), String> {
     let mut watched: Vec<String> = Vec::new();
     if let Some(r) = d.relative(&d.dir.join(MARKER)) {
         watched.push(r);
@@ -234,6 +243,42 @@ fn refuse_uncommitted(site: &Site, d: &DataRoot, git: &Git) -> Result<(), String
             "backup: the data checkout {} has {n} uncommitted changes to the rows; commit them, then run backup again",
             d.top.display()
         ));
+    }
+    Ok(())
+}
+
+/// Refuse a backup whose inputs changed while it was written: the data
+/// checkout's branch, commit, changes or any rows file, the marker, the
+/// site's commit or its manifest, compared before and after; and a copied
+/// rows file or marker that differs from the one the first snapshot read.
+/// So every backup holds the rows of one commit.
+fn consistent(
+    site: &Site,
+    git: &Git,
+    before: &data_root::Snapshot,
+    tmp: &Path,
+) -> Result<(), String> {
+    let after =
+        data_root::snapshot(site, git)?.ok_or("backup: no snapshot of the data checkout")?;
+    if let Some(what) = before.moved(&after).or_else(|| {
+        (after.changes != before.changes).then(|| "the data checkout's changes".to_string())
+    }) {
+        return Err(format!(
+            "{what} changed while backup ran, so another process is writing to the checkouts; nothing was written; run backup again"
+        ));
+    }
+    if data_root::file_hash(&tmp.join(MARKER))? != before.marker {
+        return Err(format!(
+            "{MARKER} changed while backup copied it; nothing was written; run backup again"
+        ));
+    }
+    for (name, hash) in &before.rows {
+        let copied = data_root::file_hash(&tmp.join("data").join(format!("{name}.jsonl")))?;
+        if &copied != hash {
+            return Err(format!(
+                "the rows file of {name} changed while backup copied it; nothing was written; run backup again"
+            ));
+        }
     }
     Ok(())
 }

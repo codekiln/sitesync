@@ -37,7 +37,9 @@ that does not exist yet and lies outside both checkouts:
                                 media store; a site without one keeps its
                                 uploads in OUT/data/files/
 It writes no time, no credential and no file of the state folder, so one
-data commit always gives the same folder. It writes nothing, and exits 1,
+data commit always gives the same folder. It holds the data checkout's
+write lock, and writes nothing, exiting 2, when the checkouts or the rows
+change while it runs. It writes nothing, and exits 1,
 when the data root fails check or an upload is not in the verified media
 folder with the hash in its name; run sitesync media fetch first. It exits
 2 when OUT exists or the rows have uncommitted changes.
@@ -45,7 +47,9 @@ folder with the hash in its name; run sitesync media fetch first. It exits
 --verify reads OUT and writes nothing. It exits 1 and reports a data id
 that differs, a row that breaks the manifest, a named upload that is
 missing or does not hash to its name, an entry that is not a regular file,
-and a file no row names.
+and a file no row names. It cannot notice a valid row that went missing:
+keep a SHA256SUMS list of the folder elsewhere and check it with
+sha256sum -c, as docs/data-repository.md describes.
 
 To restore, copy OUT/sitesync-data.json and OUT/data/ into a data checkout
 on a branch, run sitesync check --data DIR, then sitesync media push --from

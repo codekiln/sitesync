@@ -464,6 +464,21 @@ fn seeded(group: &str, name: &str) -> Place {
 // ---------- 9.1 backup --out ----------
 
 #[test]
+fn help_names_the_backup_command() {
+    let o = Command::new(bin("sitesync"))
+        .args(["help", "backup"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains("--verify <OUT>"), "{}", out(&o));
+    let o = Command::new(bin("sitesync"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(out(&o).contains("backup  Write or verify"), "{}", out(&o));
+}
+
+#[test]
 fn backup_holds_private_rows_and_their_files() {
     let p = seeded("write", "private-rows");
     let to = p.root.join("backup-1");
@@ -605,6 +620,105 @@ fn backup_without_state_is_refused() {
     assert!(!to.exists());
 }
 
+#[test]
+fn backup_while_another_sitesync_writes_is_refused() {
+    let p = seeded("write", "locked");
+    let lock = p.repo.join(".git/sitesync-write.lock");
+    fs::write(&lock, "").unwrap();
+    let to = p.root.join("backup");
+    let o = p.backup(&to);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("another sitesync is writing"),
+        "{}",
+        out(&o)
+    );
+    assert!(!to.exists());
+    assert!(lock.exists(), "backup removed a lock it did not take");
+}
+
+/// A `git` that changes a rows file of the data checkout on its `n`th
+/// start, then runs the real `git`, so a test can change the rows at each
+/// point of a backup in turn.
+fn git_changing_rows_at(p: &Place, n: u32) -> PathBuf {
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    let dir = p.root.join(format!("git-at-{n}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let count = dir.join("starts");
+    let rows = p.data.join("data/messages.jsonl");
+    let script = dir.join("git");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nn=$(cat '{c}' 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > '{c}'\nif [ \"$n\" = {n} ]; then\n  sed -e 's/First of reader one./Changed meanwhile./' '{r}' > '{r}.new' && mv '{r}.new' '{r}'\nfi\nexec '{real}' \"$@\"\n",
+            c = count.display(),
+            r = rows.display(),
+        ),
+    )
+    .unwrap();
+    mode(&script, 0o755);
+    dir
+}
+
+#[test]
+fn rows_changed_while_backup_runs_never_reach_it() {
+    let p = seeded("write", "changed-meanwhile");
+    let committed = p.rows("messages");
+    let mut refused = 0;
+    for n in 1..=16 {
+        git_in(&p.repo, &["checkout", "--quiet", "--", "."]);
+        let dir = git_changing_rows_at(&p, n);
+        let to = p.root.join(format!("backup-{n}"));
+        let path = format!("{}:/usr/bin:/bin", dir.display());
+        let o = Command::new(bin("sitesync"))
+            .env("XDG_STATE_HOME", &p.state_home)
+            .env("PATH", &path)
+            .current_dir(&p.site)
+            .args([
+                "backup",
+                "--out",
+                to.to_str().unwrap(),
+                "--data",
+                p.data.to_str().unwrap(),
+                "--state",
+                p.state.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        match code(&o) {
+            0 => assert_eq!(
+                fs::read_to_string(to.join("data/messages.jsonl")).unwrap(),
+                committed,
+                "start {n}: the backup holds rows of no commit"
+            ),
+            2 => {
+                assert!(!to.exists(), "start {n}: {}", out(&o));
+                refused += 1;
+            }
+            c => panic!("start {n}: exit {c}: {}", out(&o)),
+        }
+        assert!(
+            !p.root.join(format!(".backup-{n}.partial")).exists(),
+            "start {n}"
+        );
+    }
+    assert!(
+        refused > 1,
+        "no start was refused, so the test changed nothing"
+    );
+    git_in(&p.repo, &["checkout", "--quiet", "--", "."]);
+}
+
 // ---------- 9.2 backup --verify ----------
 
 /// A seeded site and a backup of it, copied to other storage and back.
@@ -710,6 +824,61 @@ fn backup_missing_an_upload_is_reported() {
     let o = p.verify(&copy);
     assert_eq!(code(&o), 1, "{}", out(&o));
     assert!(out(&o).contains(name.as_str()), "{}", out(&o));
+}
+
+/// The checksum program: `sha256sum` where it exists, else `shasum -a 256`.
+fn sha256_tool() -> &'static str {
+    let has = Command::new("sh")
+        .args(["-c", "command -v sha256sum"])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    if has { "sha256sum" } else { "shasum -a 256" }
+}
+
+/// Run the commands docs/data-repository.md gives to write, or check, a
+/// SHA256SUMS file kept outside a backup folder.
+fn sums(folder: &Path, file: &Path, check: bool) -> Output {
+    let tool = sha256_tool();
+    let cmd = if check {
+        format!(
+            "cd '{}' && {tool} -c '{}'",
+            folder.display(),
+            file.display()
+        )
+    } else {
+        format!(
+            "cd '{}' && find . -type f | LC_ALL=C sort | xargs {tool} > '{}'",
+            folder.display(),
+            file.display()
+        )
+    };
+    Command::new("sh").args(["-c", &cmd]).output().unwrap()
+}
+
+#[test]
+fn removed_valid_row_is_caught_by_the_checksums_kept_beside_the_backup() {
+    let (p, copy) = copied_backup("sums");
+    let file = p.root.join("copied-back.SHA256SUMS");
+    let o = sums(&copy, &file, false);
+    assert!(o.status.success(), "{}", out(&o));
+    assert_eq!(fs::read_to_string(&file).unwrap().lines().count(), 5);
+    assert!(sums(&copy, &file, true).status.success());
+    // One valid row removed: every remaining row and file still keeps the
+    // manifest's rules, so --verify cannot see it. The checksums can.
+    let f = copy.join("data/messages.jsonl");
+    let lines: Vec<String> = fs::read_to_string(&f)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(str::to_string)
+        .collect();
+    fs::write(&f, lines.join("\n") + "\n").unwrap();
+    assert_eq!(code(&p.verify(&copy)), 0);
+    let o = sums(&copy, &file, true);
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(out(&o).contains("messages.jsonl"), "{}", out(&o));
 }
 
 #[test]

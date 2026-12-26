@@ -115,23 +115,39 @@ The backup folder holds:
 
 The folder and its files are readable only by their owner, because they hold private rows. The backup holds no time, no credential and no file of the state folder, so the same data commit always gives the same folder.
 
+`backup` holds the data checkout's write lock while it runs, so no `pull` writes in between, and it copies the rows of one commit: it writes nothing and exits 2 when the data checkout, its rows files or the site's commit changed while it ran.
+
 `backup --out` writes nothing and exits 1 when the data root fails `sitesync check`, or when an upload a row names is missing from the verified media folder or does not hash to its name; run `media fetch` and try again. It exits 2 when the folder exists, lies inside either checkout, or when the data checkout has uncommitted changes to its rows.
+
+### Keep checksums beside the backup
+
+`backup --verify` checks each row and file against the manifest, so it cannot notice a valid row that went missing: the rows that are left still keep every rule. Right after writing the backup, list a SHA-256 checksum of every file in it, in the standard format of `sha256sum`, and keep that list apart from the backup, such as on other storage:
+
+```sh
+cd ~/backups/recipes-1
+find . -type f | LC_ALL=C sort | xargs sha256sum > ~/backups/recipes-1.SHA256SUMS
+```
+
+On macOS, use `shasum -a 256` in place of `sha256sum`.
 
 ### Check a backup
 
-Check a backup before you rely on it, such as after copying it to other storage and back:
+Check a backup before you rely on it, such as after copying it to other storage and back. Run both checks:
 
 ```sh
 sitesync backup site/recipes --verify ~/backups/recipes-1
+cd ~/backups/recipes-1 && sha256sum -c ~/backups/recipes-1.SHA256SUMS
 ```
 
 `--verify` needs only the site folder and the backup. It reads the backup and writes nothing. It exits 1, and names what it found, for a data id that differs from the manifest's, a row that breaks the manifest, a named upload that is missing or whose content does not hash to its name, an entry that is a link or not a regular file, and a file no row names.
+
+`sha256sum -c` reports each file whose content changed or that is missing since you listed the checksums, such as a rows file that lost a valid row. It does not report a file added since, which `--verify` does.
 
 ### Restore from a backup
 
 To put a site back when its data checkout, its media store and its copy's host are all lost:
 
-1. Check the backup with `sitesync backup site/recipes --verify ~/backups/recipes-1`.
+1. Check the backup with `sitesync backup --verify` and its checksums, as [Check a backup](#check-a-backup) describes.
 
 2. Make a data checkout, such as a clone of a new, empty repository, and a branch in it:
 
