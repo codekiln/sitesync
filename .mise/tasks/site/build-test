@@ -72,6 +72,47 @@ cmp -s "site/photos/data/files/$sample" "$out/pages/files/$sample" ||
   fail "the photos build lacks the sample photo"
 host_is "$out/pages" static
 
+# Without --stamp, a build holds no stamp.
+[[ ! -e $out/pages/sitesync-build.json && ! -e $out/pages/sitesync-changelog.json ]] ||
+  fail "a build without --stamp holds a stamp"
+
+# With --stamp: a copy of the chat demo in a repository of its own, since
+# CI checks out one commit and stamp needs full history. A commit outside
+# the demo leaves its stamp, and so its build, alone.
+target=$(cargo metadata --format-version 1 --no-deps | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).target_directory))')
+cargo build --quiet -p sitesync
+sitesync=$target/debug/sitesync
+cache=${XDG_CACHE_HOME:-$HOME/.cache}
+mkdir -p "$cache"
+repo=$(mktemp -d "$cache/sitesync-build-test.XXXXXX")
+trap 'rm -rf "$out" "$src" "$repo"' EXIT
+mkdir -p "$repo/site" "$repo/.mise/tasks/site"
+cp -R site/chat site/shared "$repo/site/"
+rm -rf "$repo/site/chat/dist" "$repo/site/chat/.sitesync"
+cp "$build" "$repo/.mise/tasks/site/build"
+printf 'dist/\n.sitesync/\n' >"$repo/.gitignore"
+g() { git -C "$repo" -c user.name=sitesync-test -c user.email=test@example.invalid "$@"; }
+g init --quiet
+g add -A
+g commit --quiet -m "✨ feat(chat): the chat demo (#3)"
+first=$(g rev-parse HEAD)
+(cd "$repo" && .mise/tasks/site/build --site site/chat --copy claude --forms "$forms" --stamp "$sitesync" >/dev/null)
+stamped=$repo/site/chat/dist/claude
+[[ -f $stamped/sitesync-build.json && -f $stamped/sitesync-changelog.json ]] || fail "the stamped build lacks its stamp"
+grep -qF "<meta name=\"sitesync-commit\" content=\"$first\">" "$stamped/index.html" ||
+  fail "the stamped page lacks its commit tag"
+grep -qE '<meta name="sitesync-label" content="[0-9a-f]{12} \([0-9]{4}-[0-9]{2}-[0-9]{2}\)">' "$stamped/index.html" ||
+  fail "the stamped page lacks its label tag"
+grep -qF '"pull_request":"https://github.com/example-person/sitesync/pull/3"' "$stamped/sitesync-build.json" ||
+  fail "the stamp lacks the pull request link"
+digest() { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256); }
+before_digest=$(digest "$stamped")
+echo unrelated >"$repo/README.md"
+g add README.md
+g commit --quiet -m "📝 docs: a readme"
+(cd "$repo" && .mise/tasks/site/build --site site/chat --copy claude --forms "$forms" --stamp "$sitesync" >/dev/null)
+[[ "$(digest "$stamped")" == "$before_digest" ]] || fail "a commit outside the demo changed its stamped build"
+
 # Refusals: each must exit non-zero and write nothing.
 refuse() {
   if "$build" "$@" >/dev/null 2>&1; then

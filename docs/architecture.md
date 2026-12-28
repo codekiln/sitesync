@@ -48,6 +48,7 @@ flowchart TB
     media["media: the verified media folder, media check, fetch, push and import"]
     export["export: the published collections for a build"]
     backup["backup: write and verify a backup folder"]
+    stamp["stamp: the version, source commit and changelog in a build"]
   end
   subgraph Hosts["Talking to adapters"]
     agent["agent: one request, and the agent step"]
@@ -85,7 +86,7 @@ flowchart TB
 | `merge` | The format of `data/<collection>.jsonl`, including tombstones for removed rows, and merging one host's rows of one collection into it, with the removal guard. |
 | `schema` | The stored rows' schema number in `sitesync-data.json`, the refusal when it differs from the manifest's, and `check --migrated-from`, which compares the rows at a commit with the working files. |
 | `restore` | Deciding, from git's rows and one list read, which rows of one collection to put back on a copy's host, or why to put back none. |
-| `git` | The few questions the core asks `git`, run with an argument list and a cleared environment, including reading a file at a commit for the migration check. |
+| `git` | The few questions the core asks `git`, run with an argument list and a cleared environment, including reading a file at a commit for the migration check and the history questions `stamp` asks. |
 | `data_root` | For a site whose manifest says `data`: checking the `--data` folder and its `sitesync-data.json`, the snapshot of both checkouts that a pull compares before it writes and a work order keeps for `resume`, and the write lock a pull holds while it checks and writes. |
 | `record` | A copy's record, `records/<copy>.json`: the fixed keys and their checks. |
 | `site` | A site on disk: `check`, including each `ai` feature's instructions file, and `pull` from a rows file. |
@@ -100,6 +101,7 @@ flowchart TB
 | `store` | The requests to a store program, `describe`, `stat`, `list`, `put` and `get`, and the checks on every answer and on a `get` folder. No request removes an object. |
 | `media` | The verified media folder, `<state>/media/`, and `media check`, `fetch`, `push` and `import`, each file checked against its name every time it is used. |
 | `export` | For a site with `data`: `sitesync export`, which writes the published collections' rows without tombstones and the uploads they name to `<state>/export/`, and the check `plan` and `apply` make that the folder holds exactly that for the data checkout's commit. |
+| `stamp` | `sitesync stamp`: a build's `sitesync-build.json` and `sitesync-changelog.json`, from the last commit that changed the build's inputs, its time, `git describe` of it and the Conventional Commit titles that changed the inputs, each checked before it is written. |
 | `backup` | For a site with `data`: `backup --out`, which copies the rows of one commit and every upload they name into a new folder while it holds the data checkout's write lock, and `backup --verify`, which checks such a folder with `site::check_data` and each file against its name. |
 
 ## How the commands flow

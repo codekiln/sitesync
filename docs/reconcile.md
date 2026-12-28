@@ -27,6 +27,16 @@ Run it from cron, launchd or a CI job, on a clone of the repository used for not
 
 The run ends with status 0 when every copy shows the head and its record is pushed, 4 when a copy waits for an agent and none failed, and 2 for the lock, a dirty clone, another run's claim or a refused push.
 
+## Stamp each build
+
+Add `sitesync stamp` to `RECONCILE_BUILD`, so each copy carries its source commit, version and changelog, as [Stamp each build with its version](static-sites.md#stamp-each-build-with-its-version) describes. The stamp names the last commit that changed the site, not the head, so a merge that leaves the site alone builds the same digest and the run publishes nothing for it. For this repository's demo sites:
+
+```sh
+export RECONCILE_BUILD="mise run site:build --stamp sitesync"
+```
+
+The clone needs full history, which a plain `git clone` has.
+
 ## Claims: one machine publishes a copy
 
 A laptop and a CI job can both run the script. Before `apply`, a run claims the copy by pushing a new commit to `refs/sitesync/claims/SITE/COPY`. The commit names the site, the copy and the commit being deployed, and its parent is the claim the run fetched when it started. When another run pushed a claim after that fetch, git refuses this run's push as a non-fast-forward, and this run publishes nothing to that copy.
@@ -88,4 +98,4 @@ The build runs code from the default branch with the run's access to the adapter
 
 ## What is tested
 
-The tests in `crates/sitesync/tests/reconcile_example.rs` run the script against a scripted host, a bare repository in place of GitHub and a stand-in for `gh`: a first merge, a rerun, two merges with no run between them, two runs started together, a run that finds a claim in progress, a run stopped after the publish, a copy that needs an agent, a revert, a held lock and a clone with changes. They also check that the script pushes without force and lists every setting it reads. No test runs it against a real host or GitHub.
+The tests in `crates/sitesync/tests/reconcile_example.rs` run the script against a scripted host, a bare repository in place of GitHub and a stand-in for `gh`: a first merge, a rerun, two merges with no run between them, two runs started together, a run that finds a claim in progress, a run stopped after the publish, a copy that needs an agent, a revert, a held lock, a clone with changes, and a merge outside a stamped site, which publishes nothing. They also check that the script pushes without force and lists every setting it reads. No test runs it against a real host or GitHub.

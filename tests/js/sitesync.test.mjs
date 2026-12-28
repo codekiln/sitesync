@@ -558,3 +558,51 @@ test("written_row_carries_the_schema", async () => {
   const { site: f } = await open({ manifest: forms });
   assert.deepEqual(f.storedRow("forms", { schema: "contact-v2" }), { schema: "contact-v2", _schema: 3 });
 });
+
+// ---------- the build line ----------
+
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+test("a stamped page shows its label and commit at its foot, without a fetch", async () => {
+  const { site, fetch, mod } = await open({
+    body: true,
+    metas: [["sitesync-label", "v1.2.0 (2026-03-04)"], ["sitesync-commit", COMMIT]],
+  });
+  assert.deepEqual(site.build, { label: "v1.2.0 (2026-03-04)", commit: COMMIT });
+  const body = site.env.document.body;
+  assert.equal(body.children.length, 1);
+  assert.equal(body.children[0].className, "sitesync-build sitesync-muted");
+  assert.equal(body.textContent, "Version v1.2.0 (2026-03-04) · commit 0123456789ab");
+  assert.ok(fetch.calls.every((c) => !/sitesync-build|changelog/.test(c.url)), JSON.stringify(fetch.calls));
+  assert.equal(typeof mod.openSite, "function");
+});
+
+test("an unstamped page has no build and shows no build line", async () => {
+  const { site } = await open({ body: true });
+  assert.equal(site.build, null);
+  assert.equal(site.env.document.body.children.length, 0);
+});
+
+test("a build label that carries markup is shown as text, never markup", async () => {
+  const { site } = await open({
+    body: true,
+    metas: [["sitesync-label", "<img src=x onerror=alert(1)>"], ["sitesync-commit", COMMIT]],
+  });
+  const line = site.env.document.body.children[0];
+  assert.deepEqual(tags(line), ["P"]);
+  assert.match(line.textContent, /<img src=x onerror=alert\(1\)>/);
+});
+
+test("a malformed commit or an overlong label hides the build line", async () => {
+  for (const metas of [
+    [["sitesync-label", "v1"], ["sitesync-commit", "abc"]],
+    [["sitesync-label", "v1"], ["sitesync-commit", COMMIT.toUpperCase()]],
+    [["sitesync-label", "x".repeat(81)], ["sitesync-commit", COMMIT]],
+    [["sitesync-label", ""], ["sitesync-commit", COMMIT]],
+    [["sitesync-commit", COMMIT]],
+  ]) {
+    const { site } = await open({ body: true, metas });
+    assert.equal(site.build, null, JSON.stringify(metas));
+    assert.equal(site.env.document.body.children.length, 0);
+  }
+});

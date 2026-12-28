@@ -39,13 +39,14 @@ export function find(node, tag) {
 }
 
 /** A document whose head holds `metas`, a list of [name, content]. */
-export function documentWith(metas) {
+export function documentWith(metas, { body = false } = {}) {
   const all = metas.map(([name, content]) => ({ name, content }));
   const match = (sel) => {
     const m = /^meta\[name="([^"]+)"\]$/.exec(sel);
     return m ? all.filter((x) => x.name === m[1]) : [];
   };
   return {
+    body: body ? new Element("body") : undefined,
     createElement: (t) => new Element(t),
     querySelector: (sel) => match(sel)[0] || null,
     querySelectorAll: (sel) => match(sel),
@@ -129,7 +130,7 @@ export const COACH = {
 
 /**
  * A module and an opened site. `opts`: {manifest, copy, host, claude,
- * activated, routes, addresses, files, forms}.
+ * activated, routes, addresses, files, forms, metas, body}.
  */
 export async function open(opts = {}) {
   const manifest = opts.manifest || COACH;
@@ -137,6 +138,7 @@ export async function open(opts = {}) {
   if (opts.host) metas.push(["sitesync-host", opts.host]);
   if (opts.forms) metas.push(["sitesync-forms", opts.forms]);
   for (const [c, u] of Object.entries(opts.addresses || {})) metas.push(["sitesync-copy-address", `${c} ${u}`]);
+  metas.push(...(opts.metas || []));
   const files = {
     "sitesync.json": JSON.stringify(manifest),
     "data/tips.jsonl": "",
@@ -148,7 +150,7 @@ export async function open(opts = {}) {
   let clicked = opts.activated ?? true;
   const env = {
     fetch,
-    document: documentWith(metas),
+    document: documentWith(metas, { body: opts.body }),
     claude: () => opts.claude,
     setTimeout: timer.setTimeout,
     clearTimeout: timer.clearTimeout,

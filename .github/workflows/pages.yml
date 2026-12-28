@@ -38,6 +38,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Full history: sitesync stamp finds the last commit that changed
+          # each site, and refuses a shallow clone.
+          fetch-depth: 0
       - name: Publish only the newest commit on main
         run: |
           git fetch --quiet origin main
@@ -54,7 +57,8 @@ jobs:
           mise run site:check
           # Each page's issue forms are this repository's, so a fork's pages
           # send rows to the fork.
-          mise run site:build --forms "https://github.com/${GITHUB_REPOSITORY}/issues/new"
+          # Each build is stamped with the commit that last changed its site.
+          mise run site:build --forms "https://github.com/${GITHUB_REPOSITORY}/issues/new" --stamp target/release/sitesync
       - name: Set up the Pages adapter outside the checkout
         run: |
           install -d -m 755 "$HOME/.local/bin" "$HOME/.config/sitesync"

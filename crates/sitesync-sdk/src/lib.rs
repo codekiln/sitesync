@@ -33,6 +33,7 @@ pub mod restore_apply;
 pub mod restore_plan;
 pub mod schema;
 pub mod site;
+pub mod stamp;
 pub mod store;
 pub mod sync;
 pub mod text;
