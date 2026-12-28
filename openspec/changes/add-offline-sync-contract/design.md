@@ -195,13 +195,36 @@ The browser fixture drives it like this:
 - **One origin.** `--site DIR` serves the test page's files from the same address as the calls, so the page needs no cross-origin rules, and a service worker may register, because `localhost` counts as a secure context.
 - **The contract.** `POST /api/write` takes one write: `collection`, `kind` (`append` or `state`), `mutation`, `id`, `base`, `at` and `fields`. The writer comes from the `x-fake-author` header, never the body, as a real host takes it from its sign-in; a test signs in as another account by sending another header. A repeated mutation id answers `applied: false` with the row as the first delivery left it. A `state` write whose `base` is not the row's version gets status 409 with the current row. `GET /api/changes?collection=C&after=CURSOR&limit=N` reads after a cursor of the form `<store>:<seq>`; a cursor from another store gets status 409 and `stale_cursor`. Each row carries `version` and `seq`, as a ChatGPT Site's `rows` table would, and keeps any `_` key the page wrote in its fields, such as `_version`, as a Claude artifact page would.
 - **The switches.** The driver sets them with `POST /api/control`, between the browser's steps: `drop_answers` applies the next writes and closes each connection without an answer, `deliver_twice` handles each of the next writes twice, `change` edits a row as another device would, and `new_store` becomes a new store with the same rows numbered again, so old cursors are refused. `GET /api/control` reads them back.
+- **Breaking a rule on purpose.** `{"break": RULE}` makes the host break one rule of the contract, so a case can show it fails against a host that does not keep that rule: `apply_twice` stores a repeated mutation id as a second row, `read_from_start` ignores the cursor, `accept_any_store` reads another store's cursor as its own, and `ignore_base` applies a `state` write whatever version it names. `{"break": "none"}` keeps every rule again.
 - **Into git.** With `--rows DIR` it rewrites `DIR/<collection>.jsonl` after each change, in the form `sitesync-fake-adapter` serves with `SITESYNC_FAKE_HOST`, without `version`, `seq` or `_` keys. A fixture case can then run `sitesync pull` through the fake adapter and check that a write delivered twice adds one row to git.
 
 Its tests, in `crates/sitesync/tests/fake_sync_host.rs`, cover the contract, each switch and the requests it refuses, such as a path out of the site folder, an author in the body, or an `append` write aimed at a `state` row to skip its version check.
 
 #### The browser driver
 
-`tests/browser/smoke.mjs` (task 3.3) is the driver. It starts the fake host with `--site`, launches an installed Chrome headless with a new profile in a throwaway folder under `~/.cache`, and sends Chrome DevTools Protocol commands over the WebSocket built into Node 24. `mise run browser:smoke` runs it; `tests/browser/smoke-site/` is the synthetic page (task 3.2).
+`tests/browser/driver.mjs` (tasks 3.3 and 3.4) is the driver. It starts the fake host with `--site`, launches an installed Chrome headless with a new profile in a throwaway folder under `~/.cache`, and sends Chrome DevTools Protocol commands over the WebSocket built into Node 24. `tests/browser/smoke-site/` is the synthetic page (task 3.2). `smoke.mjs` is the smoke case (`mise run browser:smoke`), and `contract.mjs` holds the cases the host's contract decides (`mise run browser:contract`).
+
+The steps the cases share, each one protocol command or a form on the page:
+
+- **A profile.** `Target.createBrowserContext` gives each case storage of its own, as a fresh profile would, inside one Chrome.
+- **A second tab on the same profile.** `Target.createTarget` in that context; the tabs share `localStorage`.
+- **Network off and on.** `Network.emulateNetworkConditions` with `offline` for one tab; the page sees `navigator.onLine` change and gets the `offline` and `online` events.
+- **Close and reopen a tab.** `Target.closeTarget`, then a new tab on the same profile, which finds what the closed tab saved.
+- **Sign in as another account.** The page's sign-in form keeps the made-up account per tab, in `sessionStorage`, and sends it as `x-fake-author`.
+- **The host's switches.** `POST /api/control` between steps.
+
+The test page keeps only what these cases need: each account's last cursor and the host rows read so far in `localStorage`, and one setting written offline, in memory, sent when the network returns. The outbox, the local database and the service worker stay in group 4.
+
+#### The host-contract cases
+
+`contract.mjs` (task 3.5) runs each case twice, each time against a new fake host and a new profile: against a host that keeps the contract, where it must pass, and against a host told to break the rule the case checks, where it must fail on that rule. A failure for any other reason, or a pass against the broken host, fails the run. All eight runs take about 7 seconds.
+
+| Case | What it checks | The rule broken |
+| --- | --- | --- |
+| Duplicate delivery | With `deliver_twice` on, the page's write and its own resend of the same mutation id both answer success, the host holds one row, and `sitesync pull` through `sitesync-fake-adapter`, from the host's `--rows` files into a throwaway git repository, adds one row to git | `apply_twice` |
+| Catching up after a flight | A laptop tab goes offline; a second tab signed in as another account writes 30 messages; when the laptop reconnects, its reads after its cursor return exactly those 30, in order, and the host's last cursor | `read_from_start` |
+| The store was replaced | A tab saves its cursor and closes; the host becomes a new store; the reopened tab's old cursor is refused, and it reads the collection again from the start | `accept_any_store` |
+| Two devices change one setting | A laptop tab changes a setting offline; the host's `change` switch stands in for the phone; on reconnect the host refuses the laptop's write, keeps the phone's row, and the page shows both values | `ignore_base` |
 
 The probe used `playwright-core`. The driver does not, for three reasons:
 
