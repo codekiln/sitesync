@@ -26,30 +26,30 @@ sitesync-claude = "github:codekiln/sitesync"
 sitesync-chatgpt = "github:codekiln/sitesync"
 
 [tools.sitesync]
-version = "0.1.0"
+version = "0.1.1"
 matching_regex = "^sitesync-(aarch64|x86_64)-"
 
 [tools.sitesync-pages]
-version = "0.1.0"
+version = "0.1.1"
 matching_regex = "^sitesync-pages-"
 
 [tools.sitesync-claude]
-version = "0.1.0"
+version = "0.1.1"
 matching_regex = "^sitesync-claude-"
 
 [tools.sitesync-chatgpt]
-version = "0.1.0"
+version = "0.1.1"
 matching_regex = "^sitesync-chatgpt-"
 ```
 
-Keep only the adapters for the hosts you publish to. `sitesync`'s pattern names the CPU so that it skips the adapters' archives, whose names also start with `sitesync-`. Run `mise install`, then `sitesync --version` prints `sitesync 0.1.0`. mise checks each download against the digest GitHub lists for it and against the archive's attestation before it installs the program.
+Keep only the adapters for the hosts you publish to. `sitesync`'s pattern names the CPU so that it skips the adapters' archives, whose names also start with `sitesync-`. Run `mise install`, then `sitesync --version` prints `sitesync 0.1.1`. mise checks each download against the digest GitHub lists for it and against the archive's attestation before it installs the program.
 
 ## Download and check an archive
 
-Download an archive and its checksum with the [GitHub CLI](https://cli.github.com/), for example the Linux x86-64 `sitesync` from release `v0.1.0`:
+Download an archive and its checksum with the [GitHub CLI](https://cli.github.com/), for example the Linux x86-64 `sitesync` from release `v0.1.1`:
 
 ```sh
-gh release download v0.1.0 --repo codekiln/sitesync \
+gh release download v0.1.1 --repo codekiln/sitesync \
   --pattern 'sitesync-x86_64-unknown-linux-gnu.tar.xz*'
 sha256sum --check sitesync-x86_64-unknown-linux-gnu.tar.xz.sha256
 gh attestation verify sitesync-x86_64-unknown-linux-gnu.tar.xz --repo codekiln/sitesync

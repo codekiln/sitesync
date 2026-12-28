@@ -23,3 +23,4 @@
 ## 5. First release
 
 - [ ] 5.1 Run `mise run ci`, then merge, run `release:prepare`, merge the release pull request and run `release:tag`; verified by the `v0.1.0` release holding an archive, checksum and attestation for each target, `gh attestation verify` passing for the Linux archive, and the downloaded `sitesync --version` printing `0.1.0`; then remove the README's sentence saying `v0.1.0` is not published yet
+  - Note: the `v0.1.0` tag exists but its release was never published, because its Apple silicon and Windows builds failed; `v0.1.1` is the first published release. The README clause is done: the README and `docs/releases.md` now point at `v0.1.1` and no longer say a release is unpublished.
