@@ -298,6 +298,15 @@ export function createSitesync(env) {
     }
 
     /**
+     * Open `account`'s local store and outbox on this browser, for a page
+     * that works offline. See openLocal; `site` and `schema` come from the
+     * manifest.
+     */
+    openLocal(options) {
+      return openLocal({ ...options, site: this.manifest.site, schema: this.schema });
+    }
+
+    /**
      * The row a page stores on its host for `collection`: the fields of
      * `values` the manifest declares, and `_schema`, the manifest's schema
      * number, so a pull can tell a row an older page wrote from one in the
@@ -789,6 +798,368 @@ export function buildLine(site) {
 }
 
 export const modeWords = MODE_WORDS;
+
+// ---------- The local store and outbox, for a page that works offline ----------
+//
+// A page opts in by calling site.openLocal({ account, send }). Pages that do
+// not call it open no database and send nothing. The design is
+// openspec/changes/add-offline-sync-contract/design.md, D3 to D5.
+
+/** An id a host accepts for a row: letters, digits, `_` and `-`, at most 64. */
+export const ROW_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** How long the sender waits before each new attempt while the browser says it is online. */
+export const RETRY_MS = [250, 1000, 4000];
+/** The longest wait between attempts, once RETRY_MS is used up. */
+export const MAX_RETRY_MS = 30_000;
+/** The object stores of an account's database. */
+const LOCAL_STORES = ["rows", "cursors", "outbox", "uploads", "meta"];
+const LOCAL_VERSION = 1;
+
+/** A mutation id: 128 random bits as 32 hexadecimal digits, chosen once per write. */
+export function mutationId(random = (a) => globalThis.crypto.getRandomValues(a)) {
+  return hex(random(new Uint8Array(16)));
+}
+
+/** An account's key: the SHA-256 of the host's author id, so no storage name holds the id. */
+export async function accountKey(account, subtle = globalThis.crypto.subtle) {
+  return hex(new Uint8Array(await subtle.digest("SHA-256", new TextEncoder().encode(String(account)))));
+}
+
+/** The prefix of every database and cache name `site` uses on this origin. */
+export const localPrefix = (site) => `sitesync:${site}:`;
+
+function idbAsk(r) {
+  return new Promise((ok, no) => {
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => no(r.error);
+  });
+}
+
+function idbDone(tx) {
+  return new Promise((ok, no) => {
+    tx.oncomplete = () => ok();
+    tx.onerror = () => no(tx.error);
+    tx.onabort = () => no(tx.error || new Error("sitesync: the local transaction stopped"));
+  });
+}
+
+/**
+ * Open `account`'s local store for `site`: the database
+ * `sitesync:<site>:<account key>`, with object stores for rows, cursors, the
+ * outbox, pending uploads and the schema number. When `schema` differs from
+ * the one the database recorded, the cached rows and cursors are dropped and
+ * the outbox is kept.
+ *
+ * `send(write)` delivers one write to the host and resolves to the host's
+ * answer: `{ok: true, applied, row}` when the host holds the write, or an
+ * answer with `ok` false, such as a refused `state` write, which stays in
+ * the outbox marked `refused` and is not sent again. `send` throws when the
+ * write may not have arrived, such as a network failure or an answer that
+ * never came; the sender then tries again with the same mutation id.
+ *
+ * Only one tab per account sends at a time, under the Web Lock
+ * `sitesync:<site>:<account key>:outbox`, and every tab hears of added,
+ * confirmed and refused writes on a BroadcastChannel of the same name. The
+ * outbox sends when it opens, when the browser comes online, when the tab
+ * becomes visible, and when the page calls flush().
+ */
+export async function openLocal({ site, schema = 1, account, send, env = {} }) {
+  if (typeof site !== "string" || site === "") throw new Error("sitesync: openLocal needs the site's name");
+  if (typeof account !== "string" || account === "") throw new Error("sitesync: openLocal needs the signed-in account");
+  if (typeof send !== "function") throw new Error("sitesync: openLocal needs a send function");
+  const e = {
+    indexedDB: globalThis.indexedDB,
+    locks: globalThis.navigator && globalThis.navigator.locks,
+    BroadcastChannel: globalThis.BroadcastChannel,
+    subtle: globalThis.crypto && globalThis.crypto.subtle,
+    random: (a) => globalThis.crypto.getRandomValues(a),
+    online: () => !globalThis.navigator || globalThis.navigator.onLine !== false,
+    now: () => new Date().toISOString(),
+    wait: (ms) => new Promise((ok) => globalThis.setTimeout(ok, ms)),
+    setTimeout: (f, ms) => globalThis.setTimeout(f, ms),
+    clearTimeout: (t) => globalThis.clearTimeout(t),
+    target: globalThis.window,
+    document: globalThis.document,
+    ...env,
+  };
+  if (!e.indexedDB) throw new Error("sitesync: this browser has no IndexedDB, so the page cannot keep writes offline");
+  const key = await accountKey(account, e.subtle);
+  const name = `${localPrefix(site)}${key}`;
+  const open = e.indexedDB.open(name, LOCAL_VERSION);
+  open.onupgradeneeded = () => {
+    const db = open.result;
+    if (!db.objectStoreNames.contains("rows")) db.createObjectStore("rows", { keyPath: ["collection", "id"] });
+    if (!db.objectStoreNames.contains("cursors")) db.createObjectStore("cursors", { keyPath: "collection" });
+    if (!db.objectStoreNames.contains("outbox")) db.createObjectStore("outbox", { keyPath: "order", autoIncrement: true });
+    if (!db.objectStoreNames.contains("uploads")) db.createObjectStore("uploads", { keyPath: "sha256" });
+    if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
+  };
+  const db = await idbAsk(open);
+  const local = new LocalStore(db, name, key, send, e);
+  await local._checkSchema(schema);
+  local._watch();
+  local.flush();
+  return local;
+}
+
+/** One account's local store and outbox; made by openLocal. */
+class LocalStore {
+  constructor(db, name, key, send, env) {
+    this.db = db;
+    this.name = name;
+    this.accountKey = key;
+    this._send = send;
+    this._env = env;
+    this._listeners = new Set();
+    this._flushing = null;
+    this._again = false;
+    this._attempt = 0;
+    this._timer = null;
+    this.closed = false;
+    // Another tab deleting or upgrading this database must not wait on this one.
+    db.onversionchange = () => this.close();
+  }
+
+  _tx(stores, mode = "readonly") {
+    return this.db.transaction(stores, mode);
+  }
+
+  async _checkSchema(schema) {
+    const tx = this._tx(LOCAL_STORES, "readwrite");
+    const meta = tx.objectStore("meta");
+    const had = await idbAsk(meta.get("schema"));
+    if (!had || had.value !== schema) {
+      tx.objectStore("rows").clear();
+      tx.objectStore("cursors").clear();
+      meta.put({ key: "schema", value: schema });
+    }
+    await idbDone(tx);
+  }
+
+  _watch() {
+    const e = this._env;
+    if (e.BroadcastChannel) {
+      this._channel = new e.BroadcastChannel(`${this.name}:outbox`);
+      this._channel.onmessage = (m) => this._tell({ ...m.data, from: "other" });
+    }
+    this._onOnline = () => this.flush();
+    this._onVisible = () => {
+      if (!e.document || e.document.visibilityState === "visible") this.flush();
+    };
+    if (e.target && e.target.addEventListener) e.target.addEventListener("online", this._onOnline);
+    if (e.document && e.document.addEventListener) e.document.addEventListener("visibilitychange", this._onVisible);
+  }
+
+  /** Call `listener(event)` when a write is added, confirmed or refused, here or in another tab. Returns a function that stops it. */
+  subscribe(listener) {
+    this._listeners.add(listener);
+    return () => this._listeners.delete(listener);
+  }
+
+  _tell(event) {
+    for (const l of this._listeners) {
+      try {
+        l(event);
+      } catch (err) {
+        globalThis.queueMicrotask(() => {
+          throw err;
+        });
+      }
+    }
+  }
+
+  _announce(event) {
+    if (this._channel) this._channel.postMessage(event);
+    this._tell({ ...event, from: "here" });
+  }
+
+  /**
+   * Keep one write in the outbox and give it a mutation id. `write` holds
+   * `collection`, `kind` ("append" or "state"), `fields`, and for a `state`
+   * row its `id` and `base`, the host version the reader saw (null for a new
+   * row). An `append` row's id is its mutation id. Resolves to the kept
+   * entry; call flush() to send it.
+   */
+  async add(write) {
+    const w = write || {};
+    if (typeof w.collection !== "string" || w.collection === "") throw new Error("sitesync: a write needs its collection");
+    if (w.kind !== "append" && w.kind !== "state") throw new Error('sitesync: a write\'s kind is "append" or "state"');
+    if (!w.fields || typeof w.fields !== "object" || Array.isArray(w.fields)) throw new Error("sitesync: a write needs its fields");
+    const mutation = mutationId(this._env.random);
+    const id = w.kind === "append" ? mutation : w.id;
+    if (typeof id !== "string" || !ROW_ID.test(id)) throw new Error("sitesync: a state write needs an id a host accepts");
+    const entry = {
+      mutation,
+      collection: w.collection,
+      kind: w.kind,
+      id,
+      base: w.kind === "state" ? (w.base ?? null) : null,
+      at: typeof w.at === "string" ? w.at : this._env.now(),
+      fields: plain(w.fields),
+    };
+    const tx = this._tx(["outbox"], "readwrite");
+    entry.order = await idbAsk(tx.objectStore("outbox").add(entry));
+    await idbDone(tx);
+    this._announce({ type: "added", mutation, collection: entry.collection });
+    return entry;
+  }
+
+  /** Every write in the outbox, oldest first, including refused ones (each has `refused`). */
+  async list() {
+    return idbAsk(this._tx(["outbox"]).objectStore("outbox").getAll());
+  }
+
+  /** The first write still to send, or null. */
+  async _next() {
+    const all = await this.list();
+    return all.find((w) => !w.refused) || null;
+  }
+
+  async _remove(order) {
+    const tx = this._tx(["outbox"], "readwrite");
+    tx.objectStore("outbox").delete(order);
+    await idbDone(tx);
+  }
+
+  async _refuse(entry, answer) {
+    const tx = this._tx(["outbox"], "readwrite");
+    tx.objectStore("outbox").put({ ...entry, refused: plain(answer) || {} });
+    await idbDone(tx);
+  }
+
+  /**
+   * Send the outbox, oldest first, while the browser is online. Resolves
+   * once the outbox is empty of writes to send, or the sender stopped
+   * because the browser is offline or the host did not answer, in which
+   * case it tries again later. Resolves to the number of writes left to
+   * send.
+   */
+  flush() {
+    if (this.closed) return Promise.resolve(0);
+    if (this._flushing) {
+      this._again = true;
+      return this._flushing;
+    }
+    this._flushing = (async () => {
+      try {
+        do {
+          this._again = false;
+          await this._sendUnderLock();
+        } while (this._again && !this.closed);
+        return this.closed ? 0 : (await this.list()).filter((w) => !w.refused).length;
+      } finally {
+        this._flushing = null;
+      }
+    })();
+    return this._flushing;
+  }
+
+  async _sendUnderLock() {
+    const e = this._env;
+    if (!e.online()) return;
+    const run = () => this._sendAll();
+    // Where Web Locks are missing, two tabs may both send; the host applies
+    // each mutation id once, so a repeat is harmless.
+    if (e.locks && typeof e.locks.request === "function") await e.locks.request(`${this.name}:outbox`, run);
+    else await run();
+  }
+
+  async _sendAll() {
+    const e = this._env;
+    for (;;) {
+      if (this.closed || !e.online()) return;
+      // Read the outbox again under the lock: another tab may have sent it.
+      const entry = await this._next();
+      if (!entry) return;
+      const write = {
+        collection: entry.collection,
+        kind: entry.kind,
+        mutation: entry.mutation,
+        id: entry.id,
+        base: entry.base,
+        at: entry.at,
+        fields: entry.fields,
+      };
+      let answer;
+      try {
+        answer = await this._send(write);
+      } catch {
+        // The write may or may not have arrived. Try again with the same
+        // mutation id: soon while there are retries left, later after that.
+        const ms = RETRY_MS[this._attempt];
+        this._attempt++;
+        if (ms !== undefined && e.online()) {
+          await e.wait(ms);
+          continue;
+        }
+        this._later();
+        return;
+      }
+      this._attempt = 0;
+      // Closed meanwhile: the write stays, and the next sender's repeat is answered as applied.
+      if (this.closed) return;
+      if (answer && answer.ok === true) {
+        await this._remove(entry.order);
+        this._announce({ type: "sent", mutation: entry.mutation, collection: entry.collection, row: plain(answer.row) });
+      } else {
+        await this._refuse(entry, answer);
+        this._announce({ type: "refused", mutation: entry.mutation, collection: entry.collection, answer: plain(answer) });
+      }
+    }
+  }
+
+  _later() {
+    const e = this._env;
+    if (this._timer !== null) e.clearTimeout(this._timer);
+    const extra = this._attempt - RETRY_MS.length;
+    const ms = Math.min(MAX_RETRY_MS, RETRY_MS[RETRY_MS.length - 1] * 2 ** Math.max(1, extra));
+    this._timer = e.setTimeout(() => {
+      this._timer = null;
+      this.flush();
+    }, ms);
+  }
+
+  /** The rows this account last read of `collection`, as the page stored them. */
+  async rows(collection) {
+    const all = await idbAsk(this._tx(["rows"]).objectStore("rows").getAll());
+    return all.filter((r) => r.collection === collection).map((r) => r.row);
+  }
+
+  /** Store rows read from the host and the cursor after them, in one transaction. */
+  async putRows(collection, rows, cursor) {
+    const tx = this._tx(["rows", "cursors"], "readwrite");
+    const store = tx.objectStore("rows");
+    for (const row of rows) store.put({ collection, id: String(row.id), row: plain(row) });
+    if (cursor !== undefined) tx.objectStore("cursors").put({ collection, cursor });
+    await idbDone(tx);
+  }
+
+  /** Drop the rows and cursor of `collection`, as when the host refused the cursor. */
+  async dropRows(collection) {
+    const tx = this._tx(["rows", "cursors"], "readwrite");
+    tx.objectStore("rows").delete(IDBKeyRange.bound([collection], [collection, []]));
+    tx.objectStore("cursors").delete(collection);
+    await idbDone(tx);
+  }
+
+  /** The cursor after the rows last read of `collection`, or null. */
+  async cursor(collection) {
+    const c = await idbAsk(this._tx(["cursors"]).objectStore("cursors").get(collection));
+    return c ? c.cursor : null;
+  }
+
+  /** Stop sending and listening, and close the database. The outbox stays. */
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    const e = this._env;
+    if (this._timer !== null) e.clearTimeout(this._timer);
+    if (this._channel) this._channel.close();
+    if (e.target && e.target.removeEventListener) e.target.removeEventListener("online", this._onOnline);
+    if (e.document && e.document.removeEventListener) e.document.removeEventListener("visibilitychange", this._onVisible);
+    this.db.close();
+  }
+}
 
 // ---------- The module for this browser ----------
 
