@@ -434,6 +434,12 @@ struct S {
 const DATA_ID: &str = "k7q2m9x4c1v8b3n6";
 
 impl S {
+    /// The run's output with this test's own folder taken out of every
+    /// path it prints, so a row id is not found in the cargo target folder.
+    fn output_without_paths(&self, o: &Output) -> String {
+        out(o).replace(self.root.to_str().unwrap(), "<root>")
+    }
+
     /// A site whose rows live beside it, in the checkout the script pushes.
     fn new(name: &str) -> S {
         S::build(name, false)
@@ -653,6 +659,17 @@ impl S {
 
 fn code(o: &Output) -> i32 {
     o.status.code().unwrap_or(-1)
+}
+
+/// Whether `word` stands in `text` as a whole word, so that a row id such
+/// as `c1` is not found inside a commit hash, the made-up data id or a
+/// longer name.
+fn names_word(text: &str, word: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    text.match_indices(word).any(|(i, _)| {
+        !text[..i].chars().next_back().is_some_and(part)
+            && !text[i + word.len()..].chars().next().is_some_and(part)
+    })
 }
 
 fn out(o: &Output) -> String {
@@ -979,9 +996,10 @@ fn a_site_with_a_data_repository_pushes_its_rows_and_prints_none() {
     let head = s.remote_branch().expect("the branch was not pushed");
     let rows = s.remote_file(&head, "reading-list/data/comments.jsonl");
     assert!(rows.contains("made-up-private-words"), "{rows}");
+    let printed = s.output_without_paths(&o);
     for private in ["made-up-private-words", "claude:c1", "c1"] {
         assert!(
-            !out(&o).contains(private),
+            !names_word(&printed, private),
             "the run printed {private}: {}",
             out(&o)
         );
