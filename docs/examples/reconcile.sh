@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# Bring each copy of one site in line with the head of the default branch:
+# build, plan each copy, apply a plan that has steps, commit and push the
+# copy's record, and report each copy as a GitHub deployment. A schedule or
+# a merge event runs it, on a clone used for nothing else.
+# docs/reconcile.md is its guide.
+#
+# Settings, from the environment:
+#   RECONCILE_SITE            The site folder, absolute, in the clone. Required.
+#   RECONCILE_COPIES          The copies to bring in line, separated by spaces,
+#                             such as "pages claude". Required.
+#   RECONCILE_STATE           The state folder for the lock, absolute, outside
+#                             every checkout. Required.
+#   RECONCILE_ADAPTERS        The adapters file, absolute, outside every
+#                             checkout. Required.
+#   RECONCILE_BUILD           The command that builds the site, run with sh -c
+#                             at the top of the clone. It must write
+#                             SITE/dist/<copy>/ for each copy. Required.
+#   RECONCILE_DEFAULT_BRANCH  The default branch. Default main.
+#   RECONCILE_REMOTE          The remote to fetch from and push to. Default origin.
+#   RECONCILE_DEPLOYMENTS     github: report each copy as a GitHub deployment
+#                             with gh. none: report nothing. Default github.
+#   RECONCILE_REPOSITORY      The GitHub repository, owner/name. Required with
+#                             RECONCILE_DEPLOYMENTS=github.
+#   RECONCILE_CLAIM_SECONDS   How long another run's unreleased claim on the
+#                             same commit holds this run off. Default 3600.
+#   SITESYNC                  The sitesync program. Default sitesync.
+#
+# Exit status: 0 every copy shows the head and its record is pushed; 4 a copy
+# needs an agent session and none failed; 2 the lock, a dirty clone, another
+# run's claim or a refused push; any other status is that of plan or apply.
+set -euo pipefail
+
+die() {
+  echo "reconcile: $*" >&2
+  exit 2
+}
+
+site=${RECONCILE_SITE:?RECONCILE_SITE is required}
+copies=${RECONCILE_COPIES:?RECONCILE_COPIES is required}
+state=${RECONCILE_STATE:?RECONCILE_STATE is required}
+adapters=${RECONCILE_ADAPTERS:?RECONCILE_ADAPTERS is required}
+build=${RECONCILE_BUILD:?RECONCILE_BUILD is required}
+default=${RECONCILE_DEFAULT_BRANCH:-main}
+remote=${RECONCILE_REMOTE:-origin}
+deployments=${RECONCILE_DEPLOYMENTS:-github}
+repository=${RECONCILE_REPOSITORY:-}
+claim_seconds=${RECONCILE_CLAIM_SECONDS:-3600}
+sitesync=${SITESYNC:-sitesync}
+
+case "$deployments" in github | none) ;; *) die "RECONCILE_DEPLOYMENTS must be github or none" ;; esac
+if [ "$deployments" = github ]; then
+  case "$repository" in
+    */*) ;;
+    *) die "RECONCILE_REPOSITORY must be owner/name with RECONCILE_DEPLOYMENTS=github" ;;
+  esac
+fi
+case "$claim_seconds" in '' | *[!0-9]*) die "RECONCILE_CLAIM_SECONDS must be a number of seconds" ;; esac
+for p in "$site" "$state" "$adapters"; do
+  case "$p" in /*) ;; *) die "$p: give an absolute path" ;; esac
+done
+[ -d "$state" ] || die "$state: the state folder does not exist"
+for copy in $copies; do
+  case "$copy" in *[!a-z0-9_-]* | -*) die "$copy: not a copy name" ;; esac
+done
+
+# One run at a time: a second run that starts while one holds the lock
+# stops and changes nothing.
+lock="$state/reconcile.lock"
+mkdir "$lock" 2> /dev/null || die "another reconcile run holds $lock"
+trap 'rmdir "$lock"' EXIT
+
+repo=$(git -C "$site" rev-parse --show-toplevel)
+cd "$repo"
+[ -z "$(git status --porcelain)" ] || die "$repo has uncommitted changes"
+rel=${site#"$repo"/}
+[ -f "$rel/sitesync.json" ] || die "$site holds no sitesync.json"
+# The site's name, from the manifest's first "site" key; it names the
+# claims and the deployment environments.
+name=$(sed -n 's/^[[:space:]]*"site"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$rel/sitesync.json" | head -n 1)
+case "$name" in '' | *[!a-z0-9_-]* | -*) die "$rel/sitesync.json: no site name sitesync can use in a ref" ;; esac
+
+# Work on the default branch's head as the remote holds it, so merges that
+# landed since the last run are deployed once, as the newest commit.
+git fetch --quiet --prune "$remote" \
+  "refs/heads/$default:refs/remotes/$remote/$default" \
+  "+refs/sitesync/claims/$name/*:refs/sitesync-fetched/$remote/claims/$name/*"
+git switch --quiet -C "$default" "refs/remotes/$remote/$default"
+head=$(git rev-parse HEAD)
+echo "reconcile: $name at $head"
+sh -c "$build"
+[ -z "$(git status --porcelain)" ] ||
+  die "the build changed files git tracks; ignore SITE/dist/ and SITE/.sitesync/ in .gitignore"
+
+mkdir -p "$rel/.sitesync"
+empty_tree=$(git hash-object -t tree /dev/null)
+gh_api() {
+  gh api -H "Accept: application/vnd.github+json" "$@"
+}
+
+# The deployment for the head in the copy's environment, created when
+# GitHub holds none, so a rerun keeps adding to the same one.
+deployment_for() {
+  local env=$1 id
+  id=$(gh_api "repos/$repository/deployments?sha=$head&environment=${env//\//%2F}" --jq '.[0].id // empty')
+  if [ -z "$id" ]; then
+    id=$(printf '{"ref":"%s","environment":"%s","auto_merge":false,"required_contexts":[],"description":"sitesync reconcile"}' "$head" "$env" |
+      gh_api --method POST "repos/$repository/deployments" --input - --jq .id)
+  fi
+  printf '%s\n' "$id"
+}
+
+# post_status ID STATE DESCRIPTION [ADDRESS]
+post_status() {
+  [ "$deployments" = github ] || return 0
+  local url=""
+  [ -z "${4:-}" ] || url=$(printf ',"environment_url":"%s"' "$4")
+  printf '{"state":"%s","description":"%s"%s}' "$2" "$3" "$url" |
+    gh_api --method POST "repos/$repository/deployments/$1/statuses" --input - > /dev/null
+}
+
+# claim_commit PARENT COPY STATE: a new commit on the empty tree, with a
+# random nonce, so two machines never make the same claim object.
+claim_commit() {
+  local nonce
+  nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  printf 'sitesync claim\n\nsite: %s\ncopy: %s\ncommit: %s\nstate: %s\nnonce: %s\n' \
+    "$name" "$2" "$head" "$3" "$nonce" |
+    git commit-tree "$empty_tree" ${1:+-p "$1"}
+}
+
+claim_field() {
+  git log -1 --format=%B "$1" | sed -n "s/^$2: //p"
+}
+
+# Push a release on top of the run's claim. A refused release only lets
+# the claim stand until RECONCILE_CLAIM_SECONDS pass.
+release() {
+  local c
+  c=$(claim_commit "$1" "$2" released)
+  git push --quiet "$remote" "$c:refs/sitesync/claims/$name/$2" ||
+    echo "reconcile: $2: could not release the claim; it holds this commit off for $claim_seconds seconds" >&2
+}
+
+waiting=false
+for copy in $copies; do
+  env="$name/$copy"
+  plan_file="$rel/.sitesync/plan-$copy.json"
+  status=0
+  "$sitesync" plan "$rel" --copy "$copy" --adapters "$adapters" \
+    --out "$plan_file" --detailed-exitcode || status=$?
+  case "$status" in
+    0)
+      echo "reconcile: $copy shows $head's build"
+      continue
+      ;;
+    3) ;;
+    4)
+      if [ "$deployments" = github ]; then
+        id=$(deployment_for "$env")
+        post_status "$id" queued "needs an agent session"
+      fi
+      echo "reconcile: $copy needs an agent session; carry out the work order above with the sitesync-agent-step skill. Nothing was pushed for $copy." >&2
+      waiting=true
+      continue
+      ;;
+    *)
+      echo "reconcile: sitesync plan exited $status for $copy; nothing was published or pushed" >&2
+      exit "$status"
+      ;;
+  esac
+
+  # Claim the copy for this commit. The parent is the claim this run
+  # fetched, so the push is refused when another run claimed since.
+  parent=$(git rev-parse --verify --quiet "refs/sitesync-fetched/$remote/claims/$name/$copy" || true)
+  if [ -n "$parent" ] && [ "$(claim_field "$parent" state)" = claimed ] &&
+    [ "$(claim_field "$parent" commit)" = "$head" ]; then
+    age=$(($(date +%s) - $(git log -1 --format=%ct "$parent")))
+    if [ "$age" -lt "$claim_seconds" ]; then
+      die "$copy: another run claimed $head ${age}s ago and has not released it; nothing was published"
+    fi
+  fi
+  claim=$(claim_commit "$parent" "$copy" claimed)
+  git push --quiet "$remote" "$claim:refs/sitesync/claims/$name/$copy" ||
+    die "$copy: another run claimed the copy after this run started; nothing was published"
+
+  id=""
+  if [ "$deployments" = github ]; then
+    id=$(deployment_for "$env")
+    post_status "$id" queued "sitesync reconcile claimed $copy"
+    post_status "$id" in_progress "sitesync apply"
+  fi
+  status=0
+  "$sitesync" apply "$rel" "$plan_file" --adapters "$adapters" --default-branch "$default" || status=$?
+  if [ "$status" -eq 4 ]; then
+    # The claim stays, so no other run publishes while an agent works.
+    post_status "$id" queued "needs an agent session"
+    echo "reconcile: $copy needs an agent session to publish; carry out the work order above with the sitesync-agent-step skill. Nothing was pushed for $copy." >&2
+    waiting=true
+    continue
+  fi
+  if [ "$status" -ne 0 ]; then
+    post_status "$id" error "sitesync apply exited $status"
+    release "$claim" "$copy"
+    echo "reconcile: sitesync apply exited $status for $copy; no record was pushed" >&2
+    exit "$status"
+  fi
+
+  record="$rel/records/$copy.json"
+  git add -- "$record"
+  if ! git diff --cached --quiet; then
+    git commit --quiet -m "🍱 chore(site): record the $copy copy of $name"
+  fi
+  if ! git push --quiet "$remote" "HEAD:refs/heads/$default"; then
+    post_status "$id" error "the record could not be pushed; the next run records the copy"
+    release "$claim" "$copy"
+    die "$copy: the push of the record was refused; a newer commit landed, and the next run deploys it"
+  fi
+  address=$(sed -n 's/.*"address":"\([^"]*\)".*/\1/p' "$record")
+  post_status "$id" success "sitesync deployed $head" "$address"
+  release "$claim" "$copy"
+  echo "reconcile: $copy shows $head's build; its record is on $default"
+done
+
+if [ "$waiting" = true ]; then
+  exit 4
+fi
