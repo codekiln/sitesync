@@ -6,8 +6,8 @@ Every crate in the workspace SHALL share one version, and a release SHALL have o
 
 #### Scenario: The programs report the release version
 
-- **WHEN** a person installs the programs from release `v0.1.0`
-- **THEN** `sitesync --version` prints `0.1.0`
+- **WHEN** a person installs the programs from release `v0.2.0`
+- **THEN** `sitesync --version` prints `sitesync 0.2.0`
 
 ### Requirement: The next version comes from commit titles
 
@@ -32,6 +32,15 @@ Preparing and tagging a release SHALL use the GitHub sign-in of the person runni
 - **WHEN** the maintainer runs `mise run release:prepare`
 - **THEN** the release pull request is opened from the maintainer's account and its CI checks run
 
+### Requirement: Tagging is a separate step after the merge
+
+Merging the release pull request SHALL create no tag. The maintainer SHALL create the tag by running `mise run release:tag` on the merged commit, with the maintainer's own GitHub sign-in, so the pushed tag starts the release workflow without a repository secret.
+
+#### Scenario: The release pull request is merged
+
+- **WHEN** the maintainer merges the release pull request for `0.2.0`
+- **THEN** no `v0.2.0` tag exists until the maintainer runs `mise run release:tag`, which pushes it and waits for the release workflow
+
 ### Requirement: Tagging refuses a stale checkout
 
 `mise run release:tag` SHALL refuse, creating no tag, when local `main` differs from `origin/main` or the working tree has changes. It SHALL create no tag when the version in `Cargo.toml` already has one.
@@ -52,7 +61,7 @@ A pushed release tag SHALL start a release build that first runs every check `mi
 
 ### Requirement: What a release holds
 
-A published GitHub Release SHALL hold, for each target, an archive of `sitesync`, `sitesync-pages`, `sitesync-claude`, `sitesync-chatgpt` and `sitesync-live`, with a SHA-256 checksum and a GitHub build attestation for each archive. The targets SHALL be macOS on Apple silicon and Intel, Linux on x86-64 and ARM64, and Windows on x86-64. No archive SHALL hold a test program.
+A published GitHub Release SHALL hold, for each target, an archive of `sitesync`, `sitesync-pages`, `sitesync-claude`, `sitesync-chatgpt`, `sitesync-s3` and `sitesync-live`, with a SHA-256 checksum and a GitHub build attestation for each archive. The targets SHALL be macOS on Apple silicon and Intel, Linux on x86-64 and ARM64, and Windows on x86-64. `sitesync-live` SHALL have no Windows archive, since it keeps its records private with Unix file modes. No archive SHALL hold a test program.
 
 #### Scenario: A person checks a downloaded archive
 
@@ -62,7 +71,7 @@ A published GitHub Release SHALL hold, for each target, an archive of `sitesync`
 #### Scenario: Test programs stay out
 
 - **WHEN** a release is published
-- **THEN** no archive holds `sitesync-fake-adapter`, `sitesync-live-test-pages` or `sitesync-live-test-adapter`
+- **THEN** no archive holds `sitesync-fake-adapter`, `sitesync-fake-store`, `sitesync-live-test-pages` or `sitesync-live-test-adapter`
 
 ### Requirement: Two builds of one commit are identical on Linux
 
@@ -72,3 +81,8 @@ Two release builds of the same commit for `x86_64-unknown-linux-gnu`, run in dif
 
 - **WHEN** a pull request adds a build setting that writes the build folder's path into a program
 - **THEN** the CI check that builds twice fails and names the program whose SHA-256 differs
+
+#### Scenario: The published Linux programs match the check
+
+- **WHEN** a release is published
+- **THEN** each program in its `x86_64-unknown-linux-gnu` archives has the SHA-256 that the release run's identical-build check printed for it

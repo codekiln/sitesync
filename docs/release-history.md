@@ -1,0 +1,63 @@
+# Release history
+
+This page records each sitesync release: the commit its tag names, the release workflow run that built it, and the checks that showed the published archives are complete, unchanged and built from this repository. [Releases](releases.md) explains how a release is cut and how to check an archive yourself.
+
+| Tag | Commit | Release workflow run | Published |
+| --- | --- | --- | --- |
+| `v0.2.0` | [`c6a72b4`](https://github.com/codekiln/sitesync/commit/c6a72b4789c990c78373985670c90f14b26ddb65) | [52319358923](https://github.com/codekiln/sitesync/actions/runs/52319358923), attempt 2 | Yes, 29 archives |
+| `v0.1.1` | [`2735eee`](https://github.com/codekiln/sitesync/commit/2735eee788b3452544ae56e817823dbde85b1fac) | [52297916912](https://github.com/codekiln/sitesync/actions/runs/52297916912) | Yes, 29 archives |
+| `v0.1.0` | [`5dc8c1b`](https://github.com/codekiln/sitesync/commit/5dc8c1b995b74bf8610c64c23c6660bf89771d80) | [52278528462](https://github.com/codekiln/sitesync/actions/runs/52278528462) | No: two build jobs failed |
+
+## How each release was checked
+
+Each check below can be repeated by anyone with the GitHub CLI, using only public data. Checks marked "reported by the maintainer" were made by the maintainer at release time and not repeated for this record.
+
+1. **Every planned archive is present.** The release holds 29 archives: six programs for each of five targets, less `sitesync-live` for Windows. Each archive has a `.sha256` file, and the release also holds `sha256.sum`, `source.tar.gz` and `dist-manifest.json`.
+2. **Checksums match.** `shasum -a 256 --check sha256.sum` passes for all 29 archives and `source.tar.gz`, and each archive matches its own `.sha256` file.
+3. **Attestations verify.** `gh attestation verify <archive> --repo codekiln/sitesync` passes for all 29 archives. Each attestation names `.github/workflows/release.yml` at the release tag and the tagged commit.
+4. **The Linux programs match the identical-build check.** Before any release build, the release workflow's `repro` job builds the Linux x86-64 programs twice in two folders and prints each program's SHA-256 (see [Identical builds](releases.md#identical-builds)). The six programs extracted from the published `x86_64-unknown-linux-gnu` archives have the same SHA-256 as the `repro` job printed, so the release build and two separate builds of the same commit made the same programs.
+5. **The program reports the release version.** `sitesync --version` from the `aarch64-apple-darwin` archive prints the tag's version.
+
+### v0.2.0
+
+All five checks passed on 2026-12-28.
+
+- Attempt 1 of the release run built every archive, but its `host` job failed in the step that downloads the build artifacts: `Unable to download artifact(s): No artifacts found for ID: 18060499275`. No release was published. The maintainer reran the failed jobs on the same tag, and attempt 2 passed and published the release. The cause of the attempt 1 failure is not known; if it happens again, it needs a closer look.
+- The Linux x86-64 SHA-256 values below match in both attempts' `repro` jobs and in the published archives.
+- `sitesync --version` prints `sitesync 0.2.0`.
+
+| Program | SHA-256 of the Linux x86-64 program |
+| --- | --- |
+| `sitesync` | `175e687d897885536e9d2b1cd30e548672da6555a25f4cff8d27b9c424def7bf` |
+| `sitesync-pages` | `d69396d07b1c9562b7964cb32015c92b48951e4d92cc1f1538e8e52b953bef37` |
+| `sitesync-claude` | `d6f3de335f2bc0c0a4ab39ab5ece93b75a1ccdb307d326acf45055ac03a1b795` |
+| `sitesync-chatgpt` | `2af83965e307085cf9d624fbb4b7ad8fa03d99e257ef384b8d74c1cf203eb86c` |
+| `sitesync-s3` | `a0e45ec72d553d5590a6e9b156b2f46dffc98cdf5fb8a6683d7c1926e00342ae` |
+| `sitesync-live` | `e0d6ad0dd958c5d656622140ebf9c4ceda96a6f989aa673753e42692dba6d7fb` |
+
+### v0.1.1
+
+All five checks passed on 2026-12-28. `v0.1.1` is the first published release. `sitesync --version` prints `sitesync 0.1.1`.
+
+| Program | SHA-256 of the Linux x86-64 program |
+| --- | --- |
+| `sitesync` | `b001d3269fae425e46ee5cbec4b6f32e20ba1f2df7666077cf7094f414fbcb42` |
+| `sitesync-pages` | `cbf23cdbbb924796088af1c76abbacd7fb91608eb3f0ecd4aa13a0f6aaa2fa62` |
+| `sitesync-claude` | `31e81b57ff2fc0f0ce5bef8e6b663125f5e87b22035e8c1e520a44d26b88bd1c` |
+| `sitesync-chatgpt` | `a3d9ada682ab11f761e76ccc1b4fbb4fb00ed62c2c0db3168c2e12128aa5f374` |
+| `sitesync-s3` | `f49d2576bf2458b5f983ccce51f3b4df1bde68d54b12a232f3b4fdea541e6403` |
+| `sitesync-live` | `8d7c5c399cbe6faabc2c0e6e0daecb32ef655d7d6445ec602f3b2cda736cdcec` |
+
+### v0.1.0
+
+The tag exists, but no GitHub release was published for it. In the release run, the release checks and both Linux builds passed, and three build jobs did not:
+
+- **Windows** failed to compile `sitesync-live`, which uses Unix file permission calls (`std::os::unix`) to keep its records private.
+- **macOS on Apple silicon** never started: cargo-dist 0.32.0 asked for the `macos-14` runner, which GitHub no longer offers.
+- **macOS on Intel** was cancelled before a runner took it.
+
+[#201 Restore the Apple silicon and Windows builds](https://github.com/codekiln/sitesync/pull/201) fixed both: `dist-workspace.toml` names `macos-15` for Apple silicon, and `sitesync-live` ships for macOS and Linux only, with `precise-builds = true` so the Windows build never compiles it. As [Cut a release](releases.md#cut-a-release) says, a failed release keeps its tag, so the fix shipped as `v0.1.1`.
+
+The maintainer reported that the six Linux x86-64 programs in run 52278528462's build artifact matched that run's `repro` digests. That artifact was never published.
+
+The `v0.1.0` section of `CHANGELOG.md` misses 42 commits that changed crates other than `sitesync`. With no earlier tag, release-plz ignores `changelog_include`; [The first release](releases.md#the-first-release) explains this. [#205 Release pull request title passes check-pr-title](https://github.com/codekiln/sitesync/pull/205) added a case with no tag to `mise run release:impact-test`, so a change in this behaviour shows up there. Later sections of the changelog list every crate's commits.
