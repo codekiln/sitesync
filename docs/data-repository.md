@@ -27,7 +27,7 @@ recipes-data/            a checkout of the data repository
       files/             uploaded images, for a site without a media store
 ```
 
-`pull`, `plan`, `apply` and `export` also need `--state DIR`, a folder outside both checkouts. It holds records, plans, work orders and the export, which can repeat a private row.
+`pull`, `plan`, `apply` and `export` also need `--state DIR`, a folder outside both checkouts. It holds records, plans, work orders and the export, which can repeat a private row. The reconciler, which publishes each merge on a schedule, also keeps each copy's record in the data repository; see [Deploy each merge to every copy](reconcile.md#a-site-whose-rows-live-in-a-data-repository).
 
 ## Private and published collections
 
@@ -206,7 +206,7 @@ To put a site back when its data checkout, its media store and its copy's host a
 
    In a checkout without `refs/remotes/origin/HEAD`, such as a new repository with no remote yet, add `--data-default-branch main` to each `plan` and `apply` below.
 
-6. Give the copy a record again. The record was in the lost state folder, and `plan --restore` refuses a copy without one, because it names the host to restore to. Publish the copy again as [The export and the build](#the-export-and-the-build) describes: `sitesync export`, the build, then `sitesync plan` and `sitesync apply`, each with `--data` and `--state`. `apply` writes the new record. When the copy's host still shows its build, `plan` plans only a record step.
+6. Give the copy a record again. When the reconciler deployed the copy, its record is in the data repository, and the next run copies it into the new state folder. Otherwise the record was in the lost state folder, and `plan --restore` refuses a copy without one, because it names the host to restore to. Publish the copy again as [The export and the build](#the-export-and-the-build) describes: `sitesync export`, the build, then `sitesync plan` and `sitesync apply`, each with `--data` and `--state`. `apply` writes the new record. When the copy's host still shows its build, `plan` plans only a record step.
 
 7. Put the readers' rows back on the copy's host, as [Restore a copy's rows](adapters.md#restore-a-copys-rows) describes. sitesync reads the adapters file from `~/.config/sitesync/adapters.json`; give `--adapters FILE` to `media`, `plan` and `apply` when yours is elsewhere:
 

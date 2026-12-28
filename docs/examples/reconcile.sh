@@ -10,12 +10,24 @@
 #   RECONCILE_COPIES          The copies to bring in line, separated by spaces,
 #                             such as "pages claude". Required.
 #   RECONCILE_STATE           The state folder for the lock, absolute, outside
-#                             every checkout. Required.
+#                             every checkout. For a site with data it is also
+#                             sitesync's --state folder: it holds the export,
+#                             the builds and the records. Required.
 #   RECONCILE_ADAPTERS        The adapters file, absolute, outside every
 #                             checkout. Required.
 #   RECONCILE_BUILD           The command that builds the site, run with sh -c
 #                             at the top of the clone. It must write
-#                             SITE/dist/<copy>/ for each copy. Required.
+#                             SITE/dist/<copy>/ for each copy, or for a site
+#                             with data, read STATE/export/ and write
+#                             STATE/dist/<copy>/. Required.
+#   RECONCILE_DATA            For a site whose manifest says data: the data
+#                             root, absolute, in a clone of the data repository
+#                             used for nothing else. The copies' records are
+#                             kept there, in records/<copy>.json. Unset: the
+#                             site keeps its rows beside its code.
+#   RECONCILE_DATA_DEFAULT_BRANCH The data repository's default branch.
+#                             Default main.
+#   RECONCILE_DATA_REMOTE     The data clone's remote. Default origin.
 #   RECONCILE_DEFAULT_BRANCH  The default branch. Default main.
 #   RECONCILE_REMOTE          The remote to fetch from and push to. Default origin.
 #   RECONCILE_DEPLOYMENTS     github: report each copy as a GitHub deployment
@@ -28,7 +40,8 @@
 #
 # Exit status: 0 every copy shows the head and its record is pushed; 4 a copy
 # needs an agent session and none failed; 2 the lock, a dirty clone, another
-# run's claim or a refused push; any other status is that of plan or apply.
+# run's claim or a refused push; any other status is that of export, plan or
+# apply.
 set -euo pipefail
 
 die() {
@@ -46,6 +59,9 @@ remote=${RECONCILE_REMOTE:-origin}
 deployments=${RECONCILE_DEPLOYMENTS:-github}
 repository=${RECONCILE_REPOSITORY:-}
 claim_seconds=${RECONCILE_CLAIM_SECONDS:-3600}
+data=${RECONCILE_DATA:-}
+data_default=${RECONCILE_DATA_DEFAULT_BRANCH:-main}
+data_remote=${RECONCILE_DATA_REMOTE:-origin}
 sitesync=${SITESYNC:-sitesync}
 
 case "$deployments" in github | none) ;; *) die "RECONCILE_DEPLOYMENTS must be github or none" ;; esac
@@ -56,7 +72,7 @@ if [ "$deployments" = github ]; then
   esac
 fi
 case "$claim_seconds" in '' | *[!0-9]*) die "RECONCILE_CLAIM_SECONDS must be a number of seconds" ;; esac
-for p in "$site" "$state" "$adapters"; do
+for p in "$site" "$state" "$adapters" ${data:+"$data"}; do
   case "$p" in /*) ;; *) die "$p: give an absolute path" ;; esac
 done
 [ -d "$state" ] || die "$state: the state folder does not exist"
@@ -73,6 +89,14 @@ trap 'rmdir "$lock"' EXIT
 repo=$(git -C "$site" rev-parse --show-toplevel)
 cd "$repo"
 [ -z "$(git status --porcelain)" ] || die "$repo has uncommitted changes"
+# A site with data: the clone of the data repository, and the data root's
+# path in it, where the copies' records are kept.
+if [ -n "$data" ]; then
+  data_repo=$(git -C "$data" rev-parse --show-toplevel)
+  [ "$data_repo" != "$repo" ] || die "$data: the data root is in the site's own clone"
+  [ -z "$(git -C "$data_repo" status --porcelain)" ] || die "$data_repo has uncommitted changes"
+  if [ "$data" = "$data_repo" ]; then data_rel=records; else data_rel=${data#"$data_repo"/}/records; fi
+fi
 rel=${site#"$repo"/}
 [ -f "$rel/sitesync.json" ] || die "$site holds no sitesync.json"
 # The site's name, from the manifest's first "site" key; it names the
@@ -87,10 +111,33 @@ git fetch --quiet --prune "$remote" \
   "+refs/sitesync/claims/$name/*:refs/sitesync-fetched/$remote/claims/$name/*"
 git switch --quiet -C "$default" "refs/remotes/$remote/$default"
 head=$(git rev-parse HEAD)
-echo "reconcile: $name at $head"
+data_head=""
+site_args=()
+if [ -n "$data" ]; then
+  # The data repository's default branch as its remote holds it: rows merged
+  # since the last run are published once, as the newest commit.
+  git -C "$data_repo" fetch --quiet --prune "$data_remote" \
+    "refs/heads/$data_default:refs/remotes/$data_remote/$data_default"
+  git -C "$data_repo" switch --quiet -C "$data_default" "refs/remotes/$data_remote/$data_default"
+  data_head=$(git -C "$data_repo" rev-parse HEAD)
+  site_args=(--data "$data" --data-default-branch "$data_default" --state "$state")
+  echo "reconcile: $name at $head, rows at $data_head"
+  status=0
+  "$sitesync" export "$rel" ${site_args[@]+"${site_args[@]}"} || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "reconcile: sitesync export exited $status; nothing was published or pushed" >&2
+    exit "$status"
+  fi
+else
+  echo "reconcile: $name at $head"
+fi
 sh -c "$build"
 [ -z "$(git status --porcelain)" ] ||
   die "the build changed files git tracks; ignore SITE/dist/ and SITE/.sitesync/ in .gitignore"
+if [ -n "$data" ]; then
+  [ -z "$(git -C "$data_repo" status --porcelain)" ] ||
+    die "the build changed files in $data_repo; build from STATE/export/ into STATE/dist/"
+fi
 
 mkdir -p "$rel/.sitesync"
 empty_tree=$(git hash-object -t tree /dev/null)
@@ -124,9 +171,11 @@ post_status() {
 claim_commit() {
   local nonce
   nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-  printf 'sitesync claim\n\nsite: %s\ncopy: %s\ncommit: %s\nstate: %s\nnonce: %s\n' \
-    "$name" "$2" "$head" "$3" "$nonce" |
-    git commit-tree "$empty_tree" ${1:+-p "$1"}
+  {
+    printf 'sitesync claim\n\nsite: %s\ncopy: %s\ncommit: %s\n' "$name" "$2" "$head"
+    [ -z "$data_head" ] || printf 'data: %s\n' "$data_head"
+    printf 'state: %s\nnonce: %s\n' "$3" "$nonce"
+  } | git commit-tree "$empty_tree" ${1:+-p "$1"}
 }
 
 claim_field() {
@@ -145,9 +194,23 @@ release() {
 waiting=false
 for copy in $copies; do
   env="$name/$copy"
-  plan_file="$rel/.sitesync/plan-$copy.json"
+  if [ -n "$data" ]; then
+    # The record in the data repository decides: put it, or its absence,
+    # where sitesync reads records, the state folder.
+    plan_file="$state/plan-$copy.json"
+    record="$state/records/$copy.json"
+    mkdir -p "$state/records"
+    if [ -f "$data_repo/$data_rel/$copy.json" ]; then
+      cp "$data_repo/$data_rel/$copy.json" "$record"
+    else
+      rm -f "$record"
+    fi
+  else
+    plan_file="$rel/.sitesync/plan-$copy.json"
+    record="$rel/records/$copy.json"
+  fi
   status=0
-  "$sitesync" plan "$rel" --copy "$copy" --adapters "$adapters" \
+  "$sitesync" plan "$rel" --copy "$copy" --adapters "$adapters" ${site_args[@]+"${site_args[@]}"} \
     --out "$plan_file" --detailed-exitcode || status=$?
   case "$status" in
     0)
@@ -174,7 +237,8 @@ for copy in $copies; do
   # fetched, so the push is refused when another run claimed since.
   parent=$(git rev-parse --verify --quiet "refs/sitesync-fetched/$remote/claims/$name/$copy" || true)
   if [ -n "$parent" ] && [ "$(claim_field "$parent" state)" = claimed ] &&
-    [ "$(claim_field "$parent" commit)" = "$head" ]; then
+    [ "$(claim_field "$parent" commit)" = "$head" ] &&
+    [ "$(claim_field "$parent" data)" = "$data_head" ]; then
     age=$(($(date +%s) - $(git log -1 --format=%ct "$parent")))
     if [ "$age" -lt "$claim_seconds" ]; then
       die "$copy: another run claimed $head ${age}s ago and has not released it; nothing was published"
@@ -191,7 +255,8 @@ for copy in $copies; do
     post_status "$id" in_progress "sitesync apply"
   fi
   status=0
-  "$sitesync" apply "$rel" "$plan_file" --adapters "$adapters" --default-branch "$default" || status=$?
+  "$sitesync" apply "$rel" "$plan_file" --adapters "$adapters" ${site_args[@]+"${site_args[@]}"} \
+    --default-branch "$default" || status=$?
   if [ "$status" -eq 4 ]; then
     # The claim stays, so no other run publishes while an agent works.
     post_status "$id" queued "needs an agent session"
@@ -206,12 +271,27 @@ for copy in $copies; do
     exit "$status"
   fi
 
-  record="$rel/records/$copy.json"
-  git add -- "$record"
-  if ! git diff --cached --quiet; then
-    git commit --quiet -m "🍱 chore(site): record the $copy copy of $name"
+  message="🍱 chore(site): record the $copy copy of $name"
+  if [ -n "$data" ]; then
+    # The record goes to the data repository, never to the code repository.
+    [ -f "$record" ] || die "$copy: apply wrote no record in $state/records"
+    mkdir -p "$data_repo/$data_rel"
+    cp "$record" "$data_repo/$data_rel/$copy.json"
+    git -C "$data_repo" add -- "$data_rel/$copy.json"
+    if ! git -C "$data_repo" diff --cached --quiet; then
+      git -C "$data_repo" commit --quiet -m "$message"
+    fi
+    pushed=true
+    git -C "$data_repo" push --quiet "$data_remote" "HEAD:refs/heads/$data_default" || pushed=false
+  else
+    git add -- "$record"
+    if ! git diff --cached --quiet; then
+      git commit --quiet -m "$message"
+    fi
+    pushed=true
+    git push --quiet "$remote" "HEAD:refs/heads/$default" || pushed=false
   fi
-  if ! git push --quiet "$remote" "HEAD:refs/heads/$default"; then
+  if [ "$pushed" = false ]; then
     post_status "$id" error "the record could not be pushed; the next run records the copy"
     release "$claim" "$copy"
     die "$copy: the push of the record was refused; a newer commit landed, and the next run deploys it"
@@ -219,7 +299,11 @@ for copy in $copies; do
   address=$(sed -n 's/.*"address":"\([^"]*\)".*/\1/p' "$record")
   post_status "$id" success "sitesync deployed $head" "$address"
   release "$claim" "$copy"
-  echo "reconcile: $copy shows $head's build; its record is on $default"
+  if [ -n "$data" ]; then
+    echo "reconcile: $copy shows $head's build; its record is on $data_default in the data repository"
+  else
+    echo "reconcile: $copy shows $head's build; its record is on $default"
+  fi
 done
 
 if [ "$waiting" = true ]; then
