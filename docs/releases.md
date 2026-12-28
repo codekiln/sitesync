@@ -64,11 +64,15 @@ On macOS, use `shasum -a 256 --check` in place of `sha256sum --check`. Each rele
 
 The maintainer cuts a release from an up-to-date `main` with no uncommitted changes. Both tasks refuse any other checkout.
 
-1. Run `mise run release:prepare`. It uses [release-plz](https://release-plz.dev/) to read the commit titles merged since the last `v<version>` tag, choose the next version, and open or update the pull request `🔖 release: prepare v<version>`. The pull request sets the version in `Cargo.toml` and adds the new section of `CHANGELOG.md`. The task signs in with `gh auth token`, which needs the `repo` scope.
+1. Run `mise run release:prepare`. It uses [release-plz](https://release-plz.dev/) to read the commit titles merged since the last `v<version>` tag, choose the next version, and open or update the pull request `🔖 chore(release): prepare v<version> (#11)`. The pull request sets the version in `Cargo.toml` and adds the new section of `CHANGELOG.md`. The task signs in with `gh auth token`, which needs the `repo` scope.
 2. Read the pull request, wait for CI to pass, and merge it.
 3. Update local `main` with `git pull --ff-only` and run `mise run release:tag`. It pushes the annotated tag `v<version>` on that commit, which starts the release workflow. It waits for the workflow to finish, then checks that the release holds every archive cargo-dist planned, each with its checksum and its attestation, and lists anything missing.
 
 When the release workflow fails, the tag stays. Fix the cause in a pull request; the fix ships as the next patch version. When the version already has a tag, `release:tag` creates none and checks the existing release.
+
+### The first release
+
+release-plz chooses the version and the changelog from the commits since the last `v<version>` tag. With no such tag, it treats every crate as a first release: it keeps the version already in `Cargo.toml` and ignores `changelog_include` in `release-plz.toml`, so `CHANGELOG.md` lists only commits that changed the `sitesync` crate. The `v0.1.0` section of `CHANGELOG.md` misses 42 commits to the other crates for this reason. Now that tags exist, later releases list every crate's commits. `mise run release:impact-test` runs a case with no tag, so a change in this behaviour shows up there.
 
 ## What the release workflow downloads
 

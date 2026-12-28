@@ -12,7 +12,9 @@ changelog_update = false
 release_always = false
 semver_check = false
 pr_branch_prefix = "release-plz-"
-pr_name = "🔖 release: prepare v{{ version }}"
+# The title must pass check-pr-title: a gitmoji, a Conventional Commits type,
+# and #11, the release tooling issue. `mise run release:impact-test` checks it.
+pr_name = "🔖 chore(release): prepare v{{ version }} (#11)"
 # Before 1.0.0, a feat raises the minor version, as a breaking change does.
 features_always_increment_minor = true
 # Titles start with a gitmoji, so release-plz cannot read them as Conventional

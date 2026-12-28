@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-#MISE description="Check the version and changelog release-plz proposes, over two release cycles, in temporary repositories"
+#MISE description="Check the release pull request title, and the version and changelog release-plz proposes, in temporary repositories"
 set -euo pipefail
 
 # Each case builds a workspace with the same crate names as this one, tags
 # v0.1.0, and runs `release-plz update` with this repository's release-plz.toml
 # after one commit, then again after a second commit on top of the first release.
+# A last case runs it in a repository with no tag, as before the first release.
 root=$(git rev-parse --show-toplevel)
 config="$root/release-plz.toml"
 tmp_root=$(mktemp -d)
@@ -29,6 +30,25 @@ version_of() { sed -n 's/^version = "\([^"]*\)"/\1/p' "$1/Cargo.toml" | head -n 
 
 fail() { printf 'FAIL %s\n' "$*" >&2; failures=$((failures + 1)); }
 
+# pr_title <version>: the release pull request title, rendered from pr_name in
+# release-plz.toml as release-plz renders it.
+pr_name=$(sed -n 's/^pr_name = "\(.*\)"$/\1/p' "$config")
+[[ -n $pr_name ]] || { echo "release-plz.toml has no pr_name" >&2; exit 1; }
+pr_title() { printf '%s' "${pr_name//\{\{ version \}\}/$1}"; }
+
+# The title must pass the maintainer's check-pr-title, which check-pr-ready
+# runs before a pull request may merge. That script lives outside this
+# repository, so the check runs only where it is installed.
+if command -v check-pr-title >/dev/null 2>&1; then
+  check-pr-title "$(pr_title 0.2.0)" || fail "pr_name renders a title check-pr-title refuses: $(pr_title 0.2.0)"
+else
+  printf 'skipped the title check: check-pr-title is not installed\n'
+fi
+# The task and the guide that name the title must name the same one.
+for named in "$root/.mise/tasks/release/prepare" "$root/docs/releases.md"; do
+  grep -qF -- "$(pr_title '<version>')" "$named" || fail "${named#"$root"/} does not name the title $(pr_title '<version>')"
+done
+
 # commit <dir> <crate> <title>: change one crate's source and commit it.
 commit() {
   local file="$1/crates/$2/src/lib.rs" n
@@ -47,7 +67,7 @@ update() {
   }
   if [[ -n $(git -C "$1" status --porcelain) ]]; then
     git -C "$1" add -A
-    git -C "$1" commit -qm "🔖 release: prepare v$(version_of "$1")"
+    git -C "$1" commit -qm "$(pr_title "$(version_of "$1")")"
     git -C "$1" tag -a "v$(version_of "$1")" -m "v$(version_of "$1")"
   fi
 }
@@ -96,6 +116,35 @@ run_case sitesync "🐛 fix: correct a message" 0.1.1 0.1.2 Fixed
 run_case sitesync-sdk "✨ feat(sdk)!: rename a manifest key" 0.2.0 0.3.0 Changed
 run_case sitesync "📝 docs: clarify usage" 0.1.0 0.1.0 -
 run_case sitesync-pages "✨ feat(pages): deploy from a workflow" 0.2.0 0.3.0 Added
+
+# With no earlier v<version> tag, release-plz treats every package as a first
+# release: it keeps the version in Cargo.toml and ignores changelog_include, so
+# CHANGELOG.md lists only the sitesync crate's own commits. This case records
+# that behaviour; when it fails, release-plz has changed and docs/releases.md
+# ("The first release") needs the same change.
+first_release_case() {
+  local dir="$tmp_root/case-first-release"
+  make_workspace "$dir"
+  git -C "$dir" init -q -b main
+  git -C "$dir" config user.name "Release Impact Test"
+  git -C "$dir" config user.email "release-impact@example.invalid"
+  git -C "$dir" config commit.gpgsign false
+  git -C "$dir" add -A
+  git -C "$dir" commit -qm "🎉 chore: start"
+  commit "$dir" sitesync-sdk "✨ feat(sdk): read a first key"
+  commit "$dir" sitesync "🐛 fix: correct a first message"
+  (cd "$dir" && release-plz update --config "$config" --repo-url https://github.com/codekiln/sitesync >/dev/null 2>"$tmp_root/release-plz.log") || {
+    cat "$tmp_root/release-plz.log" >&2
+    fail "first release: release-plz failed"
+    return
+  }
+  [[ $(version_of "$dir") == 0.1.0 ]] || fail "first release: expected 0.1.0 kept, got $(version_of "$dir")"
+  grep -q -- "correct a first message" "$dir/CHANGELOG.md" 2>/dev/null ||
+    fail "first release: CHANGELOG.md does not list the sitesync crate's commit"
+  ! grep -q -- "read a first key" "$dir/CHANGELOG.md" 2>/dev/null ||
+    fail "first release: CHANGELOG.md now lists a sitesync-sdk commit; changelog_include applies to a first release, so update docs/releases.md"
+}
+first_release_case
 
 if ((failures > 0)); then
   printf '%s release impact check(s) failed\n' "$failures" >&2
