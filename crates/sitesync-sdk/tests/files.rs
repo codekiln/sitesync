@@ -152,3 +152,15 @@ fn truncated_or_near_signatures_are_refused() {
         assert!(image_kind(bytes).is_err(), "{bytes:?}");
     }
 }
+
+#[test]
+fn encoded_base64_decodes_to_the_same_bytes_in_its_one_form() {
+    use sitesync_sdk::files::{decode_base64, encode_base64};
+    assert_eq!(encode_base64(b""), "");
+    assert_eq!(encode_base64(b"f"), "Zg==");
+    assert_eq!(encode_base64(b"fo"), "Zm8=");
+    assert_eq!(encode_base64(b"foo"), "Zm9v");
+    assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    let all: Vec<u8> = (0..=255u8).cycle().take(1000).collect();
+    assert_eq!(decode_base64(&encode_base64(&all)).unwrap(), all);
+}

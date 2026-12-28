@@ -190,6 +190,24 @@ impl Session {
         })
     }
 
+    /// Like [`Session::ask`], but each failed call is returned as its text
+    /// instead of stopping the request, so one bad call among several does
+    /// not stop the others. An oversized result still stops the request.
+    pub fn ask_lenient(&mut self, calls: Vec<Call>) -> Result<Vec<Result<String, String>>, Flow> {
+        let limit = self.limit;
+        let r = self.take(&calls)?.clone();
+        let mut out = Vec::new();
+        for (c, s) in calls.iter().zip(&r.results) {
+            Session::check_size(limit, c, s)?;
+            out.push(if s.ok {
+                Ok(s.output.clone())
+            } else {
+                Err(cut(&printable(s.output.trim()), 1000))
+            });
+        }
+        Ok(out)
+    }
+
     /// How many rounds the adapter has walked so far in this request.
     pub fn used(&self) -> usize {
         self.next
@@ -266,6 +284,27 @@ mod tests {
         let mut s = Session::new(vec![round("list_files", true, &big)], limit);
         let r = s.ask_one_lenient(call("list_files", [("slug", Value::Str("s".into()))]));
         assert!(matches!(r, Err(Flow::Fail(e)) if e.contains("over this adapter's limit")));
+    }
+
+    #[test]
+    fn a_lenient_round_returns_each_failure_and_keeps_the_others() {
+        let c = |n: &str| call("read", [("id", Value::Str(n.into()))]);
+        let r = Round {
+            calls: vec![c("a"), c("b")],
+            results: vec![
+                Saved {
+                    ok: false,
+                    output: "gone".into(),
+                },
+                Saved {
+                    ok: true,
+                    output: "{}".into(),
+                },
+            ],
+        };
+        let mut s = Session::new(vec![r], limit);
+        let out = s.ask_lenient(vec![c("a"), c("b")]).unwrap();
+        assert_eq!(out, vec![Err("gone".to_string()), Ok("{}".to_string())]);
     }
 
     #[test]

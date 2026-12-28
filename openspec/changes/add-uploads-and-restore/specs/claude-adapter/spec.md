@@ -11,7 +11,7 @@ For a pull request with `images`, the adapter SHALL list the artifact's assets w
 
 ### Requirement: A bad upload skips its row, not the read
 
-The adapter SHALL answer a `skipped` line, and keep the read complete, for a row whose asset is missing, not readable, larger than the field's `max_bytes` by `list_assets` or by the bytes read, not an image type, or whose joined parts do not match the listed hash.
+The adapter SHALL answer a `skipped` line, and keep the read complete, for a row whose asset is missing, not readable, larger than the field's `max_bytes` by `list_assets` or by the bytes read, sends parts past its listed size, or whose joined parts do not match the listed hash. A row whose bytes are not an accepted type is skipped by `pull`'s own checks, since a request's `images` does not say which fields are `image` and which are `file`.
 
 #### Scenario: An asset larger than the field allows
 
@@ -27,6 +27,15 @@ The adapter SHALL answer a `skipped` line, and keep the read complete, for a row
 
 - **WHEN** `list_assets` gives an asset as 1 MiB and `read_asset` keeps returning a next offset past 2 MiB
 - **THEN** the adapter stops reading it and answers a `skipped` line for the row
+
+### Requirement: One request reads a bounded set of uploads
+
+One request SHALL read at most 20 assets and 24 MiB of listed bytes, within the request's agent rounds, and SHALL answer a `skipped` line that says to pull again for a row whose asset does not fit.
+
+#### Scenario: More uploads than one request reads
+
+- **WHEN** one page's rows point to 21 assets that each fit their field
+- **THEN** the adapter reads 20 of them and answers a `skipped` line for the rows of the 21st, saying to pull again
 
 ### Requirement: Restore checks each row's reader
 

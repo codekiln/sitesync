@@ -15,7 +15,9 @@ use std::collections::BTreeMap;
 /// The largest saved result the adapter reads for a tool.
 pub fn max_result(op: &str) -> usize {
     match op {
-        "list_rows" => 4 << 20,
+        "list_rows" | "list_assets" => 4 << 20,
+        // One part of at most 4 MiB, as base64, with its JSON around it.
+        "read_asset" => 6 << 20,
         // No db_write result has been recorded yet, and the adapter reads
         // none of it, so it keeps the default limit until one is.
         "write_rows" => 1 << 20,

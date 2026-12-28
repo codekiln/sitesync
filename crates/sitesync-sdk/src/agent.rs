@@ -252,6 +252,22 @@ pub const CLAUDE_OPS: &[ClaudeOp] = &[
         builtin_required: &["action", "url", "collection"],
     },
     ClaudeOp {
+        name: "list_assets",
+        write: false,
+        connector: Some("list_assets"),
+        builtin: None,
+        builtin_keys: &[],
+        builtin_required: &[],
+    },
+    ClaudeOp {
+        name: "read_asset",
+        write: false,
+        connector: Some("read_asset"),
+        builtin: None,
+        builtin_keys: &[],
+        builtin_required: &[],
+    },
+    ClaudeOp {
         name: "write_rows",
         write: true,
         connector: Some("db_write"),

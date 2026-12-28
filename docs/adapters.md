@@ -214,7 +214,7 @@ Each call names an operation, and the agent makes it with the tool set its sessi
      "env": {"SITESYNC_CLAUDE_TITLE": "Reading list"},
      "tools": {
        "read": ["find_artifact", "read_artifact", "list_artifact_files", "read_artifact_files",
-                "read_artifact_declaration", "list_rows"],
+                "read_artifact_declaration", "list_rows", "list_assets", "read_asset"],
        "write": ["publish_artifact", "declare_artifact_capabilities"]
      }
    }
@@ -260,6 +260,8 @@ Each call names one of these operations. Its `args` holds `connector`, the argum
 | `read_artifact_files` | no | none | `Artifact` `read` with `url` and `paths` |
 | `read_artifact_declaration` | no | `read_declaration` | none |
 | `list_rows` | no | `db_list` | `ArtifactData` `list` |
+| `list_assets` | no | `list_assets` | none |
+| `read_asset` | no | `read_asset` | none |
 | `write_rows` | yes | `db_write` | none |
 | `declare_artifact_capabilities` | yes | `declare_capabilities` | none |
 | `publish_artifact` | yes | `publish_files` | `Artifact` `publish` |
@@ -275,7 +277,7 @@ The Claude artifact adapter takes a restore only for the artifact the copy's rec
 ```json
 "tools": {
   "read": ["find_artifact", "read_artifact", "list_artifact_files", "read_artifact_files",
-           "read_artifact_declaration", "list_rows"],
+           "read_artifact_declaration", "list_rows", "list_assets", "read_asset"],
   "write": ["publish_artifact", "declare_artifact_capabilities"],
   "restore": ["write_rows"]
 }
@@ -346,6 +348,23 @@ readers/<reader id>
   A publish declares these when the page declares no database, keeping the page's other capabilities. `pull` refuses an artifact whose rules let a reader write another reader's document. Everyone who can view the artifact can read every reader's document.
 
 `pull --from claude` reads `readers` ten documents at a time through the connector, and up to 1,000 in one read through `ArtifactData`; a pull through `ArtifactData` stops with an error when the artifact holds 1,000 reader documents or more. Each row's id becomes `<reader id>-<row id>`, and its author is the reader, whatever the row's `author_id` or `author` says. The row's `author_name` becomes the author's name when it meets the rule in [Author names](rows.md#author-names); any other name is dropped and the row kept. A reader can type any name, so the name is never an identity. `created_at` is the time the reader's page wrote. A document that is too large to list, or a row sitesync cannot read, is skipped and makes the read incomplete, so a `state` collection keeps its rows in git until the artifact's owner fixes or removes that reader's document.
+
+### Uploads from a Claude artifact
+
+A page stores the id that `upload(file)` returns in the row's `image` field. For a collection with an `image` field, `pull --from claude` also reads each upload a row points to: `list_assets` gives each asset's size and SHA-256, and `read_asset` reads its bytes in parts of up to 4 MiB. Only the connector has these tools, so carry out the orders of such a pull in a session with the claude-artifacts connector; with the built-in tools, a pull whose rows point to uploads stops with an error. Add both operations to the copy's `read` list, as the adapters file above shows.
+
+The adapter reads each asset once per page, however many rows point to it, and reads none for a row in `have` or for a value that already names a file. It joins the parts, checks them against the SHA-256 the listing gave, and sends them on one file line whose `ref` is the asset's id. sitesync then checks the type, rebuilds the image and names the file, as [Rows in git](rows.md#image-values) describes.
+
+A bad upload costs only its own row. The adapter answers a skipped line, and the read stays complete, for a row whose asset:
+
+- is not in the artifact, or cannot be read;
+- is larger than the field's `max_bytes`, by its listing, in which case it is never read, or by the bytes read;
+- keeps sending parts past its listed size, in which case reading stops there; or
+- joins to another SHA-256 than the listing gives.
+
+`pull` itself skips a row whose bytes are not an accepted image.
+
+One request reads at most 20 uploads and 24 MiB of them, within the 10 agent rounds a request may take. A row whose upload does not fit is skipped with a reason that says to pull again; in an `append` collection the next pull reads it, because git does not hold the row yet. A `state` collection's uploads are read on every pull, so keep its `max_bytes` low when each reader holds several uploads. The adapter refuses a `list_assets` result over 4 MiB and a `read_asset` result over 6 MiB.
 
 ## Set up the ChatGPT Sites adapter
 
@@ -472,7 +491,7 @@ Each request is one JSON object on one line. The adapter answers with one JSON o
 - `live` is the build digest the host shows: SHA-256 over one line per file, `<path>\0<hex sha256 of the file>\n`, sorted by path. Compute it the same way from what the host serves, or keep it beside the copy when you publish.
 - `publish` gives a folder holding exactly the planned files. `from` is the digest `plan` saw (or `null`); a host that can update conditionally should use it, so a copy someone changed after `plan` is refused instead of overwritten.
 - `limits` in `describe` (optional) may hold `bytes`, the most bytes in one copy; `files`, the most files in one copy; `file_bytes`, the most bytes in one file; and `types`, the file types the host serves. Each number is a positive integer. `types` lists at most 200 distinct extensions, each 1 to 16 lowercase ASCII letters or digits with no dot, or `""` for a file with no extension. `paths` (optional, `"pretty"` when missing) is `"exact"` when the host serves a file only at its own path, or `"pretty"` when it also serves `x.html` and `x/index.html` for `x`. sitesync refuses any other key or value in `limits` and any other `paths`. `plan` and `check --adapters` check each copy's build against what its adapter reports, and on an `"exact"` host check every link in the build's HTML; [Static site builds](static-sites.md#what-sitesync-checks) describes the checks. The Claude artifact adapter reports all four limits and `"paths":"exact"`.
-- `files: true` in `describe` (optional, `false` when missing) says the adapter's `pull` can send the files an `image` field names. A copy with `write` access to a collection that has an `image` field needs it: without it, `check --adapters` reports a problem, and `plan` and `pull` stop with exit 2 and say to give that copy `link` or `none` for the collection. `restore: true` (optional, `false` when missing) says the adapter takes a `restore` request; sitesync sends one to no other adapter.
+- `files: true` in `describe` (optional, `false` when missing) says the adapter's `pull` can send the files an `image` field names. A copy with `write` access to a collection that has an `image` field needs it: without it, `check --adapters` reports a problem, and `plan` and `pull` stop with exit 2 and say to give that copy `link` or `none` for the collection. `restore: true` (optional, `false` when missing) says the adapter takes a `restore` request; sitesync sends one to no other adapter. The Claude artifact adapter says both; see [Uploads from a Claude artifact](#uploads-from-a-claude-artifact).
 - `checks_from: true` in `describe` (optional, `false` when missing) tells `apply` that `publish` checks the copy against the plan itself, so `apply` sends `publish` without asking for `status` first. An adapter that says it promises three things. Its `publish` reads the copy before its first write and answers `ok:false`, with no write, when the copy shows neither `from` nor `digest`. When the copy already shows `digest`, it writes nothing and answers the copy's address and host id. With `record: null`, it finds an earlier copy the way `status` does and never makes a second one. `apply` still asks for `status` before a `record` step and after every publish, and writes a record only for the digest `status` shows. The Claude artifact and ChatGPT Sites adapters say `checks_from: true`; for them it saves the agent one read of the host per publish.
 - `row_schema: true` in `describe` (optional, `false` when missing) says a pull row may carry `schema`, the schema number the page stored with the row. sitesync refuses a page whose rows carry `schema` from any other adapter, and a `schema` that is not a positive integer. A `restore` request to such an adapter carries `schema`, the manifest's number, to store with each restored row. Once the manifest's `schema` is above 1, a copy with `write` or `form` access needs an adapter that says it; see [Schema numbers and migrations](rows.md#schema-numbers-and-migrations). The three adapters shipped with sitesync say `row_schema: true`.
 - A pull row is `{"id":"…","at":"2026-12-14T15:04:05Z","author":{"id":"…","name":"…"},"schema":2,"fields":{…}}`. Only `id` is required. sitesync stamps the row with the copy's name, whatever the row says; see [Rows in git](rows.md#how-pull-merges).

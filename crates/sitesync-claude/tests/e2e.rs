@@ -184,6 +184,23 @@ struct Host {
     /// A reader who creates this document, empty, just before the next
     /// `db_write` commits.
     race: Option<String>,
+    /// The artifact's uploads, by asset id.
+    assets: BTreeMap<String, Asset>,
+    /// The bytes one `read_asset` part holds; 4 MiB when zero.
+    part: usize,
+}
+
+/// One upload the fake host holds.
+#[derive(Clone, Default)]
+struct Asset {
+    bytes: Vec<u8>,
+    /// What `list_assets` gives instead of the true size and SHA-256.
+    listed_size: Option<usize>,
+    listed_sha: Option<String>,
+    /// Fail every `read_asset` of it.
+    unreadable: bool,
+    /// Answer every part with a next offset, never ending.
+    endless: bool,
 }
 
 impl Host {
@@ -624,6 +641,63 @@ impl Host {
                         lines.join("\n")
                     )
                 }
+            }
+            "list_assets" => {
+                let list: Vec<Value> = self
+                    .assets
+                    .iter()
+                    .map(|(id, a)| {
+                        obj(vec![
+                            ("id", s(id)),
+                            (
+                                "size",
+                                Value::Int(a.listed_size.unwrap_or(a.bytes.len()) as i64),
+                            ),
+                            ("type", s("image/png")),
+                            (
+                                "sha256",
+                                s(&a.listed_sha
+                                    .clone()
+                                    .unwrap_or_else(|| hex(&sha256(&a.bytes)))),
+                            ),
+                        ])
+                    })
+                    .collect();
+                json::to_string(&obj(vec![
+                    ("assets", Value::Arr(list)),
+                    ("nextCursor", s("")),
+                ]))
+            }
+            "read_asset" => {
+                let id = text_of(args, "id").to_string();
+                let Some(Value::Int(offset)) = field(args, "offset") else {
+                    panic!("no offset")
+                };
+                let offset = *offset as usize;
+                let Some(a) = self.assets.get(&id) else {
+                    return (false, "Asset not found.".into());
+                };
+                if a.unreadable {
+                    return (false, "The asset could not be read.".into());
+                }
+                let part = if self.part == 0 { 4 << 20 } else { self.part };
+                let (chunk, next) = if a.endless {
+                    (vec![0x41u8; part], Value::Int((offset + part) as i64))
+                } else {
+                    let end = (offset + part).min(a.bytes.len());
+                    let next = if end < a.bytes.len() {
+                        Value::Int(end as i64)
+                    } else {
+                        Value::Null
+                    };
+                    (a.bytes[offset..end].to_vec(), next)
+                };
+                json::to_string(&obj(vec![
+                    ("id", s(&id)),
+                    ("offset", Value::Int(offset as i64)),
+                    ("base64", s(&sitesync_sdk::files::encode_base64(&chunk))),
+                    ("nextOffset", next),
+                ]))
             }
             "db_write" => {
                 if let Some(r) = self.race.take() {
@@ -2438,4 +2512,377 @@ fn a_512_file_build_is_refused_with_no_call() {
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("511"), "{}", text(&o));
     assert!(w.host.calls.is_empty(), "{:?}", w.host.calls);
+}
+
+/// A reader document holding `photos` rows, each `(row id, asset id)`.
+fn photo_doc(rows: &[(&str, &str)]) -> Value {
+    obj(vec![(
+        "photos",
+        Value::Arr(
+            rows.iter()
+                .map(|(id, photo)| {
+                    obj(vec![
+                        ("id", s(id)),
+                        ("created_at", s("2026-12-14T09:00:00Z")),
+                        ("photo", s(photo)),
+                    ])
+                })
+                .collect(),
+        ),
+    )])
+}
+
+/// Made-up bytes: the core checks the type, the adapter only moves them.
+fn bytes(n: usize, seed: u8) -> Vec<u8> {
+    (0..n)
+        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+        .collect()
+}
+
+const PHOTO_PULL: &str = r#"{"v":1,"op":"pull","site":"reading-list","copy":"claude","collection":"photos","kind":"append","cursor":null,"images":{"photo":2000},"have":[]}"#;
+
+/// A world with a published copy, the fake host's calls cleared.
+fn photo_world(name: &str) -> World {
+    let mut w = World::new(name);
+    w.publish();
+    w.host.calls.clear();
+    w.host.args.clear();
+    w
+}
+
+/// Pull photos and check every page with the core's own answer reader.
+fn photo_pull(w: &mut World, request: &str) -> Vec<String> {
+    let pages = w.adapter_pages(request);
+    for p in &pages {
+        let body = format!("{}\n", p.join("\n"));
+        let a =
+            sitesync_sdk::protocol::read_answer(sitesync_sdk::protocol::Op::Pull, body.as_bytes());
+        assert!(
+            matches!(a, Ok(sitesync_sdk::protocol::Answer::Page(_))),
+            "{a:?}"
+        );
+    }
+    pages.into_iter().flatten().collect()
+}
+
+fn count(w: &World, tool: &str) -> usize {
+    w.host.calls.iter().filter(|c| c.as_str() == tool).count()
+}
+
+fn skipped_ids(lines: &[String]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|l| l.starts_with(r#"{"skipped""#))
+        .map(|l| {
+            let v = json::parse(l, json::LIMITS).unwrap();
+            text_of(field(&v, "skipped").unwrap(), "id").to_string()
+        })
+        .collect()
+}
+
+fn assert_complete(lines: &[String]) {
+    assert!(
+        lines.last().unwrap().contains(r#""complete":true"#),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn asset_read_once_for_two_rows() {
+    let mut w = photo_world("asset-once");
+    let b = bytes(1500, 7);
+    w.host.part = 600;
+    w.host.assets.insert(
+        "asset-9".into(),
+        Asset {
+            bytes: b.clone(),
+            ..Default::default()
+        },
+    );
+    w.host
+        .docs
+        .insert("u_a".into(), photo_doc(&[("p1", "asset-9")]));
+    w.host
+        .docs
+        .insert("u_b".into(), photo_doc(&[("p1", "asset-9")]));
+    let lines = photo_pull(&mut w, PHOTO_PULL);
+    let files: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with(r#"{"file""#))
+        .collect();
+    assert_eq!(files.len(), 1, "{lines:?}");
+    let f = json::parse(files[0], json::LIMITS).unwrap();
+    let f = field(&f, "file").unwrap();
+    assert_eq!(text_of(f, "ref"), "asset-9");
+    assert_eq!(text_of(f, "sha256"), hex(&sha256(&b)));
+    assert_eq!(
+        sitesync_sdk::files::decode_base64(text_of(f, "base64")).unwrap(),
+        b
+    );
+    assert_eq!(
+        lines.iter().filter(|l| l.starts_with(r#"{"row""#)).count(),
+        2
+    );
+    // Three parts of one asset, each asked for once.
+    assert_eq!(count(&w, "read_asset"), 3, "{:?}", w.host.calls);
+    assert_eq!(count(&w, "list_assets"), 1);
+    assert!(skipped_ids(&lines).is_empty(), "{lines:?}");
+    assert_complete(&lines);
+}
+
+#[test]
+fn asset_larger_than_max_bytes_is_not_read() {
+    let mut w = photo_world("asset-large");
+    w.host.assets.insert(
+        "asset-big".into(),
+        Asset {
+            bytes: bytes(3000, 1),
+            ..Default::default()
+        },
+    );
+    w.host.assets.insert(
+        "asset-ok".into(),
+        Asset {
+            bytes: bytes(100, 2),
+            ..Default::default()
+        },
+    );
+    w.host.docs.insert(
+        "u_a".into(),
+        photo_doc(&[("p1", "asset-big"), ("p2", "asset-ok")]),
+    );
+    let lines = photo_pull(&mut w, PHOTO_PULL);
+    assert_eq!(skipped_ids(&lines), vec!["u_a-p1".to_string()]);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("over the field's max_bytes")),
+        "{lines:?}"
+    );
+    let reads: Vec<&String> = w
+        .host
+        .args
+        .iter()
+        .filter(|(t, _)| t == "read_asset")
+        .map(|(_, a)| a)
+        .collect();
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert!(reads[0].contains("asset-ok"), "{reads:?}");
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains(r#""id":"u_a-p1""#) && l.starts_with(r#"{"row""#))
+    );
+    assert_complete(&lines);
+}
+
+#[test]
+fn joined_parts_not_matching_listed_hash_are_skipped() {
+    let mut w = photo_world("asset-hash");
+    w.host.part = 400;
+    w.host.assets.insert(
+        "asset-1".into(),
+        Asset {
+            bytes: bytes(1000, 3),
+            listed_sha: Some("0".repeat(64)),
+            ..Default::default()
+        },
+    );
+    w.host
+        .docs
+        .insert("u_a".into(), photo_doc(&[("p1", "asset-1")]));
+    let lines = photo_pull(&mut w, PHOTO_PULL);
+    assert_eq!(skipped_ids(&lines), vec!["u_a-p1".to_string()]);
+    assert!(
+        lines.iter().any(|l| l.contains("joined parts hash to")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with(r#"{"file""#)),
+        "{lines:?}"
+    );
+    assert_complete(&lines);
+}
+
+#[test]
+fn asset_that_keeps_sending_parts_is_skipped() {
+    let mut w = photo_world("asset-endless");
+    w.host.part = 400;
+    w.host.assets.insert(
+        "asset-1".into(),
+        Asset {
+            bytes: bytes(1000, 4),
+            endless: true,
+            ..Default::default()
+        },
+    );
+    w.host
+        .docs
+        .insert("u_a".into(), photo_doc(&[("p1", "asset-1")]));
+    let lines = photo_pull(&mut w, PHOTO_PULL);
+    // Parts at 0, 400 and 800: the third passes the listed 1,000 bytes, and
+    // reading stops there, short of the field's 2,000.
+    assert_eq!(count(&w, "read_asset"), 3, "{:?}", w.host.calls);
+    assert_eq!(skipped_ids(&lines), vec!["u_a-p1".to_string()]);
+    assert!(
+        lines.iter().any(|l| l.contains("kept sending parts")),
+        "{lines:?}"
+    );
+    assert_complete(&lines);
+}
+
+#[test]
+fn asset_not_readable_is_skipped() {
+    let mut w = photo_world("asset-unreadable");
+    w.host.assets.insert(
+        "asset-1".into(),
+        Asset {
+            bytes: bytes(100, 5),
+            unreadable: true,
+            ..Default::default()
+        },
+    );
+    w.host.assets.insert(
+        "asset-2".into(),
+        Asset {
+            bytes: bytes(100, 6),
+            ..Default::default()
+        },
+    );
+    w.host.docs.insert(
+        "u_a".into(),
+        photo_doc(&[("p1", "asset-1"), ("p2", "asset-2"), ("p3", "asset-gone")]),
+    );
+    let lines = photo_pull(&mut w, PHOTO_PULL);
+    assert_eq!(
+        skipped_ids(&lines),
+        vec!["u_a-p1".to_string(), "u_a-p3".to_string()]
+    );
+    assert!(
+        lines.iter().any(|l| l.contains("read_asset failed")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains("no such asset")),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines.iter().filter(|l| l.starts_with(r#"{"file""#)).count(),
+        1,
+        "{lines:?}"
+    );
+    assert_complete(&lines);
+}
+
+#[test]
+fn rows_git_holds_and_file_names_read_no_asset() {
+    let mut w = photo_world("asset-have");
+    w.host.assets.insert(
+        "asset-1".into(),
+        Asset {
+            bytes: bytes(100, 8),
+            ..Default::default()
+        },
+    );
+    let stored = format!("{}.png", "c".repeat(64));
+    w.host.docs.insert(
+        "u_a".into(),
+        photo_doc(&[("p1", "asset-1"), ("p2", &stored)]),
+    );
+    let lines = photo_pull(
+        &mut w,
+        &PHOTO_PULL.replace(r#""have":[]"#, r#""have":["u_a-p1"]"#),
+    );
+    assert_eq!(count(&w, "list_assets"), 0, "{:?}", w.host.calls);
+    assert_eq!(count(&w, "read_asset"), 0, "{:?}", w.host.calls);
+    assert_eq!(
+        lines.iter().filter(|l| l.starts_with(r#"{"row""#)).count(),
+        2
+    );
+    assert!(skipped_ids(&lines).is_empty(), "{lines:?}");
+}
+
+#[test]
+fn an_image_value_that_is_no_asset_id_is_skipped_unread() {
+    let mut w = photo_world("asset-bad-ref");
+    w.host.docs.insert(
+        "u_a".into(),
+        photo_doc(&[("p1", "https://example.test/x.png")]),
+    );
+    let lines = photo_pull(&mut w, PHOTO_PULL);
+    assert_eq!(skipped_ids(&lines), vec!["u_a-p1".to_string()]);
+    assert_eq!(count(&w, "list_assets"), 0, "{:?}", w.host.calls);
+    assert_complete(&lines);
+}
+
+#[test]
+fn a_list_read_with_images_reads_no_asset() {
+    let mut w = photo_world("asset-list-read");
+    w.host.assets.insert(
+        "asset-1".into(),
+        Asset {
+            bytes: bytes(100, 9),
+            ..Default::default()
+        },
+    );
+    w.host
+        .docs
+        .insert("u_a".into(), photo_doc(&[("p1", "asset-1")]));
+    let lines = photo_pull(
+        &mut w,
+        r#"{"v":1,"op":"pull","site":"reading-list","copy":"claude","collection":"photos","kind":"append","cursor":null,"images":{"photo":2000},"lists":true}"#,
+    );
+    assert_eq!(count(&w, "list_assets") + count(&w, "read_asset"), 0);
+    assert!(
+        lines.iter().any(|l| l.contains(r#""photo":"asset-1""#)),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_builtin_pull_of_uploads_is_refused_with_no_asset_call() {
+    let mut w = builtin_world("asset-builtin");
+    w.publish();
+    w.host
+        .docs
+        .insert("u_a".into(), photo_doc(&[("p1", "asset-1")]));
+    let record = json::parse(&w.record().unwrap(), json::LIMITS).unwrap();
+    let Value::Obj(mut req) = json::parse(PHOTO_PULL, json::LIMITS).unwrap() else {
+        panic!()
+    };
+    req.insert("record".into(), record);
+    let lines = w.adapter_answer(&req);
+    assert!(
+        lines.last().unwrap().contains("claude-artifacts connector"),
+        "{lines:?}"
+    );
+    assert!(
+        !w.host.calls.iter().any(|c| c.contains("asset")),
+        "{:?}",
+        w.host.calls
+    );
+}
+
+#[test]
+fn twenty_one_uploads_leave_one_for_the_next_pull() {
+    let mut w = photo_world("asset-many");
+    let ids: Vec<(String, String)> = (0..21)
+        .map(|i| (format!("p{i:02}"), format!("asset-{i:02}")))
+        .collect();
+    for (n, (_, a)) in ids.iter().enumerate() {
+        w.host.assets.insert(
+            a.clone(),
+            Asset {
+                bytes: bytes(50, n as u8),
+                ..Default::default()
+            },
+        );
+    }
+    let rows: Vec<(&str, &str)> = ids.iter().map(|(r, a)| (r.as_str(), a.as_str())).collect();
+    w.host.docs.insert("u_a".into(), photo_doc(&rows));
+    let lines = photo_pull(&mut w, PHOTO_PULL);
+    assert_eq!(count(&w, "read_asset"), 20, "{:?}", w.host.calls);
+    assert_eq!(skipped_ids(&lines), vec!["u_a-p20".to_string()]);
+    assert!(lines.iter().any(|l| l.contains("pull again")), "{lines:?}");
+    assert_complete(&lines);
 }

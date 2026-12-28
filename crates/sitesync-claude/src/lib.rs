@@ -10,6 +10,7 @@
 //! their raw output, and `sitesync resume` sends the request again with the
 //! results in `rounds`. See `docs/adapters.md`.
 //!
+//! - [`assets`]: reading the uploads rows point to.
 //! - [`artifact`]: finding the artifact, its build digest, and the publish
 //!   calls in each tool set.
 //! - [`builtin`]: reading the built-in tools' text results.
@@ -22,6 +23,7 @@
 //!   `sitesync-agent-step` crate the agent-step adapters share.
 
 pub mod artifact;
+pub mod assets;
 pub mod builtin;
 pub mod config;
 pub mod host;
@@ -45,13 +47,15 @@ pub const MAX_REQUEST: usize = request::MAX_REQUEST;
 
 /// The operations the adapter may ask for, as the adapters file should list
 /// them. `sitesync_sdk::agent::CLAUDE_OPS` maps each to its tools.
-pub const READ_TOOLS: [&str; 6] = [
+pub const READ_TOOLS: [&str; 8] = [
     "find_artifact",
     "read_artifact",
     "list_artifact_files",
     "read_artifact_files",
     "read_artifact_declaration",
     "list_rows",
+    "list_assets",
+    "read_asset",
 ];
 pub const WRITE_TOOLS: [&str; 2] = ["publish_artifact", "declare_artifact_capabilities"];
 pub const RESTORE_TOOLS: [&str; 1] = ["write_rows"];
@@ -63,7 +67,7 @@ pub fn describe() -> String {
         .map(|t| format!("\"{t}\""))
         .collect();
     format!(
-        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"files":{},"bytes":{},"file_bytes":{},"types":[{}]}},"paths":"exact","abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true,"status_build":true,"restore":true,"row_schema":true}}"#,
+        r#"{{"ok":true,"versions":[1],"publish":"files","access":["write"],"agent":true,"limits":{{"files":{},"bytes":{},"file_bytes":{},"types":[{}]}},"paths":"exact","abilities":["ai","presence","speech","dictation","upload","connectors"],"checks_from":true,"status_build":true,"files":true,"restore":true,"row_schema":true}}"#,
         artifact::MAX_FILES,
         artifact::MAX_TOTAL_BYTES,
         artifact::MAX_FILE_BYTES,
@@ -123,6 +127,7 @@ fn answer(
             status_build: true,
             lists: true,
             restore: true,
+            files: true,
         },
     )?;
     let o = &req.obj;
@@ -197,7 +202,19 @@ fn answer(
             if lists {
                 require_record(&rec, "a list read")?;
             }
-            pull(&mut sess, &cfg, known, &collection, cursor, lists, notes)?
+            // A list read reports each image value as the host stores it
+            // and reads no asset.
+            let wanted = assets::wanted_of(o)?.filter(|_| !lists);
+            pull(
+                &mut sess,
+                &cfg,
+                known,
+                &collection,
+                cursor,
+                lists,
+                wanted.as_ref(),
+                notes,
+            )?
         }
     };
     sess.done()?;
@@ -519,7 +536,10 @@ fn rows_call(
 /// One page of a pull. With `lists`, a list read: the page also carries a
 /// `list` line for every reader whose document holds the collection's list,
 /// and the last page says `"lists": true`. Both read the documents with
-/// `list_rows` alone.
+/// `list_rows` alone. With `wanted`, the page also reads the uploads its rows
+/// point to with `list_assets` and `read_asset`, and answers a file line per
+/// asset and a skipped line per row whose upload is bad.
+#[allow(clippy::too_many_arguments)]
 fn pull(
     sess: &mut Session,
     cfg: &Config,
@@ -527,6 +547,7 @@ fn pull(
     collection: &str,
     cursor: Option<&str>,
     lists: bool,
+    wanted: Option<&assets::Wanted>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<String>, Flow> {
     let Some(t) = known else {
@@ -580,11 +601,19 @@ fn pull(
     for s in &m.skipped {
         notes.push(format!("{collection}: skipped {s}"));
     }
-    let mut lines: Vec<String> = m
-        .rows
+    let (rows, files, skipped) = match wanted {
+        Some(w) => {
+            let r = assets::read(sess, set, &t, m.rows, w, notes)?;
+            (r.rows, r.files, r.skipped)
+        }
+        None => (m.rows, Vec::new(), Vec::new()),
+    };
+    let mut lines: Vec<String> = rows
         .into_iter()
         .map(|r| json::to_string(&obj([("row", r)])))
         .collect();
+    lines.extend(files);
+    lines.extend(skipped);
     if lists {
         lines.extend(
             m.lists
@@ -633,10 +662,7 @@ mod tests {
         assert!(d.contains(r#""checks_from":true"#), "{d}");
         assert!(d.contains(r#""status_build":true"#), "{d}");
         assert!(d.contains(r#""restore":true"#), "{d}");
-        assert!(
-            !d.contains(r#""files":true"#),
-            "files waits for the asset reads: {d}"
-        );
+        assert!(d.contains(r#""files":true"#), "{d}");
         assert!(
             d.contains(
                 r#""abilities":["ai","presence","speech","dictation","upload","connectors"]"#
