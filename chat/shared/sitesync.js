@@ -51,6 +51,11 @@ export const DOWNLOAD_NAME = /^[0-9a-f]{64}\.(pdf|mp3|mp4|wav)$/;
 
 /** The largest upload. */
 export const MAX_UPLOAD_BYTES = 32 << 20;
+/** A build's source commit: a SHA-1 or SHA-256 commit id. */
+export const BUILD_COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+/** The longest build label a page shows. */
+export const MAX_LABEL_CHARS = 80;
+
 /** The largest block of readers' rows passed to a model. */
 export const MAX_BLOCK_BYTES = 4096;
 
@@ -185,6 +190,19 @@ export function createSitesync(env) {
     return meta("sitesync-forms") || "";
   }
 
+  /**
+   * The build's label and source commit, from <meta name="sitesync-label">
+   * and <meta name="sitesync-commit">, which `site:build --stamp` writes:
+   * {label, commit}, or null when either is missing or malformed.
+   */
+  function buildInfo() {
+    const label = meta("sitesync-label");
+    const commit = meta("sitesync-commit");
+    if (typeof label !== "string" || typeof commit !== "string") return null;
+    if (!BUILD_COMMIT.test(commit) || label.length < 1 || label.length > MAX_LABEL_CHARS) return null;
+    return { label, commit };
+  }
+
   /** Where another copy lives, from <meta name="sitesync-copy-address" content="claude https://...">. */
   function copyAddresses() {
     const out = {};
@@ -232,6 +250,7 @@ export function createSitesync(env) {
       this.copy = copy;
       this.host = hostKind();
       this.addresses = copyAddresses();
+      this.build = buildInfo();
       this.env = env;
       this._base = base;
       this._rows = rows;
@@ -587,7 +606,12 @@ export function createSitesync(env) {
         if (r.ok) rows[name] = parseJsonl(await r.text());
       }),
     );
-    return new Site(manifest, rows, currentCopy(), root);
+    const site = new Site(manifest, rows, currentCopy(), root);
+    // Show the build's label and commit at the foot of the page. It reads
+    // only the page's own tags: no fetch, and no notice of newer versions.
+    const d = doc();
+    if (site.build && d && d.body && !d.querySelector(".sitesync-build")) d.body.append(buildLine(site));
+    return site;
   }
 
   return { openSite, currentCopy, hostKind, Site };
@@ -751,6 +775,17 @@ export function modelTable(site) {
       elIn(d, "span", { class: "sitesync-muted" }, `feature, needs ${f.needs}`)), ...cells));
   }
   return elIn(d, "table", { class: "sitesync-model" }, elIn(d, "thead", {}, head), elIn(d, "tbody", {}, ...body));
+}
+
+/**
+ * The line that names the build: "Version <label> · commit <12 characters>",
+ * as text, or null for a page without a stamp.
+ */
+export function buildLine(site) {
+  const b = site.build;
+  if (!b) return null;
+  return elIn(site.env.document, "p", { class: "sitesync-build sitesync-muted" },
+    `Version ${b.label} · commit ${b.commit.slice(0, 12)}`);
 }
 
 export const modeWords = MODE_WORDS;
