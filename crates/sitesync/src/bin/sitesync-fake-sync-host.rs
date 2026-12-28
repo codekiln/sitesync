@@ -28,6 +28,16 @@
 //!   changed after CURSOR, in sequence order, with `cursor` and `more`. No
 //!   `after` reads from the start. A cursor from another store gets status
 //!   409 with `{"ok":false,"stale_cursor":true,"store":…}`.
+//! - `POST /api/upload?sha256=HEX`: one file, its bytes as the body, under
+//!   the SHA-256 the page names in 64 lowercase hex digits. The writer comes
+//!   from `x-fake-author`, as for a write. The first delivery stores the
+//!   file; a later delivery of the same hash stores nothing and answers the
+//!   same reference. Answers `{"ok":true,"applied":true|false,"ref":…,
+//!   "size":…}`. The host does not hash the bytes itself, since it has no
+//!   SHA-256 without a crate; a fixture case checks the hash from
+//!   `GET /api/uploads`.
+//! - `GET /api/uploads`: every stored file: `sha256`, `ref`, `size`,
+//!   `deliveries` and its bytes as `hex`.
 //! - `GET /api/store`: the store's identity.
 //! - `GET /api/control` and `POST /api/control`: the switches, below.
 //! - Any other `GET` serves a file from `--site DIR`, so a test page and the
@@ -167,6 +177,13 @@ impl Broken {
     }
 }
 
+/// A file a page uploaded.
+struct Upload {
+    reference: String,
+    bytes: Vec<u8>,
+    deliveries: i64,
+}
+
 #[derive(Default)]
 struct Host {
     /// Which store this is; the n in `fake-store-<n>`.
@@ -179,6 +196,8 @@ struct Host {
     kinds: BTreeMap<String, String>,
     /// Each applied mutation id and the row as that write left it.
     applied: BTreeMap<String, Row>,
+    /// Stored files by the SHA-256 their writer named.
+    uploads: BTreeMap<String, Upload>,
     drop_answers: i64,
     deliver_twice: i64,
     /// The rule the host breaks on purpose, if any.
@@ -475,6 +494,8 @@ fn route(req: &Request, host: &Mutex<Host>, site: Option<&Path>) -> Option<Answe
             }
             a
         }
+        ("POST", "/api/upload") => upload(&mut h, req),
+        ("GET", "/api/uploads") => uploads(&h),
         ("GET", "/api/changes") => changes(&h, req),
         ("GET", "/api/store") => {
             let mut o = BTreeMap::new();
@@ -699,6 +720,68 @@ fn changes(h: &Host, req: &Request) -> Answer {
     );
     o.insert("cursor".into(), Value::Str(format!("{}:{last}", h.store())));
     o.insert("more".into(), Value::Bool(more));
+    Answer::json(200, &Value::Obj(o))
+}
+
+/// Store one file under the SHA-256 its writer named, once.
+fn upload(h: &mut Host, req: &Request) -> Answer {
+    if !req
+        .headers
+        .get("x-fake-author")
+        .is_some_and(|a| valid_id(a))
+    {
+        return Answer::error(400, "an upload needs an x-fake-author header holding an id");
+    }
+    let Some(sha) = req
+        .query
+        .get("sha256")
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    else {
+        return Answer::error(400, "an upload needs sha256: 64 lowercase hex digits");
+    };
+    if req.body.is_empty() {
+        return Answer::error(400, "an upload needs the file's bytes as its body");
+    }
+    let applied = !h.uploads.contains_key(sha);
+    let up = h.uploads.entry(sha.clone()).or_insert_with(|| Upload {
+        reference: format!("fake-upload-{}", &sha[..32]),
+        bytes: req.body.clone(),
+        deliveries: 0,
+    });
+    up.deliveries += 1;
+    let mut o = BTreeMap::new();
+    o.insert("ok".into(), Value::Bool(true));
+    o.insert("applied".into(), Value::Bool(applied));
+    o.insert("ref".into(), Value::Str(up.reference.clone()));
+    o.insert(
+        "size".into(),
+        Value::Int(i64::try_from(up.bytes.len()).unwrap_or(i64::MAX)),
+    );
+    Answer::json(200, &Value::Obj(o))
+}
+
+/// Every stored file, with its bytes in hex so a test can hash them.
+fn uploads(h: &Host) -> Answer {
+    let list = h
+        .uploads
+        .iter()
+        .map(|(sha, up)| {
+            let mut o = BTreeMap::new();
+            o.insert("sha256".into(), Value::Str(sha.clone()));
+            o.insert("ref".into(), Value::Str(up.reference.clone()));
+            o.insert(
+                "size".into(),
+                Value::Int(i64::try_from(up.bytes.len()).unwrap_or(i64::MAX)),
+            );
+            o.insert("deliveries".into(), Value::Int(up.deliveries));
+            let hex: String = up.bytes.iter().map(|b| format!("{b:02x}")).collect();
+            o.insert("hex".into(), Value::Str(hex));
+            Value::Obj(o)
+        })
+        .collect();
+    let mut o = BTreeMap::new();
+    o.insert("ok".into(), Value::Bool(true));
+    o.insert("uploads".into(), Value::Arr(list));
     Answer::json(200, &Value::Obj(o))
 }
 

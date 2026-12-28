@@ -25,7 +25,16 @@
 // - `Profile.tab(url, { offlineFrom })` opens a page with the network already
 //   off, answering its files from a site folder, as an app shell would.
 // - `Tab.sentWrites()` lists every write the tab sent to the host, with its
-//   answer or network error.
+//   answer or network error; `Tab.sentUploads()` does the same for files.
+// - `Profile.tab(url, { offline: true, ready: false })` opens a page with
+//   the network off and no stand-in, as a cached app shell must, and
+//   returns even when the page could not open.
+// - `Tab.attach(selector, file)` picks a file in a file input.
+// - `Profile.saveDownloadsTo(dir)` keeps the files a page gives the reader.
+//
+// A tab that asks for anything off this machine, other than a `data:` or
+// `blob:` URL, records a page error, so the case fails: the fixture runs
+// offline.
 import { spawn, execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
@@ -36,6 +45,13 @@ import { fileURLToPath } from "node:url";
 export const here = dirname(fileURLToPath(import.meta.url));
 export const repo = resolve(here, "../..");
 const STEP_MS = 15_000;
+const ON_MACHINE = new Set(["localhost", "127.0.0.1"]);
+
+/** True for a URL a tab may load without leaving this machine. */
+function onMachine(url) {
+  const u = new URL(url);
+  return ["data:", "blob:", "about:", "chrome-error:"].includes(u.protocol) || ON_MACHINE.has(u.hostname);
+}
 
 export function fail(msg) {
   throw new Error(msg);
@@ -189,6 +205,11 @@ export class Host {
     return { rows: b.rows, cursor: b.cursor };
   }
 
+  /** Every file the host stores: `sha256`, `ref`, `size`, `deliveries` and its bytes as `hex`. */
+  async uploads() {
+    return (await this.get("/api/uploads")).uploads;
+  }
+
   /** Set the fake host's switches, such as `{deliver_twice: 1}` or `{break: "ignore_base"}`. */
   async control(switches) {
     const r = await fetch(`${this.api}/api/control`, {
@@ -223,6 +244,18 @@ function postBody(request) {
   } catch {
     return { unreadable: text };
   }
+}
+
+/** `requests`, once each has its answer or error. */
+async function ended(requests, what) {
+  let t;
+  const late = new Promise((_, no) => (t = setTimeout(() => no(new Error(`a ${what} the tab sent never ended`)), STEP_MS)));
+  try {
+    await Promise.race([Promise.all(requests.map((w) => w.ended)), late]);
+  } finally {
+    clearTimeout(t);
+  }
+  return requests;
 }
 
 /** A minimal Chrome DevTools Protocol client over one WebSocket. */
@@ -329,7 +362,7 @@ export class Profile {
    * offline browser does. The app shell is task 4.1's; until then this
    * stands in for it, and `Tab.online()` ends it.
    */
-  async tab(url, { offlineFrom } = {}) {
+  async tab(url, { offlineFrom, offline = false, ready = true } = {}) {
     const params = { url: "about:blank" };
     if (this.contextId) params.browserContextId = this.contextId;
     const { targetId } = await this.cdp.send("Target.createTarget", params);
@@ -339,9 +372,28 @@ export class Profile {
     await tab.send("Page.enable");
     await tab.send("Network.enable");
     if (offlineFrom) await tab.shell(new URL(url).origin, offlineFrom);
-    await tab.send("Page.navigate", { url });
+    else if (offline) await tab.network(true);
+    const { errorText } = await tab.send("Page.navigate", { url });
+    // A page that could not open, such as one opened offline with nothing
+    // cached, shows Chrome's error page instead.
+    tab.navError = errorText;
+    if (!ready) {
+      if (!errorText) await tab.until(`document.readyState === "complete"`, "the page to load");
+      return tab;
+    }
+    if (errorText) fail(`the page did not open: ${errorText}`);
     await tab.ready();
     return tab;
+  }
+
+  /** Keep every file a page of this profile gives the reader in `dir`. */
+  async saveDownloadsTo(dir) {
+    mkdirSync(dir, { recursive: true });
+    await this.cdp.send("Browser.setDownloadBehavior", {
+      behavior: "allow",
+      downloadPath: dir,
+      ...(this.contextId ? { browserContextId: this.contextId } : {}),
+    });
   }
 
   async close() {
@@ -356,9 +408,11 @@ export class Tab {
     this.target = targetId;
     this.session = sessionId;
     this.errors = [];
-    // Every write this tab sends to the host, in the order sent: the body,
-    // and the answer or the network error once it ends.
+    // Every write and every upload this tab sends to the host, in the order
+    // sent: the body, the answer or the network error once it ends, and
+    // when each was sent and ended, in the protocol's monotonic seconds.
     this.writes = [];
+    this.uploads = [];
     const pending = new Map();
     cdp.on((m) => {
       if (m.sessionId !== sessionId) return;
@@ -366,22 +420,31 @@ export class Tab {
       if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") this.errors.push(m.params.args);
       if (m.method === "Fetch.requestPaused" && this.shellDir) this.answerOffline(m.params);
       if (m.method === "Network.requestWillBeSent") {
-        const { request, requestId } = m.params;
-        if (request.method !== "POST" || new URL(request.url).pathname !== "/api/write") return;
-        const w = { body: postBody(request), done: false };
+        const { request, requestId, timestamp } = m.params;
+        if (!onMachine(request.url)) this.errors.push({ offMachine: request.url });
+        const path = new URL(request.url).pathname;
+        if (request.method !== "POST" || !["/api/write", "/api/upload"].includes(path)) return;
+        const w = { sentAt: timestamp, done: false };
+        if (path === "/api/write") {
+          w.body = postBody(request);
+          this.writes.push(w);
+        } else {
+          w.url = request.url;
+          this.uploads.push(w);
+        }
         w.ended = new Promise((ok) => (w.end = ok));
-        this.writes.push(w);
         pending.set(requestId, w);
       }
       const w = pending.get(m.params?.requestId);
       if (!w) return;
       if (m.method === "Network.loadingFailed") {
         pending.delete(m.params.requestId);
-        Object.assign(w, { done: true, error: m.params.errorText });
+        Object.assign(w, { done: true, endedAt: m.params.timestamp, error: m.params.errorText });
         w.end();
       }
       if (m.method === "Network.loadingFinished") {
         pending.delete(m.params.requestId);
+        w.endedAt = m.params.timestamp;
         this.send("Network.getResponseBody", { requestId: m.params.requestId })
           .then((r) => JSON.parse(r.base64Encoded ? Buffer.from(r.body, "base64").toString() : r.body))
           .then((answer) => Object.assign(w, { done: true, answer }), (e) => Object.assign(w, { done: true, error: e.message }))
@@ -391,15 +454,21 @@ export class Tab {
   }
 
   /** Every write this tab has sent, once each has its answer or error. */
-  async sentWrites() {
-    let t;
-    const late = new Promise((_, no) => (t = setTimeout(() => no(new Error("a write the tab sent never ended")), STEP_MS)));
-    try {
-      await Promise.race([Promise.all(this.writes.map((w) => w.ended)), late]);
-    } finally {
-      clearTimeout(t);
-    }
-    return this.writes;
+  sentWrites() {
+    return ended(this.writes, "write");
+  }
+
+  /** Every file this tab has uploaded, once each has its answer or error. */
+  sentUploads() {
+    return ended(this.uploads, "upload");
+  }
+
+  /** Pick `file`, a path on this machine, in the file input `selector`. */
+  async attach(selector, file) {
+    const { root } = await this.send("DOM.getDocument");
+    const { nodeId } = await this.send("DOM.querySelector", { nodeId: root.nodeId, selector });
+    if (!nodeId) fail(`the page has no ${selector}`);
+    await this.send("DOM.setFileInputFiles", { nodeId, files: [file] });
   }
 
   /** Answer the page's files from `dir` and fail its host calls, with the network off. */

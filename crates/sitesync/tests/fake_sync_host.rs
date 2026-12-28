@@ -716,3 +716,68 @@ fn a_write_is_never_taken_from_a_get() {
     let (s, _) = get(&h, "/api/write");
     assert_eq!(s, 405);
 }
+
+/// A made-up SHA-256: the host stores a file under the hash its writer
+/// names, and the browser case checks the hash.
+const FAKE_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn upload(h: &Host, sha: &str, bytes: &str) -> (u16, Value) {
+    let (s, b) = call(
+        h,
+        "POST",
+        &format!("/api/upload?sha256={sha}"),
+        &[("x-fake-author", "u_fake0001")],
+        bytes,
+    );
+    (s, parse(&b))
+}
+
+fn stored(h: &Host) -> Vec<Value> {
+    let (s, v) = get(h, "/api/uploads");
+    assert_eq!(s, 200);
+    match field(&v, "uploads") {
+        Value::Arr(a) => a.clone(),
+        x => panic!("uploads is not a list: {x:?}"),
+    }
+}
+
+#[test]
+fn an_upload_is_stored_once_under_its_hash_and_answers_one_reference() {
+    let h = start(&[]);
+    let (s, first) = upload(&h, FAKE_SHA, "made-up photo bytes");
+    assert_eq!(s, 200);
+    assert_eq!(field(&first, "applied"), &Value::Bool(true));
+    assert_eq!(int(&first, "size"), 19);
+    let reference = text(&first, "ref");
+    assert_eq!(reference, format!("fake-upload-{}", &FAKE_SHA[..32]));
+
+    let (s, again) = upload(&h, FAKE_SHA, "made-up photo bytes");
+    assert_eq!(s, 200);
+    assert_eq!(field(&again, "applied"), &Value::Bool(false));
+    assert_eq!(text(&again, "ref"), reference);
+
+    let up = stored(&h);
+    assert_eq!(up.len(), 1);
+    assert_eq!(text(&up[0], "sha256"), FAKE_SHA);
+    assert_eq!(int(&up[0], "deliveries"), 2);
+    let hex: String = "made-up photo bytes"
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(text(&up[0], "hex"), hex);
+}
+
+#[test]
+fn an_upload_without_an_author_a_hash_or_bytes_is_refused() {
+    let h = start(&[]);
+    let path = format!("/api/upload?sha256={FAKE_SHA}");
+    let (s, _) = call(&h, "POST", &path, &[], "made-up bytes");
+    assert_eq!(s, 400);
+    for sha in ["", "ABC", &FAKE_SHA.to_uppercase(), &FAKE_SHA[..63], "../x"] {
+        let (s, _) = upload(&h, sha, "made-up bytes");
+        assert_eq!(s, 400, "{sha}");
+    }
+    let (s, _) = upload(&h, FAKE_SHA, "");
+    assert_eq!(s, 400);
+    assert!(stored(&h).is_empty());
+}

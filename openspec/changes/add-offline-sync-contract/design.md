@@ -194,6 +194,7 @@ The browser fixture drives it like this:
 
 - **One origin.** `--site DIR` serves the test page's files from the same address as the calls, so the page needs no cross-origin rules, and a service worker may register, because `localhost` counts as a secure context.
 - **The contract.** `POST /api/write` takes one write: `collection`, `kind` (`append` or `state`), `mutation`, `id`, `base`, `at` and `fields`. The writer comes from the `x-fake-author` header, never the body, as a real host takes it from its sign-in; a test signs in as another account by sending another header. A repeated mutation id answers `applied: false` with the row as the first delivery left it. A `state` write whose `base` is not the row's version gets status 409 with the current row. `GET /api/changes?collection=C&after=CURSOR&limit=N` reads after a cursor of the form `<store>:<seq>`; a cursor from another store gets status 409 and `stale_cursor`. Each row carries `version` and `seq`, as a ChatGPT Site's `rows` table would, and keeps any `_` key the page wrote in its fields, such as `_version`, as a Claude artifact page would.
+- **Uploads.** `POST /api/upload?sha256=HEX` takes one file's bytes under the SHA-256 the page names, from the same `x-fake-author` writer. The first delivery stores the file and answers a reference, `fake-upload-` and the hash's first 32 digits; a later delivery of the same hash stores nothing and answers the same reference. `GET /api/uploads` lists each stored file with its bytes in hex. The host does not hash the bytes, since std-only Rust has no SHA-256; the photo case hashes them instead.
 - **The switches.** The driver sets them with `POST /api/control`, between the browser's steps: `drop_answers` applies the next writes and closes each connection without an answer, `deliver_twice` handles each of the next writes twice, `change` edits a row as another device would, and `new_store` becomes a new store with the same rows numbered again, so old cursors are refused. `GET /api/control` reads them back.
 - **Breaking a rule on purpose.** `{"break": RULE}` makes the host break one rule of the contract, so a case can show it fails against a host that does not keep that rule: `apply_twice` stores a repeated mutation id as a second row, `read_from_start` ignores the cursor, `accept_any_store` reads another store's cursor as its own, and `ignore_base` applies a `state` write whatever version it names. `{"break": "none"}` keeps every rule again.
 - **Into git.** With `--rows DIR` it rewrites `DIR/<collection>.jsonl` after each change, in the form `sitesync-fake-adapter` serves with `SITESYNC_FAKE_HOST`, without `version`, `seq` or `_` keys. A fixture case can then run `sitesync pull` through the fake adapter and check that a write delivered twice adds one row to git.
@@ -212,6 +213,10 @@ The steps the cases share, each one protocol command or a form on the page:
 - **Close and reopen a tab.** `Target.closeTarget`, then a new tab on the same profile, which finds what the closed tab saved.
 - **Sign in as another account.** The page's sign-in form keeps the made-up account per tab, in `sessionStorage`, and sends it as `x-fake-author`.
 - **The host's switches.** `POST /api/control` between steps.
+- **Open a page offline with nothing standing in.** `Profile.tab(url, { offline: true, ready: false })` turns the network off before the page loads and returns even when the page could not open, with the browser's error, such as `net::ERR_INTERNET_DISCONNECTED`, in `Tab.navError`.
+- **Attach a file.** `Tab.attach(selector, file)` picks a file on this machine in a file input, with `DOM.setFileInputFiles`.
+- **Keep what the page saves.** `Profile.saveDownloadsTo(dir)` keeps every file a page gives the reader, with `Browser.setDownloadBehavior`.
+- **Stay on this machine.** A tab that asks for any URL off `localhost` and `127.0.0.1`, other than `data:` and `blob:`, records a page error, so its case fails. This keeps the whole fixture offline: it needs no network beyond the loopback.
 
 The test page keeps only what these cases need: each account's last cursor and the host rows read so far in `localStorage`, and one setting written offline, in memory, sent when the network returns. The outbox, the local database and the service worker stay in group 4.
 
@@ -230,13 +235,13 @@ The test page keeps only what these cases need: each account's last cursor and t
 
 `outbox.mjs` (task 3.6) holds the cases the page's outbox decides. The browser module has no outbox until task 4.2, so today each of them fails, and the run must show that it fails for the right reason.
 
-**Expected failures.** `tests/browser/expected-failures.json` maps each case that must fail today to the `offline-sync` requirement it must fail on. Every check in a case names the requirement it checks. `mise run browser:outbox`, part of `mise run ci`, passes only when:
+**Expected failures.** `tests/browser/expected-failures.json` lists, under each case file's name, each case that must fail today and the `offline-sync` requirement it must fail on. Every check in a case names the requirement it checks. `tests/browser/xfail.mjs` runs a file's cases and holds them to the list; `mise run browser:outbox` and `mise run browser:local`, both part of `mise run ci`, pass only when:
 
 - each listed case fails a check of the requirement its entry names, and the run prints `xfail`, the requirement and what the page did;
 - each case not listed passes; and
-- every listed name is a case in `outbox.mjs`.
+- every listed name is a case in its file, and every listed file is in `tests/browser/`.
 
-A listed case that passes, or fails for another reason, such as a timeout, a page error or a check of another requirement, fails the run. Task 4.2 makes a case required by deleting its entry. The same list can hold the cases of tasks 3.7 to 3.9 until 4.1, 4.3 and 4.4 land.
+A listed case that passes, or fails for another reason, such as a timeout, a page error or a check of another requirement, fails the run. Task 4.2 makes an outbox case required by deleting its entry.
 
 | Case | What it checks | Requirement it fails on today |
 | --- | --- | --- |
@@ -264,6 +269,30 @@ The probe used `playwright-core`. The driver does not, for three reasons:
 The cost is that the driver has no automatic waiting or element selectors; each step waits for a condition the page sets, such as `data-state="ready"`. If the later cases need much more interaction than that, `playwright-core`, pinned and declared with its reason in `tests/browser/`, is the fallback.
 
 The run stays on the machine: Chrome's background services are off, and its host resolver answers only `localhost` and `127.0.0.1`. The smoke case joins `mise run ci`, because GitHub's hosted Ubuntu runners include Chrome. Where Chrome is not installed, the task fails and names `SITESYNC_CHROME`, which points it at another Chrome or Chromium binary.
+
+#### The local cases
+
+`local.mjs` (tasks 3.7 to 3.9) holds the cases that the browser module's conflict view, account storage, uploads and app shell decide. Each is listed in `expected-failures.json` under `local.mjs` until the task named below makes it pass. The six take about 5 seconds.
+
+| Case | What it checks | Requirement it fails on today | Task that makes it pass |
+| --- | --- | --- | --- |
+| Conflict recovery | After "Two devices change one setting", the laptop shows both topics and offers to send its own again or discard it; its version is still offered after the tab is reopened; choosing it sends a write against the phone's version, which the host applies | A refused write is shown, never dropped | 4.3 |
+| Sign-out with unsent writes | A reader with one sent and two unsent messages signs out; the page offers to send or save them, and saving gives a file holding both mutation ids; afterwards no database, cache or `localStorage` key names the account or its key, and nothing more reached the host | Local data belongs to one account | 4.4 |
+| Another account signs in | After the first account signs out, a second signs in with the network off, so anything shown beyond git's rows would come from local storage; the page shows none of the first account's host rows or unsent writes | Local data belongs to one account | 4.4 |
+| Two sites on one origin | Two copies of the test page, sites `smoke` and `smoke-b`, under `/a/` and `/b/` on one host; signing out of `/a/` leaves every database and cache named `sitesync:smoke-b:`, the files those caches hold, and `/b/`'s unsent message unchanged | Local data belongs to one account | 4.4 |
+| A photo sent offline | A message with a photo of made-up bytes, written offline; after reconnecting the host stores one file under the bytes' SHA-256, the row names the host's reference, and no row naming a file was sent before the host confirmed that file | An upload is sent before the row that names it | 4.4 |
+| Opening the app offline after an update | The page opens online as build `fake-build-1` and a service worker holds it; build `fake-build-2`, with a new row, replaces the files on the host; the page opened with the network off loads, and its HTML, script and `sitesync-build.json` all say `fake-build-1` and it shows no row of the new build | The app shell matches one build | 4.1 |
+
+Today the conflict case stops because the page offers no choice, the three account cases because the page has no sign-out, the photo case because the page has no way to attach a file, and the app-shell case because no service worker holds the page.
+
+**What the cases read from the page.** Tasks 4.1, 4.3 and 4.4 wire the test page to the browser module so it keeps this markup:
+
+- **Conflict.** `#conflict` keeps `data-host` and `data-mine`, and holds `button[data-choose="mine"]` and `button[data-choose="discard"]`. Choosing ends in `data-state="saved"`.
+- **Sign-out.** A `#signout` button. With unsent writes the page sets `data-state="sign-out-offer"` and shows `#unsent-offer` with `button[data-offer="send"]` and `button[data-offer="save"]`; saving gives the reader a file that names each unsent write's mutation id. The page ends in `data-state="signed-out"`. Database and cache names follow D2 and D3, `sitesync:<site>:…`, and an account's names hold its key, the SHA-256 of its id, never the id.
+- **Photo.** A file input `#photo` in the message form. A message row names its photo in a `photo` field holding the host's reference. The test site's manifest does not declare that field yet: an `image` field needs a copy whose adapter sends files, and `sitesync-fake-adapter` sends none, so the pull in "Duplicate delivery" would refuse it. The fake host does not check fields, so the case runs without it.
+- **Build.** Each build carries its label in `<meta name="sitesync-label">`, in `sitesync-build.json`, as `site:build` writes them, and in `window.smokeBuild`, which the case writes into the test page's script.
+
+The steps past each case's first failing check have not run against a page that passes them. The driver steps they use were each checked against a scratch page. Task 4.1, 4.3 or 4.4 may tighten a case once the browser module lets it run further, as long as each check still names its requirement.
 
 ## Risks / Trade-offs
 
