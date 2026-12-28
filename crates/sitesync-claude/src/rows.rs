@@ -111,11 +111,17 @@ pub fn map(page: &DbPage, collection: &str) -> Mapped {
             };
             let mut fields = BTreeMap::new();
             let mut bad = None;
+            // A key that starts with `_`, such as `_schema` or a version
+            // key the page keeps for itself, is the page's own: no field
+            // name can start with `_`, so it never becomes a field and never
+            // costs the row.
             for (k, v) in item {
-                if matches!(
-                    k.as_str(),
-                    "id" | "created_at" | "author_name" | "author_id" | "author" | "_schema"
-                ) {
+                if k.starts_with('_')
+                    || matches!(
+                        k.as_str(),
+                        "id" | "created_at" | "author_name" | "author_id" | "author"
+                    )
+                {
                     continue;
                 }
                 if !scalar(v) {
@@ -266,6 +272,19 @@ mod tests {
             };
             assert!(!f.contains_key("_schema"));
         }
+    }
+
+    #[test]
+    fn a_page_key_holding_a_list_or_object_neither_becomes_a_field_nor_costs_the_row() {
+        let p = page(&[
+            r#"{"id":"u_a","data":{"messages":[{"id":"m1","_version":{"base":2},"_seen":[1,2],"_x":"t","text":"kept"}]}}"#,
+        ]);
+        let m = map(&p, "messages");
+        assert!(m.skipped.is_empty(), "{:?}", m.skipped);
+        let Value::Obj(f) = get(&m.rows[0], "fields") else {
+            panic!()
+        };
+        assert_eq!(f.keys().collect::<Vec<_>>(), ["text"]);
     }
 
     #[test]

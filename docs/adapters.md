@@ -333,7 +333,7 @@ readers/<reader id>
 
 - The document's id is the reader's user id in the artifact, and each key is a collection holding a list of rows. A row has an `id` of letters, digits, `_` and `-` (at most 64), an optional `created_at`, an optional `author_name` the reader chose, and the collection's fields as text, numbers or true and false.
 
-- A row may hold `_schema`, the manifest's schema number the page followed, as `site.storedRow` gives it. The adapter sends a positive integer as the pull row's `schema`, and none when the row holds none or holds anything else; `_schema` never becomes a field, and a key `schema` stays one. A restore writes the request's `schema` as `_schema` in each row it puts back.
+- A row may hold `_schema`, the manifest's schema number the page followed, as `site.storedRow` gives it. The adapter sends a positive integer as the pull row's `schema`, and none when the row holds none or holds anything else; `_schema` never becomes a field, and a key `schema` stays one. No other key that starts with `_` becomes a field or makes the adapter skip the row either: such a key is the page's own, and no field name can start with `_`. A restore writes the request's `schema` as `_schema` in each row it puts back.
 
 - The page saves a row by reading the reader's document, changing that collection's list, and writing the document back. For a `state` collection, the page replaces or removes the reader's row with the same id.
 

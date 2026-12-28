@@ -11,8 +11,10 @@
 
 ## 2. Settle the host unknowns offline
 
-- [ ] 2.1 Check whether `sitesync-chatgpt` accepts a `rows` table with added `version` and `seq` columns, by adding a fixture with those columns to `crates/sitesync-chatgpt/tests/fixtures`. Verify: `cargo test -p sitesync-chatgpt` shows the pull reads the same rows with and without the columns.
-- [ ] 2.2 Check whether a Claude artifact row may carry a version key the page writes, as `_schema` does today, by adding a fixture row with it. Verify: `cargo test -p sitesync-claude` shows the key never becomes a field and the row is not skipped.
+- [x] 2.1 Check whether `sitesync-chatgpt` accepts a `rows` table with added `version` and `seq` columns, by adding a fixture with those columns to `crates/sitesync-chatgpt/tests/fixtures`. Verify: `cargo test -p sitesync-chatgpt` shows the pull reads the same rows with and without the columns.
+  - Result: accepted with no change. `rows-with-version-columns.json` and `rows-without-version-columns.json` give the same protocol rows and the same git files; see design.md, "Fixture results". This says what the adapter does, not what a live Site stores.
+- [x] 2.2 Check whether a Claude artifact row may carry a version key the page writes, as `_schema` does today, by adding a fixture row with it. Verify: `cargo test -p sitesync-claude` shows the key never becomes a field and the row is not skipped.
+  - Result: the fixture first failed. `_version` became a field, and a `_` key holding a list or object made the adapter skip the row. The adapter now skips every key that starts with `_`, which no field name can, and the `claude-adapter` delta spec states it; see design.md, "Fixture results".
 
 ## 3. The conformance fixture
 

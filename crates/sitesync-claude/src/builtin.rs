@@ -819,6 +819,24 @@ mod tests {
         assert!(e.docs.is_empty());
     }
 
+    /// A synthetic row carrying `_version`, a version key a page may write
+    /// beside `_schema` for the offline-sync contract.
+    #[test]
+    fn a_version_key_the_page_writes_never_becomes_a_field_and_keeps_the_row() {
+        let p = rows_page(&fixture("builtin-db-list-row-version.txt"), "readers").unwrap();
+        let m = crate::rows::map(&p, "notes");
+        assert!(m.skipped.is_empty(), "{:?}", m.skipped);
+        assert_eq!(m.rows.len(), 2);
+        for r in &m.rows {
+            let Value::Obj(o) = r else { panic!() };
+            assert_eq!(o.get("schema"), Some(&Value::Int(1)));
+            let Some(Value::Obj(f)) = o.get("fields") else {
+                panic!()
+            };
+            assert_eq!(f.keys().collect::<Vec<_>>(), ["text"], "{f:?}");
+        }
+    }
+
     #[test]
     fn a_rows_page_that_says_more_remain_is_refused() {
         let t = format!(
