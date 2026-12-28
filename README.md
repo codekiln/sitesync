@@ -69,6 +69,7 @@ sitesync reaches each host through an adapter: a separate program that publishes
 - [Rows in git](docs/rows.md): the format of saved submissions and how `pull` merges them.
 - [A data repository](docs/data-repository.md): keep submissions in a private repository of their own, back them up to one folder and restore a site from it.
 - [The media store](docs/media-store.md): keep uploaded files in object storage instead of git.
+- [Offline use](docs/offline.md): what each host allows offline today, and how sitesync plans to let a page keep a reader's submissions while offline and send them later.
 - [Host abilities](docs/abilities.md): let a page ask its host for a model, speech, dictation, uploads, presence or connectors, and see what each host offers and who pays.
 - [Security](docs/security.md): what sitesync refuses, and why it uses no third-party Rust packages.
 - [Architecture](docs/architecture.md): the crates and how each command flows through them, for contributors.
