@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 #MISE description="Run the offline-sync cases the host's contract decides in headless Chrome, against sitesync-fake-sync-host kept and broken"
+#MISE depends=["browser:build"]
 set -euo pipefail
 # Each case passes against a fake host that keeps the contract and must fail
 # against one told to break the rule the case checks. Like browser:smoke, it
 # needs an installed Chrome or Chromium (SITESYNC_CHROME names another) and
 # no JavaScript package, and opens no connection beyond localhost.
-cargo build --locked -q -p sitesync --bin sitesync --bin sitesync-fake-sync-host --bin sitesync-fake-adapter
-target/debug/sitesync check tests/browser/smoke-site >/dev/null
 node tests/browser/contract.mjs

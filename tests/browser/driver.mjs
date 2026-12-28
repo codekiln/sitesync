@@ -22,10 +22,14 @@
 // - `Tab.close()` closes the tab; `Profile.tab(url)` reopens the page.
 // - `Tab.signIn(account)` signs the tab in as another made-up account.
 // - `Host.control(switches)` sets the fake host's switches between steps.
+// - `Profile.tab(url, { offlineFrom })` opens a page with the network already
+//   off, answering its files from a site folder, as an app shell would.
+// - `Tab.sentWrites()` lists every write the tab sent to the host, with its
+//   answer or network error.
 import { spawn, execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -97,6 +101,66 @@ export function copySite(dir) {
   return dir;
 }
 
+/** A git repository holding a copy of the site, on a branch a pull may write. */
+export function gitSite(dir) {
+  const repoDir = join(dir, "repo");
+  copySite(join(repoDir, "site"));
+  writeFileSync(join(dir, "gitconfig"), "");
+  const env = {
+    PATH: process.env.PATH,
+    HOME: dir,
+    GIT_CONFIG_GLOBAL: join(dir, "gitconfig"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    XDG_CONFIG_HOME: join(dir, "config"),
+    XDG_STATE_HOME: join(dir, "state-home"),
+  };
+  const git = (...args) =>
+    execFileSync("git", ["-c", "user.name=sitesync-test", "-c", "user.email=test@example.invalid", ...args], {
+      cwd: repoDir,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  git("init", "--quiet", "--initial-branch=main");
+  git("add", "-A");
+  git("commit", "--quiet", "-m", "start");
+  git("switch", "--quiet", "-c", "rows");
+  return { site: join(repoDir, "site"), env };
+}
+
+/**
+ * `sitesync pull` of one collection through sitesync-fake-adapter, reading
+ * the fake host's rows files. A case may pull more than once into the same
+ * `dir`; each pull keeps the state the last one left.
+ */
+export function pullThroughFakeAdapter(dir, git, rowsDir, collection) {
+  const cfg = join(dir, "cfg");
+  mkdirSync(cfg, { recursive: true, mode: 0o755 });
+  const describe = JSON.stringify({ ok: true, versions: [1], publish: "files", access: ["write", "form"], agent: false });
+  writeFileSync(join(cfg, "script.json"), JSON.stringify({ rules: [{ when: { op: "describe" }, lines: [describe] }] }));
+  const adapter = realpathSync(join(repo, "target/debug/sitesync-fake-adapter"));
+  const adapters = join(cfg, "adapters.json");
+  writeFileSync(
+    adapters,
+    JSON.stringify({
+      v: 1,
+      adapters: {
+        fakehost: {
+          program: adapter,
+          env: { PATH: "/usr/bin:/bin", SITESYNC_FAKE_SCRIPT: join(cfg, "script.json"), SITESYNC_FAKE_HOST: rowsDir },
+        },
+      },
+    }),
+  );
+  chmodSync(adapters, 0o644);
+  const sitesync = realpathSync(join(repo, "target/debug/sitesync"));
+  const args = ["pull", git.site, "--from", "fakehost", "--collection", collection];
+  args.push("--adapters", adapters, "--default-branch", "refs/heads/main", "--state", join(dir, "state"));
+  return execFileSync(sitesync, args, { env: git.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+export const lines = (file) => readFileSync(file, "utf8").split("\n").filter(Boolean);
+
+
 /** sitesync-fake-sync-host serving `siteDir`; `args` adds options such as `--rows`. */
 export class Host {
   static async start(siteDir, args = []) {
@@ -138,6 +202,26 @@ export class Host {
 
   stop() {
     return stop(this.child);
+  }
+}
+
+const TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json",
+  ".jsonl": "application/x-ndjson",
+};
+
+/** The parsed JSON body of a request Chrome reports. */
+function postBody(request) {
+  let text = request.postData;
+  if (text === undefined && request.postDataEntries) {
+    text = request.postDataEntries.map((e) => Buffer.from(e.bytes || "", "base64").toString()).join("");
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { unreadable: text };
   }
 }
 
@@ -237,8 +321,15 @@ export class Profile {
     this.contextId = contextId;
   }
 
-  /** Open `url` in a new tab of this profile and wait for the page to be ready. */
-  async tab(url) {
+  /**
+   * Open `url` in a new tab of this profile and wait for the page to be
+   * ready. With `offlineFrom`, a site folder, the tab opens with its network
+   * already off, and the driver answers the page's own files from that
+   * folder, as a cached app shell would, and fails every `/api/` call as an
+   * offline browser does. The app shell is task 4.1's; until then this
+   * stands in for it, and `Tab.online()` ends it.
+   */
+  async tab(url, { offlineFrom } = {}) {
     const params = { url: "about:blank" };
     if (this.contextId) params.browserContextId = this.contextId;
     const { targetId } = await this.cdp.send("Target.createTarget", params);
@@ -247,6 +338,7 @@ export class Profile {
     await tab.send("Runtime.enable");
     await tab.send("Page.enable");
     await tab.send("Network.enable");
+    if (offlineFrom) await tab.shell(new URL(url).origin, offlineFrom);
     await tab.send("Page.navigate", { url });
     await tab.ready();
     return tab;
@@ -264,11 +356,78 @@ export class Tab {
     this.target = targetId;
     this.session = sessionId;
     this.errors = [];
+    // Every write this tab sends to the host, in the order sent: the body,
+    // and the answer or the network error once it ends.
+    this.writes = [];
+    const pending = new Map();
     cdp.on((m) => {
       if (m.sessionId !== sessionId) return;
       if (m.method === "Runtime.exceptionThrown") this.errors.push(m.params.exceptionDetails);
       if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") this.errors.push(m.params.args);
+      if (m.method === "Fetch.requestPaused" && this.shellDir) this.answerOffline(m.params);
+      if (m.method === "Network.requestWillBeSent") {
+        const { request, requestId } = m.params;
+        if (request.method !== "POST" || new URL(request.url).pathname !== "/api/write") return;
+        const w = { body: postBody(request), done: false };
+        w.ended = new Promise((ok) => (w.end = ok));
+        this.writes.push(w);
+        pending.set(requestId, w);
+      }
+      const w = pending.get(m.params?.requestId);
+      if (!w) return;
+      if (m.method === "Network.loadingFailed") {
+        pending.delete(m.params.requestId);
+        Object.assign(w, { done: true, error: m.params.errorText });
+        w.end();
+      }
+      if (m.method === "Network.loadingFinished") {
+        pending.delete(m.params.requestId);
+        this.send("Network.getResponseBody", { requestId: m.params.requestId })
+          .then((r) => JSON.parse(r.base64Encoded ? Buffer.from(r.body, "base64").toString() : r.body))
+          .then((answer) => Object.assign(w, { done: true, answer }), (e) => Object.assign(w, { done: true, error: e.message }))
+          .finally(() => w.end());
+      }
     });
+  }
+
+  /** Every write this tab has sent, once each has its answer or error. */
+  async sentWrites() {
+    let t;
+    const late = new Promise((_, no) => (t = setTimeout(() => no(new Error("a write the tab sent never ended")), STEP_MS)));
+    try {
+      await Promise.race([Promise.all(this.writes.map((w) => w.ended)), late]);
+    } finally {
+      clearTimeout(t);
+    }
+    return this.writes;
+  }
+
+  /** Answer the page's files from `dir` and fail its host calls, with the network off. */
+  async shell(origin, dir) {
+    this.shellDir = dir;
+    await this.network(true);
+    await this.send("Fetch.enable", { patterns: [{ urlPattern: `${origin}/*` }] });
+  }
+
+  answerOffline({ requestId, request }) {
+    const path = new URL(request.url).pathname;
+    if (path.startsWith("/api/")) {
+      this.send("Fetch.failRequest", { requestId, errorReason: "InternetDisconnected" }).catch(() => {});
+      return;
+    }
+    const file = resolve(this.shellDir, `.${path === "/" ? "/index.html" : path}`);
+    let body;
+    if (file.startsWith(`${this.shellDir}/`)) {
+      try {
+        body = readFileSync(file);
+      } catch {
+        // not in the site folder: answer 404 below
+      }
+    }
+    const answer = body
+      ? { responseCode: 200, responseHeaders: [{ name: "content-type", value: TYPES[extname(file)] || "application/octet-stream" }], body: body.toString("base64") }
+      : { responseCode: 404, body: "" };
+    this.send("Fetch.fulfillRequest", { requestId, ...answer }).catch(() => {});
   }
 
   send(method, params) {
@@ -281,8 +440,8 @@ export class Tab {
     return r.result.value;
   }
 
-  async until(expression, what) {
-    const end = Date.now() + STEP_MS;
+  async until(expression, what, ms = STEP_MS) {
+    const end = Date.now() + ms;
     while (Date.now() < end) {
       if (this.errors.length) fail(`the page reported an error: ${JSON.stringify(this.errors)}`);
       if (await this.eval(expression)) return;
@@ -304,12 +463,16 @@ export class Tab {
     await this.ready();
   }
 
-  /** Write a message through the page's form and wait until the host answered. */
-  async post(text) {
+  /**
+   * Write a message through the page's form and wait until the page's state
+   * is one of `ends`, by default until the host answered. Returns that state.
+   */
+  async post(text, ends = ["sent"]) {
     await this.eval(`document.getElementById("text").focus()`);
     await this.send("Input.insertText", { text });
     await this.eval(`document.querySelector("#post button").click()`);
-    await this.until(`document.body.dataset.state === "sent"`, "the message to be sent");
+    await this.until(`${JSON.stringify(ends)}.includes(document.body.dataset.state)`, `the message to be ${ends.join(" or ")}`);
+    return this.state();
   }
 
   /** Choose a notify setting for the chosen channel. */
@@ -343,8 +506,12 @@ export class Tab {
     await this.until(`navigator.onLine === false`, "the tab to be offline");
   }
 
-  /** Switch the tab's network back on. */
+  /** Switch the tab's network back on, ending any stand-in app shell. */
   async online() {
+    if (this.shellDir) {
+      await this.send("Fetch.disable");
+      this.shellDir = undefined;
+    }
     await this.network(false);
     await this.until(`navigator.onLine === true`, "the tab to be online");
   }

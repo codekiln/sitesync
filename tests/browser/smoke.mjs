@@ -14,7 +14,8 @@ async function main() {
   let host;
   let browser;
   try {
-    host = await Host.start(copySite(join(dir, "site")));
+    const site = copySite(join(dir, "site"));
+    host = await Host.start(site);
     browser = await Browser.start(dir);
     console.log(`browser ${browser.product}`);
 
@@ -30,6 +31,8 @@ async function main() {
     const text = "A made-up message from the browser smoke test.";
     await page.post(text);
     await page.until(`document.querySelectorAll('#messages li[data-from="host"]').length === 1`, "the message to show");
+    const [sent] = await page.sentWrites();
+    if (page.writes.length !== 1 || sent.body.fields?.text !== text || sent.answer?.ok !== true) fail(`the write the driver saw: ${JSON.stringify(page.writes)}`);
 
     // 3. The reader changes a channel setting, a state row.
     await page.setNotify("mentions");
@@ -51,6 +54,21 @@ async function main() {
     const notify = await page.eval(`document.getElementById("notify").value`);
     if (notify !== "mentions") fail(`the setting after reload: ${notify}`);
     console.log("ok  after a reload the page showed the message and the setting again");
+
+    // 5. The page opens with the network off, its files answered by the
+    // driver as an app shell would, shows what it saved, and catches up
+    // when the network returns.
+    const away = await browser.defaultProfile().tab(`${host.origin}/`, { offlineFrom: site });
+    if (await away.eval(`navigator.onLine`)) fail("the tab opened online");
+    const kept = await away.eval(`document.querySelector('#messages li[data-from="host"]')?.textContent`);
+    if (kept !== `git:lobby ${text}`) fail(`the message after opening offline: ${kept}`);
+    const state = await away.post("A made-up message written with no outbox.", ["sent", "unsent", "not-sent"]);
+    const [tried] = await away.sentWrites();
+    if (state !== "not-sent" || !tried?.error) fail(`a write with the network off ended ${state}: ${JSON.stringify(away.writes)}`);
+    await away.online();
+    await away.until(`document.body.dataset.state === "caught-up"`, "the page to catch up");
+    if ((await host.all("messages")).rows.length !== 1) fail("a write made offline reached the host");
+    console.log("ok  the page opened offline from what it saved, and caught up when the network returned");
 
     console.log("browser smoke: ok");
   } finally {
