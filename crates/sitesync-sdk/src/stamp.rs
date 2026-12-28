@@ -219,18 +219,41 @@ pub fn parse_title(subject: &str) -> Option<Title> {
     })
 }
 
+/// Whether a line is a Git trailer, `Token: value`, such as
+/// `Co-Authored-By: A <a@example.invalid>`.
+fn is_trailer(line: &str) -> bool {
+    line.split_once(": ").is_some_and(|(token, _)| {
+        (1..=64).contains(&token.len())
+            && token.starts_with(|c: char| c.is_ascii_alphabetic())
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+/// Whether a line is a rule of three or more `-`, as GitHub writes in a
+/// squash merge's message.
+fn is_rule(line: &str) -> bool {
+    let t = line.trim();
+    t.len() >= 3 && t.bytes().all(|b| b == b'-')
+}
+
 /// The pull request a squash-merged title names with ` (#N)`, and the
 /// issue the message's last line names as `#N title`.
 fn links(message: &str) -> (Option<u64>, Option<u64>) {
     let subject = message.lines().next().unwrap_or("").trim_end();
     let pr = split_pr(subject).1;
-    // The title itself never names the issue: only a later line does.
+    // The issue line is the last line before any Git trailers, such as
+    // `Co-authored-by:`, and the `---------` rule GitHub puts before the
+    // trailers of a squash merge. The title itself never names the issue.
     let lines: Vec<&str> = message.lines().filter(|l| !l.trim().is_empty()).collect();
-    let last = if lines.len() > 1 {
-        lines.last().copied()
-    } else {
-        None
-    };
+    let last = lines
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, l)| !is_trailer(l) && !is_rule(l))
+        .filter(|(i, _)| *i > 0)
+        .map(|(_, l)| *l);
     let issue = last
         .and_then(|l| l.strip_prefix('#'))
         .and_then(|l| l.split_once(' '))
@@ -558,6 +581,18 @@ mod tests {
             (Some(12), Some(7))
         );
         assert_eq!(links("fix: a thing\n"), (None, None));
+        // Trailers after the issue line, as a commit with a co-author has.
+        assert_eq!(
+            links(
+                "fix: a thing\n\n#7 Fix the thing\n\nCo-Authored-By: A <a@example.invalid>\nSigned-off-by: B <b@example.invalid>\n"
+            ),
+            (None, Some(7))
+        );
+        // A trailer alone after the title names no issue.
+        assert_eq!(
+            links("fix: a thing\n\nCo-Authored-By: A <a@example.invalid>\n"),
+            (None, None)
+        );
         assert_eq!(links("#5 a title that starts with a hash\n"), (None, None));
     }
 

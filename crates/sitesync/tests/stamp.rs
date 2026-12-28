@@ -495,3 +495,29 @@ fn stamp_refuses_a_commit_time_after_9999() {
     let o = r.stamp(&[]);
     refused(&r, &o, "outside the years 1970 to 9999");
 }
+
+#[test]
+fn links_skip_the_trailers_of_a_squash_merge() {
+    let r = R::new("squash-trailers");
+    // The message GitHub writes for a squash merge of one commit with a
+    // co-author: the commit's message, a rule, then the trailers again.
+    r.change(
+        "site/src/index.html",
+        "<p>replies</p>\n",
+        "✨ feat(site): add replies (#12)\n\nReaders can reply.\n\n#7 Let readers reply\n\nCo-Authored-By: Example Helper <helper@example.invalid>\n\n---------\n\nCo-authored-by: Example Helper <helper@example.invalid>\n",
+    );
+    r.build();
+    ok(&r.stamp(&[
+        "--repository",
+        "https://github.com/example-owner/example-app",
+    ]));
+    let b = r.read("sitesync-build.json");
+    assert_eq!(
+        str_of(&b, "pull_request"),
+        "https://github.com/example-owner/example-app/pull/12"
+    );
+    assert_eq!(
+        str_of(&b, "issue"),
+        "https://github.com/example-owner/example-app/issues/7"
+    );
+}
