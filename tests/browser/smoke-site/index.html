@@ -11,6 +11,10 @@
   <!-- A synthetic page for the browser smoke test. Every row is made up. -->
   <main>
     <h1>Browser smoke test</h1>
+    <form id="signin">
+      <label>Signed in as <span id="who"></span>; sign in as <input id="account" maxlength="40" pattern="[a-z0-9-]+" required></label>
+      <button type="submit">Sign in</button>
+    </form>
     <h2>Channels</h2>
     <ul id="channels"></ul>
     <h2>Messages</h2>
@@ -28,6 +32,7 @@
         <option value="none">none</option>
       </select>
     </label>
+    <p id="conflict"></p>
     <p id="status" role="status"></p>
   </main>
   <script type="module" src="smoke.js"></script>

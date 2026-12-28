@@ -1,6 +1,7 @@
 //! `sitesync-fake-sync-host`, the stand-in host for the offline-sync
 //! conformance fixture: the write and cursor contract it keeps, each of its
-//! four switches, and the requests it refuses. Each test starts its own host
+//! switches, the rules it breaks on purpose when told to, and the requests
+//! it refuses. Each test starts its own host
 //! on 127.0.0.1 and talks to it over a loopback socket. Every row, id and
 //! reader is made up.
 
@@ -397,6 +398,77 @@ fn a_bad_control_call_changes_no_switch() {
     assert_eq!(int(&control(&h, "{}"), "drop_answers"), 0);
 }
 
+// The rules it breaks on purpose, so a browser case can show it fails
+// against a host that does not keep the matching rule.
+
+#[test]
+fn the_apply_twice_break_stores_a_repeated_mutation_as_a_second_row() {
+    let h = start(&[]);
+    assert_eq!(
+        text(&control(&h, r#"{"break":"apply_twice"}"#), "break"),
+        "apply_twice"
+    );
+    write(&h, &message("m-fake-1", "Sent twice."));
+    let (s, v) = write(&h, &message("m-fake-1", "Sent twice."));
+    assert_eq!(s, 200);
+    assert_eq!(field(&v, "applied"), &Value::Bool(true));
+    let held = all(&h, "messages");
+    assert_eq!(held.len(), 2);
+    assert_eq!(text(&held[1], "id"), "m-fake-1-again-2");
+}
+
+#[test]
+fn the_read_from_start_break_ignores_the_cursor() {
+    let h = start(&[]);
+    control(&h, r#"{"break":"read_from_start"}"#);
+    write(&h, &message("m-fake-1", "One."));
+    write(&h, &message("m-fake-2", "Two."));
+    let (s, v) = get(&h, "/api/changes?collection=messages&after=fake-store-1:1");
+    assert_eq!(s, 200);
+    assert_eq!(rows(&v).len(), 2);
+}
+
+#[test]
+fn the_accept_any_store_break_reads_an_old_stores_cursor() {
+    let h = start(&[]);
+    control(&h, r#"{"break":"accept_any_store"}"#);
+    write(&h, &message("m-fake-1", "One."));
+    write(&h, &message("m-fake-2", "Two."));
+    control(&h, r#"{"new_store":true}"#);
+    let (s, v) = get(&h, "/api/changes?collection=messages&after=fake-store-1:1");
+    assert_eq!(s, 200, "{v:?}");
+    assert_eq!(rows(&v).len(), 1);
+}
+
+#[test]
+fn the_ignore_base_break_applies_a_write_against_an_old_version() {
+    let h = start(&[]);
+    control(&h, r#"{"break":"ignore_base"}"#);
+    write(&h, &topic(None, "t-fake-1", "First"));
+    write(&h, &topic(Some(1), "t-fake-2", "Second"));
+    let (s, v) = write(&h, &topic(Some(1), "t-fake-3", "Written blind"));
+    assert_eq!(s, 200, "{v:?}");
+    assert_eq!(int(field(&v, "row"), "version"), 3);
+}
+
+#[test]
+fn the_none_break_keeps_every_rule_again() {
+    let h = start(&[]);
+    control(&h, r#"{"break":"apply_twice"}"#);
+    assert_eq!(text(&control(&h, r#"{"break":"none"}"#), "break"), "none");
+    write(&h, &message("m-fake-1", "Once."));
+    write(&h, &message("m-fake-1", "Once."));
+    assert_eq!(all(&h, "messages").len(), 1);
+}
+
+#[test]
+fn a_break_naming_no_rule_changes_nothing() {
+    let h = start(&[]);
+    let (s, _) = call(&h, "POST", "/api/control", &[], r#"{"break":"lose_rows"}"#);
+    assert_eq!(s, 400);
+    assert_eq!(text(&control(&h, "{}"), "break"), "none");
+}
+
 // What reaches git.
 
 #[test]
@@ -604,6 +676,23 @@ fn a_body_that_is_not_json_is_refused() {
         &[("x-fake-author", "u_fake0001")],
         "not json",
     );
+    assert_eq!(s, 400);
+}
+
+#[test]
+fn a_cursor_escaped_as_a_browser_sends_it_is_read() {
+    let h = start(&[]);
+    write(&h, &message("m-fake-1", "One."));
+    write(&h, &message("m-fake-2", "Two."));
+    let (s, v) = get(
+        &h,
+        "/api/changes?collection=messages&after=fake-store-1%3A1",
+    );
+    assert_eq!(s, 200, "{v:?}");
+    assert_eq!(rows(&v).len(), 1);
+    let (s, _) = get(&h, "/api/changes?collection=messages&after=fake-store-1%3");
+    assert_eq!(s, 400);
+    let (s, _) = get(&h, "/api/changes?collection=messages&after=%FF");
     assert_eq!(s, 400);
 }
 
