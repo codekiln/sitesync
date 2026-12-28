@@ -787,6 +787,105 @@ fn a_copy_that_needs_an_agent_stops_with_nothing_pushed() {
     assert!(s.gh_calls().is_empty());
 }
 
+/// Run `sitesync` from a terminal in the checkout, as a person does,
+/// with the same state folder for the order's hash as the script.
+fn attended(s: &S, args: &[&str], stdin: &str) -> Output {
+    use std::io::Write;
+    let mut c = Command::new(env!("CARGO_BIN_EXE_sitesync"))
+        .current_dir(&s.work)
+        .env("GIT_CONFIG_GLOBAL", s.root.join("gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("XDG_STATE_HOME", s.root.join("xdg-state"))
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    c.wait_with_output().unwrap()
+}
+
+/// The scheduled run refuses a copy that needs an agent, and the attended
+/// route in `docs/data-sync.md` then pulls it: a person runs `pull` from a
+/// terminal, an agent session makes the one read the work order lists and
+/// saves its result, and `resume` writes the rows. Nothing is pushed until
+/// the person commits and pushes, and no unattended agent runs.
+#[test]
+fn a_copy_that_needs_an_agent_is_refused_on_schedule_and_pulled_when_attended() {
+    let s = S::new("agent-attended");
+    let script = format!(
+        r#"{{"rules":[{{"when":{{"op":"pull","collection":"comments","cursor":null}},"round":0,"lines":[{}]}},{{"when":{{"op":"pull","collection":"comments","cursor":null}},"round":1,"lines":[{},{}]}},{{"when":{{"op":"pull","collection":"ratings","cursor":null}},"lines":[{}]}},{{"when":{{"op":"describe"}},"lines":[{}]}}]}}"#,
+        quote(NEEDS_READ),
+        quote(&comment("c1", "attended")),
+        quote(DONE),
+        quote(DONE),
+        quote(DESCRIBE)
+    );
+    fs::write(s.cfg.join("script.json"), script).unwrap();
+
+    // The schedule stops with status 4 and pushes nothing.
+    let o = s.sync();
+    assert_eq!(code(&o), 4, "{}", out(&o));
+    assert!(out(&o).contains("nothing was pushed"), "{}", out(&o));
+    assert_eq!(s.remote_branch(), None);
+    assert!(s.gh_calls().is_empty());
+
+    // The attended route: a pull from a terminal writes a work order.
+    let adapters = s.cfg.join("adapters.json");
+    let adapters = adapters.to_str().unwrap();
+    let state = s.root.join("attended-state");
+    let site = s.site.to_str().unwrap();
+    let o = attended(
+        &s,
+        &[
+            "pull",
+            site,
+            "--from",
+            "claude",
+            "--state",
+            state.to_str().unwrap(),
+            "--adapters",
+            adapters,
+            "--default-branch",
+            "main",
+        ],
+        "",
+    );
+    assert_eq!(code(&o), 4, "{}", out(&o));
+    let last = String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .last()
+        .unwrap()
+        .to_string();
+    let order = match sitesync_sdk::json::parse(&last, sitesync_sdk::json::LIMITS).unwrap() {
+        sitesync_sdk::json::Value::Obj(m) => match m.get("order") {
+            Some(sitesync_sdk::json::Value::Str(p)) => p.clone(),
+            v => panic!("no order in {last}: {v:?}"),
+        },
+        v => panic!("not an object: {v:?}"),
+    };
+
+    // The agent reads the order: one read, nothing that writes.
+    let o = attended(&s, &["order", "show", &order], "");
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let shown = out(&o);
+    assert!(shown.contains("get_artifact"), "{shown}");
+    assert!(!shown.contains("publish_files"), "{shown}");
+
+    // It saves the read's raw result, and `resume` writes the rows.
+    let o = attended(&s, &["result", &order, "1"], "the artifact");
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let o = attended(&s, &["resume", &order, "--adapters", adapters], "");
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let rows = fs::read_to_string(s.site.join("data/comments.jsonl")).unwrap();
+    assert!(names_word(&rows, "c1"), "{rows}");
+
+    // The rows wait in the checkout for the person to commit and push.
+    assert_eq!(s.remote_branch(), None);
+    assert!(s.gh_calls().is_empty());
+}
+
 #[test]
 fn a_second_run_while_one_holds_the_lock_changes_nothing() {
     let s = S::new("locked");
