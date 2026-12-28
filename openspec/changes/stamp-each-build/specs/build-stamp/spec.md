@@ -36,11 +36,11 @@ The stamp SHALL hold `v`, `site`, `source_date_epoch` as the source commit's com
 
 ### Requirement: The stamp links the pull request and issue when known
 
-When `--repository https://github.com/OWNER/REPO` is given, the stamp SHALL add `pull_request` when the source commit's title ends with `(#N)`, and `issue` when the last line of its message starts with `#N `, each as a link under that repository. Without `--repository`, it SHALL add neither.
+When `--repository https://github.com/OWNER/REPO` is given, the stamp SHALL add `pull_request` when the source commit's title ends with `(#N)`, and `issue` when the last line of its message before any Git trailers, such as `Co-authored-by:`, and the `---------` rule of a squash merge starts with `#N `, each as a link under that repository. Without `--repository`, it SHALL add neither.
 
 #### Scenario: A squash-merged pull request
 
-- **WHEN** the source commit's title is `✨ feat(chat): add replies (#12)` and its last line is `#7 Let readers reply`
+- **WHEN** the source commit's title is `✨ feat(chat): add replies (#12)` and its last line before the trailers is `#7 Let readers reply`
 - **THEN** the stamp holds `pull_request` `https://github.com/OWNER/REPO/pull/12` and `issue` `https://github.com/OWNER/REPO/issues/7`
 
 ### Requirement: A changelog lists the Conventional Commit titles that changed the inputs

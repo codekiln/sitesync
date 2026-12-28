@@ -24,7 +24,7 @@ sitesync stamp site/chat --out site/chat/dist/pages \
   --repository https://github.com/example-owner/example-app
 ```
 
-- `sitesync-build.json` holds `source_commit`, the last commit that changed the build's inputs; `source_date_epoch`, that commit's time; `version`, from `git describe --tags --always` of that commit; `label`, the version and the commit's date unless `--label` sets it; and `pull_request` and `issue` links when `--repository` is given and the commit's title ends with `(#N)` or its last line starts with `#N`.
+- `sitesync-build.json` holds `source_commit`, the last commit that changed the build's inputs; `source_date_epoch`, that commit's time; `version`, from `git describe --tags --always` of that commit; `label`, the version and the commit's date unless `--label` sets it; and `pull_request` and `issue` links when `--repository` is given and the commit's title ends with `(#N)` or its last line before any Git trailers, such as `Co-authored-by:`, starts with `#N`.
 - `sitesync-changelog.json` lists, newest first, up to 100 Conventional Commit titles of the commits that changed the same inputs.
 
 The inputs are the site folder, or the paths you give with `--input`. Commits that change only `records/`, `dist/` or `.sitesync/` never count, so recording a copy changes nothing. Because every value comes from the source commit and not from the newest commit, a merge that leaves the inputs alone leaves the build, and its digest, the same, and `plan` publishes nothing. The stamp holds no digest of its own build.
