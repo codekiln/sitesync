@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Offline API probe</title>
+<pre id="out">running</pre>
+<script>
+// Synthetic probe: reports which offline storage APIs work in this browsing context.
+// Writes and reads one made-up value; holds no real data.
+async function attempt(name, fn) {
+  try { return [name, "ok: " + String(await fn())]; }
+  catch (e) { return [name, "error: " + (e && e.name ? e.name : String(e))]; }
+}
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open("sitesync-probe", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+async function idbPut(v) {
+  const db = await idbOpen();
+  await new Promise((res, rej) => { const t = db.transaction("kv", "readwrite"); t.objectStore("kv").put(v, "k"); t.oncomplete = res; t.onerror = () => rej(t.error); });
+  db.close(); return v;
+}
+async function idbGet() {
+  const db = await idbOpen();
+  const v = await new Promise((res, rej) => { const q = db.transaction("kv").objectStore("kv").get("k"); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+  db.close(); return v === undefined ? "(empty)" : v;
+}
+(async () => {
+  const mode = new URLSearchParams(location.search).get("mode") || "read";
+  const next = new URLSearchParams(location.search).get("next");
+  if (mode === "write" && next && next.startsWith("http://localhost:8701/")) {
+    // Write at the top level, then open the framed page, whose cross-site frames read the value back.
+    await idbPut("written-top-level");
+    location.href = next;
+    return;
+  }
+  const rows = [
+    ["origin", String(self.origin)],
+    ["isSecureContext", String(self.isSecureContext)],
+    await attempt("indexedDB." + mode, () => mode === "write" ? idbPut("written-top-level") : idbGet()),
+    await attempt("caches.open", async () => { await caches.open("sitesync-probe"); return "opened"; }),
+    await attempt("localStorage", () => { localStorage.setItem("p", "1"); return localStorage.getItem("p"); }),
+    await attempt("serviceWorker.register", async () => (await navigator.serviceWorker.register("sw.js")).scope),
+    await attempt("storage.estimate", async () => { const e = await navigator.storage.estimate(); return "quota " + e.quota; }),
+    await attempt("storage.persisted", () => navigator.storage.persisted()),
+    await attempt("locks.request", () => navigator.locks.request("sitesync-probe", () => "held")),
+    await attempt("BroadcastChannel", () => { new BroadcastChannel("sitesync-probe").close(); return "made"; }),
+  ];
+  const text = rows.map(([k, v]) => k + " = " + v).join("\n");
+  document.getElementById("out").textContent = text;
+  if (parent !== self) parent.postMessage({ frame: new URLSearchParams(location.search).get("label"), text }, "*");
+})();
+</script>

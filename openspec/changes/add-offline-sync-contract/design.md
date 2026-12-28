@@ -1,0 +1,189 @@
+# Design
+
+## Decision
+
+sitesync makes a page work offline with a plain replication contract, not with a CRDT:
+
+1. **App shell.** A service worker caches one build's files, named by the build's stamp, and swaps to a new build only after all of its files are cached.
+2. **Local store.** IndexedDB holds the rows the page last read, a cursor per collection, and the outbox. Each account's data lives in its own database, named by site and account, so a sign-out deletes one database and nothing else.
+3. **Outbox.** Every write gets a mutation id when the reader makes it. The outbox keeps writes across reloads and sends them in order. One tab per account sends, chosen with the Web Locks API, and the other tabs hear about confirmed writes through BroadcastChannel.
+4. **Host contract.** A host applies a mutation id at most once. It returns rows changed after a cursor taken from its own sequence. For a `state` row, it applies a change only against the version the writer saw, and otherwise returns its current row so the page can show the conflict.
+5. **Git is unchanged.** An offline write reaches git only after its host stored it and `sitesync pull` read it. The row merge, the data repository and the core keep every rule they have.
+
+Where a host cannot give a guarantee, the page still runs online and says what it cannot do offline. No host-specific behavior is hidden behind the contract. The `offline-sync` spec states the contract as requirements, and its scenarios are the conformance fixture.
+
+CRDTs (Automerge, Yjs) are the right tool only for one row that several people edit at once while offline, such as a shared document's text. That case is outside sitesync's row model today. A site that needs it keeps the CRDT inside its own page and host. See [When a CRDT is worth it](#when-a-crdt-is-worth-it).
+
+## Context
+
+See proposal.md for why. What shapes the approach:
+
+- **One origin per row.** The design report's invariants say a host's store is an inbox, every row has one origin, and only a pull from that host changes that host's rows. `pull` stamps the origin itself (`row-merge`: "The core stamps the origin"). Two hosts never edit the same row, so the merge has no conflict to resolve. The report lists "merging concurrent edits to one row" as out of scope.
+- **Two collection kinds.** `append` rows are added and stay. A `state` pull replaces that host's rows, but only after a complete read, behind a removal guard. Tombstones keep removed rows out.
+- **How each write host stores rows today** (from `docs/adapters.md`):
+  - *Claude artifact:* one document per reader, `readers/<reader id>`, holding a list of rows per collection. The page reads the whole document, changes one list and writes the document back. Rules let a reader write only their own document.
+  - *ChatGPT Site:* one D1 table, `rows`, keyed by `(collection, id)` and written by the Site's own Worker. The Worker takes the author from the `oai-authenticated-user-id` header and is told to write with `INSERT … ON CONFLICT DO UPDATE`.
+  - *GitHub Pages:* no row store. Readers add rows through issue forms.
+- **Shared origin on Pages.** Every site under one Pages address shares one web origin (`docs/adapters.md`, "Where each site goes"), so they share IndexedDB, Cache Storage and localStorage.
+- **Build stamp.** `sitesync stamp` writes `sitesync-build.json` with a version and a source commit (`build-stamp`), which gives each app shell a name.
+- **Uploads are content-addressed.** An `image` value in git is `<sha256>.<ext>` (`docs/rows.md`, "Image values"), and a media store keeps files under the same names.
+- **The core stays as it is.** It opens no connection, reads no clock and uses no crate. Everything below lives in the browser module, `site/shared/sitesync.js`, and in each host's own server code or store.
+
+## Evidence
+
+### What the platform guarantees
+
+Checked against primary sources on 2026-12-28.
+
+| Feature | What the sources say | Sources |
+| --- | --- | --- |
+| Service worker | Needs a secure context (HTTPS, or `localhost`). Its widest scope is the folder its script is in, unless the script's response carries `Service-Worker-Allowed`. A script or scope from another origin is refused. | [Service Workers](https://w3c.github.io/ServiceWorker/), [MDN `register`](https://developer.mozilla.org/en-US/docs/Web/API/ServiceWorkerContainer/register) |
+| Sandboxed frames | A frame sandboxed without `allow-same-origin` has an opaque origin. Its active service worker is null, and the Storage Standard gives an opaque origin no storage key, so it has no IndexedDB, Cache Storage or localStorage. The exact error is not specified. | [Service Workers §2.5.1](https://w3c.github.io/ServiceWorker/), [Storage: obtain a storage key](https://storage.spec.whatwg.org/), [MDN `iframe`](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/iframe) |
+| Storage partitioning | A frame from another site gets storage keyed by its origin and the top-level site: Chrome since 115, Firefox since 103, Safari with a separate partition at 10% of the origin's quota. In Chrome this covers IndexedDB, Cache Storage, service workers, BroadcastChannel and Web Locks. | [Chrome](https://developer.chrome.com/docs/privacy-security/storage-partitioning), [Firefox](https://developer.mozilla.org/en-US/docs/Web/Privacy/Guides/State_Partitioning), [WebKit](https://webkit.org/blog/14403/updates-to-storage-policy/) |
+| One quota per origin | IndexedDB, Cache Storage and service worker registrations sit in one storage bucket with one quota. A bucket is `best-effort` unless `navigator.storage.persist()` makes it `persistent`, and best-effort buckets are cleared first under storage pressure. `estimate()` reports usage and quota. | [Storage Standard](https://storage.spec.whatwg.org/) |
+| Safari eviction | Safari deletes all script-writable storage, service worker registrations and caches included, after 7 days without user interaction. A web app added to the home screen is exempt. Since Safari 17 an origin may use up to 60% of the disk in the browser, and `persist()` is supported, granted by heuristics such as running from the home screen. | [WebKit tracking prevention](https://webkit.org/tracking-prevention/), [WebKit storage policy](https://webkit.org/blog/14403/updates-to-storage-policy/) |
+| Background Sync | `SyncManager` ships in Chromium only. Firefox and Safari have none. Periodic Background Sync is Chromium-only and experimental. | [MDN Background Synchronization](https://developer.mozilla.org/en-US/docs/Web/API/Background_Synchronization_API), [MDN Periodic Background Sync](https://developer.mozilla.org/en-US/docs/Web/API/Web_Periodic_Background_Synchronization_API) |
+| Several tabs | BroadcastChannel and Web Locks are in Chrome, Firefox and Safari 15.4 and later. | [MDN BroadcastChannel](https://developer.mozilla.org/en-US/docs/Web/API/BroadcastChannel), [MDN Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) |
+| Clearing site data | The `Clear-Site-Data` response header clears an origin's storage, caches or cookies. It is honored only over HTTPS and only on responses a service worker did not serve. Safari supports `"storage"` from 17. | [Clear Site Data](https://w3c.github.io/webappsec-clear-site-data/), [MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Clear-Site-Data) |
+
+### What each host allows
+
+UNKNOWN means no primary source and no fixture in this repository proves the fact. Each UNKNOWN names the live check that would settle it; this change ran none.
+
+| Question | GitHub Pages | ChatGPT Site | Claude artifact | Cloudflare, self-hosted |
+| --- | --- | --- | --- | --- |
+| Served over HTTPS? | Yes, for `github.io` sites ([docs](https://docs.github.com/en/pages/getting-started-with-github-pages/securing-your-github-pages-site-with-https)). | UNKNOWN in docs; open a Site and read its address. | Yes. The viewer loads each artifact from a sandboxed `*.claudeusercontent.com` origin ([Claude Code artifacts](https://code.claude.com/docs/en/artifacts)). | Yes. |
+| Top-level page or frame? | Top level. | UNKNOWN. Open a Site and check `window.top === window`. | A frame on claude.ai, by the "sandboxed origin" wording; the docs do not say "iframe", so the frame's `sandbox` flags are UNKNOWN. Read `self.origin` and the frame's sandbox from inside a published artifact. | Top level. |
+| Can a service worker register? | Yes by the spec: a project site's script at `/<repo>/sw.js` gets scope `/<repo>/`. One site's worker can be scoped to its own folder, `/<repo>/<site>/`. | UNKNOWN. Register a worker from a Site and read its scope. | UNKNOWN. With an opaque origin it cannot; with `allow-same-origin` it can, partitioned under claude.ai. Register one from an artifact. | Yes. |
+| Can the app be installed? | Yes, as a top-level HTTPS site with a web app manifest. | UNKNOWN, depends on the two rows above. | Not as itself: the page a reader opens is claude.ai, not the artifact. | Yes. |
+| Can the site set response headers? | No. GitHub's docs offer no way to set headers; a CSP can come only from a `<meta>` tag. | UNKNOWN for static files. Worker routes set their own headers. | No. The host sets a strict CSP that allows scripts from six CDN hosts and refuses `fetch` to the site's own API. | Yes, with `_headers` for static files ([Workers](https://developers.cloudflare.com/workers/static-assets/headers/)), and in code for Worker routes. |
+| Where do rows go online? | Nowhere; issue forms only. | D1, through the Site's Worker (`docs/adapters.md`). | The artifact's database, one document per reader. | D1 or a Durable Object ([Durable Objects](https://developers.cloudflare.com/durable-objects/)). |
+| Can the host keep the contract? | No writes, so no outbox to send. An offline write can only become a filled-in issue form link the reader opens later. | Yes, in the Worker: `INSERT … ON CONFLICT DO NOTHING` on the mutation id, a version column for `state`, a sequence column for the cursor. Whether `sitesync-chatgpt` tolerates extra columns in `rows` is UNKNOWN; its fixtures settle it offline. | Partly. Writing rows by id into the reader's document makes a repeat harmless. Whether the page's database offers a conditional write is UNKNOWN, so two devices of one reader can overwrite each other's document. Check the artifact runtime's database calls for a version or precondition. | Yes, fully; the reference host for the fixture. |
+| Is storage kept? | Shared with every other site under the same Pages address. Safari's 7-day rule applies unless the app is on the home screen. | UNKNOWN beyond the platform rules. | Partitioned under claude.ai if available at all; never installable, so Safari's 7-day rule always applies. | Platform rules only. |
+
+A self-hosted Cloudflare deployment has no sitesync adapter today. It appears here because its owner controls headers, origin and server code, which makes it the host where every requirement can be met and the fixture's fake host can be modeled on it.
+
+### A local probe
+
+`probe/` in this change holds a synthetic page that tries each offline API in four frames: same-origin, cross-site, cross-site sandboxed with `allow-same-origin`, and cross-site sandboxed with `allow-scripts` only. `probe/run.cjs` says how to run it. On 2026-12-28, headless Chrome 159 on `localhost` reported:
+
+- The `allow-scripts`-only frame had origin `null`. IndexedDB, Cache Storage, localStorage, service worker registration and Web Locks all threw `SecurityError`; `navigator.storage` calls threw `TypeError`. BroadcastChannel could be constructed, but with no storage and no worker it cannot carry an outbox. This matches the specifications, and shows what a Claude artifact gets if its frame is sandboxed that way.
+- The two other cross-site frames could use every API.
+- The probe could not show storage partitioning: the cross-site frames read a value written at the top level of their own origin, even with Playwright's `--disable-features` list removed. Some other automation default likely turns partitioning off. The design relies on the vendor documents above for partitioning, not on this probe.
+
+## Decisions
+
+### D1. Replicate with an outbox and a cursor, not a CRDT
+
+The page keeps an outbox of writes and reads changes after a cursor. A CRDT library would give every device a full replica that merges with any other.
+
+| | Outbox and cursor | CRDT (Automerge, Yjs) |
+| --- | --- | --- |
+| Fits one origin per row | Yes: a write goes to one host, which stores it as that host's row. | It replaces rows with one shared document that every replica edits. |
+| What the host stores | Ordinary rows the adapters already read. | An opaque binary history, or rows rebuilt from it. |
+| What git sees | The same rows `pull` checks today: declared fields, length and pattern, the email mask. | A blob the core cannot check without a CRDT implementation, which breaks the std-only rule and the field checks. |
+| Concurrent edits to one row | A `state` write is refused when its row changed, and the reader picks. | Merged automatically, character by character for text. |
+| Size in the page | A few hundred lines in the browser module, no package. | Automerge is a Rust core shipped as WebAssembly; Yjs is a JavaScript package. The browser module uses no package today. |
+| Sync protocol | Two calls: send writes, read after a cursor. | Automerge exchanges heads and Bloom-filter summaries, and its docs now use the Subduction protocol; Yjs exchanges state vectors and missing updates ([Automerge](https://automerge.org/docs/reference/subduction/), [Yjs](https://docs.yjs.dev/api/document-updates)). |
+
+The outbox fits the rows sitesync already has, keeps every check the core makes, and needs no package. The conflicts it leaves are rare in sitesync's collections: `append` rows have none, and a `state` row is usually one reader's own setting.
+
+#### When a CRDT is worth it
+
+A CRDT pays for itself only when all of these hold:
+
+- several people edit **the same row** (or document) at the same time, often offline;
+- picking one version would lose real work, such as two people editing one paragraph; and
+- the result needs no row-level check in git, or the site accepts storing it as an opaque value outside sitesync's field rules.
+
+A collaborative messenger meets none of these for its messages, which are `append` rows with one author each. It might for a shared, editable channel description or a shared note. Such a field should stay host-only (`reach: host`) or become `append` rows of edits, until a later change designs a field type for it.
+
+### D2. Cache the app shell by build
+
+The service worker caches every file of the build that the page loaded, under a cache named `sitesync:<site>:<build version>`. It installs a new build's cache completely before it takes over, and on activation removes only caches whose name starts with `sitesync:<site>:`. Navigations are served from the cache first, so a page opens offline. The rows snapshot the build ships is part of the build; live rows come from the local store.
+
+Alternative: network-first navigation with a cache fallback. Rejected because on a slow airport connection it waits for a timeout before every open.
+
+### D3. IndexedDB for rows, cursors and the outbox
+
+IndexedDB is the only store that works in a page and in a service worker, holds structured data and files, and supports transactions. localStorage is synchronous, holds only text, and is missing in workers.
+
+Each account gets one database, `sitesync:<site>:<account key>`, with object stores for rows (keyed by collection and id), the outbox (keyed by order), cursors, and pending uploads. The database records the manifest's schema number; when the page's schema differs, the page keeps the outbox, drops the cached rows and reads them again.
+
+### D4. One sender, many tabs
+
+A tab sends the outbox only while it holds the Web Lock `sitesync:<site>:<account key>:outbox`, and posts each confirmed write on a BroadcastChannel of the same name. Both APIs ship in every current engine. Where they are missing, duplicate sends are still harmless, because the host applies each mutation id once (D5).
+
+The page sends when it loads, when the browser reports it is online, when the tab becomes visible, and after each new write. Background Sync is used only where it exists, as an extra trigger, never as the only one, because Firefox and Safari lack it.
+
+### D5. Mutation ids and the host's write contract
+
+A mutation id is 128 random bits from `crypto.getRandomValues`, written as letters and digits. It is chosen once, when the reader writes. For an `append` row it is the row's id on the host, so a repeat delivery writes the same primary key and changes nothing.
+
+For a `state` row, the row's id is its key, such as the channel, and the write carries `base`, the host version the page last read. The host applies the write only if the row's version is still `base`, and otherwise answers with its current row. Hosts map this as follows:
+
+- **ChatGPT Site and Cloudflare:** a `version` integer and a `seq` column filled from a counter, both set by the Worker, never by the page. `ON CONFLICT DO NOTHING` for `append`; `UPDATE … WHERE version = ?` for `state`.
+- **Claude artifact:** rows are merged into the reader's document by id, so replaying a write is harmless. The document has no version that the page can test today (UNKNOWN), so the page re-reads its document after each write and re-sends any outbox row it does not find. For `append` rows this converges; for `state` rows written from two devices it can lose one version, which the page reports as a limit on this host.
+
+The ids stay within what the adapters accept: letters, digits, `_` and `-`, at most 64 characters.
+
+### D6. Read after a cursor
+
+A cursor is opaque to the page and has two parts: the store's identity and a position in the host's own sequence. Reading after a cursor returns changed rows in sequence order and a new cursor. When the store's identity differs, as after a copy is published to a new Claude artifact and refilled with `plan --restore`, the host refuses the cursor and the page reads from the start. Cursors never use the reader's clock, so a laptop with a wrong time cannot skip rows.
+
+On the Claude artifact the page reads documents directly, so the cursor is a list of documents it has seen and their contents' hash; on Pages there is nothing to read live, and the page uses the build's snapshot.
+
+### D7. Conflicts are shown, not resolved silently
+
+A refused `state` write stays in the local store marked as a conflict, beside the host's current row. The reader can send it again against the current version, or discard it. The host never applies last-writer-wins on its own, because the reader on the losing device would never learn their change was dropped. Across hosts nothing changes: a reader's rows on two hosts are two rows, and the page decides what to show, as the design report describes.
+
+### D8. Account-scoped storage and sign-out
+
+The account key is the SHA-256 of the host's opaque author id, so the database name does not reveal the id. The page opens only the signed-in account's database. On sign-out, or when the host reports a different account, the page:
+
+1. offers to send unsent writes, or to save them to a file;
+2. deletes that account's database; and
+3. deletes cached responses that held that account's private rows.
+
+It does not use `Clear-Site-Data`: GitHub Pages cannot send the header, and on a shared Pages origin it would erase every other site too. Cached app-shell files hold no account data, so they stay.
+
+A device that is offline cannot learn that a session ended elsewhere. Anyone holding the device can read the local copy until the page next goes online. A site whose readers share devices should keep sensitive collections out of the local store; the guide says so.
+
+### D9. Uploads are sent first, by content hash
+
+A pending upload is stored in IndexedDB under its SHA-256. The outbox sends the file first, records the host's reference for that hash, and only then sends the row naming it. A repeated upload with the same hash is answered with the existing reference, where the host can look one up. Files take most of the quota, so the page checks `navigator.storage.estimate()` before it accepts a large file offline, and refuses with the reason when space is short.
+
+### D10. Backup and restore
+
+The local store is a cache, never a backup. Git and the data repository's backup stay the record (`data-backup`). The one thing only a browser holds is an unsent write, which is why sign-out offers to save it to a file.
+
+That file is for the reader to keep or send again from the same account. sitesync does not import it with `pull --from COPY FILE`: the file's author cannot be checked, so importing it would let anyone write rows in another reader's name.
+
+After `plan --restore` refills a host, the store's identity changes (D6) and every page reads again from the start. A page's outbox still holds its writes and sends them to the new store.
+
+### D11. The conformance fixture
+
+The `offline-sync` scenarios become one fixture that runs a synthetic page in a headless browser against a fake host, offline and in CI. It needs:
+
+- a fake host that keeps the contract and can be told to drop an answer, deliver a write twice, change a row behind the page's back, or change its store identity;
+- a test page built with the browser module, writing made-up messages and settings;
+- a browser driver that can switch the network off, reload, open a second tab, and sign out.
+
+The fake host must be std-only Rust, like the fake adapter, so it adds no dependency to the workspace. The browser driver is the part that may need a package; it runs outside the Rust workspace, and the task that adds it states its reason, as the repository's rules require. The same fixture, pointed at a real host's endpoint, is the live check for the UNKNOWN rows; that run happens outside CI, under `sitesync-live`'s rules.
+
+## Risks / Trade-offs
+
+- [Safari removes a non-installed site's storage after 7 days without a visit] → The outbox is sent as soon as the page is online; the guide tells readers to add the app to the home screen, and the page shows unsent writes so a reader notices.
+- [A Claude artifact may allow no offline storage at all] → The page detects it and runs online only, saying so. The messenger's offline promise is made for hosts where the fixture passes.
+- [Two devices of one reader can overwrite each other's document on a Claude artifact] → Re-read after write keeps `append` rows; `state` rows are reported as a known limit until the runtime offers a conditional write.
+- [Shared Pages origin] → Database and cache names carry the site, and the service worker's scope is the site's folder.
+- [A reader's clock is wrong] → Ordering and cursors use the host's sequence; `created_at` stays the reader's own claim, as today.
+- [The browser module grows] → The outbox is optional: a page asks for it, and pages that do not are unchanged.
+
+## Migration Plan
+
+None. This change adds documents and a spec, and changes no code, file format or host.
+
+## Open Questions
+
+None is codekiln's to decide. The UNKNOWN rows in "What each host allows" are facts to collect, and the tasks list the check for each.

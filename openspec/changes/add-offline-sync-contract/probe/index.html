@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Offline API probe in frames</title>
+<!-- Open at http://localhost:8701/index.html with the same folder also served at http://127.0.0.1:8702/.
+     Each frame runs frame.html and posts its report here. -->
+<pre id="out"></pre>
+<script>
+const other = "http://127.0.0.1:8702/frame.html";
+const frames = [
+  ["same-origin", "frame.html?label=same-origin", null],
+  ["cross-site", other + "?label=cross-site", null],
+  ["cross-site sandbox=allow-scripts allow-same-origin", other + "?label=cross-site-sandbox-same-origin", "allow-scripts allow-same-origin"],
+  ["cross-site sandbox=allow-scripts", other + "?label=cross-site-sandbox-opaque", "allow-scripts"],
+];
+const out = document.getElementById("out");
+addEventListener("message", (e) => { out.textContent += "## " + e.data.frame + "\n" + e.data.text + "\n\n"; });
+for (const [, src, sandbox] of frames) {
+  const f = document.createElement("iframe");
+  if (sandbox) f.setAttribute("sandbox", sandbox);
+  f.src = src;
+  document.body.append(f);
+}
+</script>
