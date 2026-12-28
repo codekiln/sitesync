@@ -1,23 +1,21 @@
 // The synthetic page the browser cases open on sitesync-fake-sync-host.
 //
-// It reads git's rows with the browser module's openSite, then writes and
-// reads rows on the fake host with plain fetch calls. It keeps only what the
-// host-contract cases need: the signed-in account, per tab; each account's
-// last cursor and the host rows read so far, in localStorage, so a reopened
-// tab presents its old cursor; and one unsent setting, in memory, sent when
-// the network returns. It has no service worker, outbox or local database:
-// those belong to the browser module itself
-// (openspec/changes/add-offline-sync-contract, tasks group 4), not to a
-// test page.
+// It reads git's rows with the browser module's openSite, and keeps each
+// message the reader writes in the browser module's outbox (site.openLocal),
+// which sends it to the fake host. It reads rows from the host with plain
+// fetch calls, and keeps what the host-contract cases need: the signed-in
+// account, per tab; each account's last cursor and the host rows read so
+// far, in localStorage, so a reopened tab presents its old cursor; and one
+// unsent setting, in memory, sent when the network returns. Reading after a
+// cursor into the local store, the conflict view, sign-out and the app shell
+// come with tasks 4.1, 4.3 and 4.4 of
+// openspec/changes/add-offline-sync-contract.
 //
 // What the outbox cases (tests/browser/outbox.mjs) read from the page: after
-// a write, `data-state` on the body is "sent" when the host confirmed it,
-// "unsent" when the page kept it to send later, or "not-sent" when the send
-// failed and nothing kept it, which is all a page can do without an outbox.
-// A message the page keeps unsent shows as `#messages li[data-from="outbox"]`
-// whose `data-id` is its mutation id; once sent it shows as a host row with
-// that id. Task 4.2 makes the page keep writes in the browser module's
-// outbox.
+// a write, `data-state` on the body is "sent" when the host confirmed it, or
+// "unsent" when the outbox kept it to send later. A message in the outbox
+// shows as `#messages li[data-from="outbox"]` whose `data-id` is its
+// mutation id; once sent it shows as a host row with that id.
 import { openSite, el } from "./shared/sitesync.js";
 
 const $ = (id) => document.getElementById(id);
@@ -79,6 +77,19 @@ async function catchUp(collection) {
   smoke.reads.push({ collection, from, ids: got.map((r) => r.id), cursor: after });
 }
 
+/** Deliver one write from the outbox; throws when the answer never came. */
+async function sendWrite(body) {
+  const r = await fetch("/api/write", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-fake-author": account() },
+    body: JSON.stringify(body),
+  });
+  const answer = await r.json();
+  smoke.writes.push({ body, status: r.status, answer });
+  if (r.status >= 500) throw new Error(`write ${body.collection}: ${r.status}`);
+  return answer;
+}
+
 async function write(body) {
   const sent = { at: new Date().toISOString(), ...body };
   const r = await fetch("/api/write", {
@@ -92,6 +103,8 @@ async function write(body) {
 }
 
 let site;
+let local; // the signed-in account's local store and outbox
+let unsent = []; // the outbox's messages, as last read
 let pending = null; // one setting written while offline, sent when the network returns
 
 const hostRows = (c) => Object.values(saved.rows[c] || {}).sort((a, b) => a.seq - b.seq);
@@ -106,6 +119,10 @@ function render() {
     ...site.rows("messages").map((m) => ({ id: m.id, channel: m.channel, text: m.text, from: "git" })),
     ...hostRows("messages").map((m) => ({ id: m.id, channel: m.fields.channel, text: m.fields.text, from: "host" })),
   ];
+  const held = new Set(all.map((m) => m.id));
+  for (const w of unsent) {
+    if (!held.has(w.id)) all.push({ id: w.id, channel: w.fields.channel, text: w.fields.text, from: "outbox" });
+  }
   $("messages").replaceChildren(
     ...all.map((m) => el("li", { "data-id": m.id, "data-from": m.from }, `${m.channel} ${m.text}`)),
   );
@@ -113,6 +130,25 @@ function render() {
     const s = (saved.rows.settings || {})[settingsId($("channel").value)];
     $("notify").value = s ? s.fields.notify : "all";
   }
+}
+
+/** Read the outbox again and show it. */
+async function show() {
+  unsent = (await local.list()).filter((w) => w.collection === "messages");
+  render();
+}
+
+/** Open the signed-in account's outbox, and show what other tabs add or send. */
+async function openOutbox() {
+  if (local) local.close();
+  local = await site.openLocal({ account: account(), send: sendWrite });
+  local.subscribe(async (event) => {
+    if (event.type === "sent" && event.collection === "messages" && event.row) {
+      (saved.rows.messages ||= {})[event.row.id] = event.row;
+      save();
+    }
+    await show();
+  });
 }
 
 async function refresh() {
@@ -142,43 +178,41 @@ async function sendSetting(setting) {
 async function main() {
   site = await openSite("./");
   $("channel").replaceChildren(...site.rows("channels").map((c) => el("option", { value: c.id }, c.name)));
+  await openOutbox();
   try {
     await refresh();
   } catch (err) {
     // Opened offline: show what this account read last time.
     if (navigator.onLine || !(err instanceof TypeError)) throw err;
-    render();
   }
+  await show();
 
   $("signin").addEventListener("submit", async (e) => {
     e.preventDefault();
     sessionStorage.setItem("smoke-account", $("account").value);
     saved = load();
+    await openOutbox();
     await refresh();
+    await show();
     status("signed-in");
   });
 
   $("post").addEventListener("submit", async (e) => {
     e.preventDefault();
     status("sending");
-    let answer;
-    try {
-      ({ answer } = await write({
-        collection: "messages",
-        kind: "append",
-        mutation: crypto.randomUUID(),
-        fields: { channel: $("channel").value, text: $("text").value },
-      }));
-    } catch (err) {
-      if (!(err instanceof TypeError)) throw err;
-      // The network failed and there is no outbox to keep the message.
-      status("not-sent");
-      return;
-    }
-    if (!answer.ok) throw new Error("write messages failed");
+    const entry = await local.add({
+      collection: "messages",
+      kind: "append",
+      at: new Date().toISOString(),
+      fields: { channel: $("channel").value, text: $("text").value },
+    });
     $("text").value = "";
-    await refresh();
-    status("sent");
+    await show();
+    if (navigator.onLine) await local.flush();
+    const waiting = (await local.list()).some((w) => w.mutation === entry.mutation);
+    if (!waiting) await refresh();
+    await show();
+    status(waiting ? "unsent" : "sent");
   });
 
   $("notify").addEventListener("change", async () => {
@@ -205,7 +239,9 @@ async function main() {
   window.addEventListener("online", async () => {
     status("reconnecting");
     if (pending) return sendSetting(pending);
+    await local.flush();
     await refresh();
+    await show();
     status("caught-up");
   });
 

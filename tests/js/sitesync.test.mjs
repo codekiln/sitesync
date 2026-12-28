@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CODES, SitesyncError, el, featureFallback, liveFallback, modelTable, safeUrl, timeElement, untrustedBlock } from "../../site/shared/sitesync.js";
+import { CODES, ROW_ID, SitesyncError, accountKey, el, featureFallback, liveFallback, modelTable, mutationId, openLocal, safeUrl, timeElement, untrustedBlock } from "../../site/shared/sitesync.js";
 import { COACH, documentWith, fakeClaude, find, open, tags } from "./stand-ins.mjs";
 
 const hello = [{ role: "user", content: "Would you take $350?" }];
@@ -605,4 +605,34 @@ test("a malformed commit or an overlong label hides the build line", async () =>
     assert.equal(site.build, null, JSON.stringify(metas));
     assert.equal(site.env.document.body.children.length, 0);
   }
+});
+
+// ---------- openLocal ----------
+
+test("a mutation id is 128 random bits that every adapter accepts as a row id", () => {
+  const a = mutationId();
+  assert.match(a, /^[0-9a-f]{32}$/);
+  assert.match(a, ROW_ID);
+  assert.notEqual(a, mutationId());
+  assert.equal(mutationId((b) => b.fill(255)), "f".repeat(32));
+});
+
+test("an account's key is the SHA-256 of its id, so a storage name never holds the id", async () => {
+  const key = await accountKey("reader-fake-1");
+  assert.match(key, /^[0-9a-f]{64}$/);
+  assert.ok(!key.includes("reader-fake-1"));
+  assert.equal(key, await accountKey("reader-fake-1"));
+  assert.notEqual(key, await accountKey("reader-fake-2"));
+});
+
+test("openLocal refuses to open without a site, an account or a send function", async () => {
+  const send = async () => ({ ok: true });
+  await assert.rejects(openLocal({ account: "reader-fake-1", send }), /site/);
+  await assert.rejects(openLocal({ site: "smoke", send }), /account/);
+  await assert.rejects(openLocal({ site: "smoke", account: "reader-fake-1" }), /send/);
+});
+
+test("openLocal in a browser without IndexedDB says the page cannot keep writes offline", async () => {
+  const send = async () => ({ ok: true });
+  await assert.rejects(openLocal({ site: "smoke", account: "reader-fake-1", send, env: { indexedDB: undefined } }), /IndexedDB/);
 });

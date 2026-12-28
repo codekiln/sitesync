@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-#MISE description="Run the offline-sync outbox cases in headless Chrome against sitesync-fake-sync-host, each listed in tests/browser/expected-failures.json failing on its requirement"
+#MISE description="Run the offline-sync outbox cases in headless Chrome against sitesync-fake-sync-host"
 #MISE depends=["build:programs"]
 set -euo pipefail
-# The browser module has no outbox until task 4.2, so each case listed in
-# tests/browser/expected-failures.json must fail on the spec requirement the
-# list names; the run fails if one passes or fails for another reason. Like
-# browser:smoke, it needs an installed Chrome or Chromium (SITESYNC_CHROME
-# names another) and no JavaScript package, and opens no connection beyond
-# localhost.
+# Each case must pass: the test page keeps its writes in the browser
+# module's outbox. tests/browser/xfail.mjs still runs them, so a case later
+# listed in tests/browser/expected-failures.json must fail on the spec
+# requirement the list names. Like browser:smoke, it needs an installed
+# Chrome or Chromium (SITESYNC_CHROME names another) and no JavaScript
+# package, and opens no connection beyond localhost.
 node tests/browser/outbox.mjs

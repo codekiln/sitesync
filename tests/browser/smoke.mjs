@@ -62,13 +62,14 @@ async function main() {
     if (await away.eval(`navigator.onLine`)) fail("the tab opened online");
     const kept = await away.eval(`document.querySelector('#messages li[data-from="host"]')?.textContent`);
     if (kept !== `git:lobby ${text}`) fail(`the message after opening offline: ${kept}`);
-    const state = await away.post("A made-up message written with no outbox.", ["sent", "unsent", "not-sent"]);
-    const [tried] = await away.sentWrites();
-    if (state !== "not-sent" || !tried?.error) fail(`a write with the network off ended ${state}: ${JSON.stringify(away.writes)}`);
+    const later = "A made-up message written offline.";
+    const state = await away.post(later, ["sent", "unsent"]);
+    if (state !== "unsent" || away.writes.length !== 0) fail(`a write with the network off ended ${state}: ${JSON.stringify(away.writes)}`);
     await away.online();
     await away.until(`document.body.dataset.state === "caught-up"`, "the page to catch up");
-    if ((await host.all("messages")).rows.length !== 1) fail("a write made offline reached the host");
-    console.log("ok  the page opened offline from what it saved, and caught up when the network returned");
+    const after = (await host.all("messages")).rows;
+    if (after.length !== 2 || after[1].fields.text !== later) fail(`the host's messages after the network returned: ${JSON.stringify(after)}`);
+    console.log("ok  the page opened offline from what it saved, kept a message written offline, and sent it when the network returned");
 
     console.log("browser smoke: ok");
   } finally {
