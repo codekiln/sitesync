@@ -114,6 +114,7 @@ main { max-width: var(--wide); margin: 0 auto; padding: var(--space-5) var(--gut
 }
 @media (max-width: 40rem) { .card { padding: var(--space-4); border-radius: var(--radius); } }
 .sitesync-muted { color: var(--muted); font-size: var(--text-sm); }
+.sitesync-build { margin: var(--space-6) var(--space-4) var(--space-4); text-align: center; }
 
 /* Controls. */
 .sitesync-button, button {

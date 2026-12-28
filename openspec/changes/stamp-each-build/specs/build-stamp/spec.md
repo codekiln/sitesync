@@ -77,7 +77,7 @@ The command SHALL write nothing and exit 2 when the repository is shallow, the i
 
 ### Requirement: A page shows the build's label and commit without a fetch
 
-A build stamped by `site:build` SHALL carry `<meta name="sitesync-label">` and `<meta name="sitesync-commit">` in each page. `site/shared/sitesync.js` SHALL expose them as the site's `build`, accepting a commit only as 40 lowercase hexadecimal characters and a label only up to 80 characters, and SHALL show the label and the commit's first 12 characters, as text, at the foot of the page. It SHALL fetch nothing to do so, and SHALL show no notice that a newer version exists.
+A build stamped by `site:build` SHALL carry `<meta name="sitesync-label">` and `<meta name="sitesync-commit">` in each page. `site/shared/sitesync.js` SHALL expose them as the site's `build`, accepting a commit only as 40 or 64 lowercase hexadecimal characters and a label only up to 80 characters, and SHALL show the label and the commit's first 12 characters, as text, at the foot of the page. It SHALL fetch nothing to do so, and SHALL show no notice that a newer version exists.
 
 #### Scenario: A stamped page
 

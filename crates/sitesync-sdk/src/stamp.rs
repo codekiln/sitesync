@@ -154,9 +154,19 @@ fn split_pr(s: &str) -> (&str, Option<u64>) {
     (s, None)
 }
 
+/// A Conventional Commit title, taken apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Title {
+    pub kind: String,
+    pub scope: Option<String>,
+    pub breaking: bool,
+    pub title: String,
+    pub pull_request: Option<u64>,
+}
+
 /// Parse a Conventional Commit title, `[emoji ]type(scope)!: description`,
 /// or `None` for any other title.
-pub fn parse_title(subject: &str) -> Option<(String, Option<String>, bool, String, Option<u64>)> {
+pub fn parse_title(subject: &str) -> Option<Title> {
     if subject.len() > MAX_TITLE || subject.chars().any(char::is_control) {
         return None;
     }
@@ -200,7 +210,13 @@ pub fn parse_title(subject: &str) -> Option<(String, Option<String>, bool, Strin
     if title.is_empty() {
         return None;
     }
-    Some((kind.to_string(), scope, breaking, title.to_string(), pr))
+    Some(Title {
+        kind: kind.to_string(),
+        scope,
+        breaking,
+        title: title.to_string(),
+        pull_request: pr,
+    })
 }
 
 /// The pull request a squash-merged title names with ` (#N)`, and the
@@ -364,15 +380,15 @@ pub fn derive(site: &Site, git: &Git, cwd: &Path, opts: &Options) -> Result<Stam
         if !valid_commit(&e.commit) {
             continue;
         }
-        if let Some((kind, scope, breaking, title, pr)) = parse_title(&e.subject) {
+        if let Some(t) = parse_title(&e.subject) {
             changelog.push(Entry {
                 commit: e.commit,
                 time: e.time,
-                kind,
-                scope,
-                breaking,
-                title,
-                pull_request: pr,
+                kind: t.kind,
+                scope: t.scope,
+                breaking: t.breaking,
+                title: t.title,
+                pull_request: t.pull_request,
             });
         }
     }
@@ -496,26 +512,28 @@ mod tests {
     fn titles_parse_as_conventional_commits() {
         assert_eq!(
             parse_title("🐛 fix(chat): keep drafts (#12)").unwrap(),
-            (
-                "fix".into(),
-                Some("chat".into()),
-                false,
-                "keep drafts".into(),
-                Some(12)
-            )
+            Title {
+                kind: "fix".into(),
+                scope: Some("chat".into()),
+                breaking: false,
+                title: "keep drafts".into(),
+                pull_request: Some(12),
+            }
         );
         assert_eq!(
             parse_title("feat!: drop the old format").unwrap(),
-            (
-                "feat".into(),
-                None,
-                true,
-                "drop the old format".into(),
-                None
-            )
+            Title {
+                kind: "feat".into(),
+                scope: None,
+                breaking: true,
+                title: "drop the old format".into(),
+                pull_request: None,
+            }
         );
         assert_eq!(
-            parse_title("♻️ refactor(site/shared): split").unwrap().1,
+            parse_title("♻️ refactor(site/shared): split")
+                .unwrap()
+                .scope,
             Some("site/shared".into())
         );
         for bad in [

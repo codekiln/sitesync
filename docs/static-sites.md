@@ -14,6 +14,25 @@ sitesync check site/garden --adapters ~/.local/state/sitesync/adapters.json
 
 Each copy publishes `SITE/dist/<copy>/`, or `DIR/dist/<copy>/` with `--state DIR`. The site's own build writes each folder, so a copy can hold a build made for its host: a Claude copy with rewritten links and no preview images, beside a Pages copy that holds the generator's output as it is. sitesync records the digest of the folder it published, and never adds, drops or rewrites a file.
 
+## Stamp each build with its version
+
+After the site's build writes a copy's folder, `sitesync stamp` adds two files that say which commit the build came from:
+
+```sh
+sitesync stamp site/chat --out site/chat/dist/pages \
+  --input site/chat --input site/shared \
+  --repository https://github.com/example-owner/example-app
+```
+
+- `sitesync-build.json` holds `source_commit`, the last commit that changed the build's inputs; `source_date_epoch`, that commit's time; `version`, from `git describe --tags --always` of that commit; `label`, the version and the commit's date unless `--label` sets it; and `pull_request` and `issue` links when `--repository` is given and the commit's title ends with `(#N)` or its last line starts with `#N`.
+- `sitesync-changelog.json` lists, newest first, up to 100 Conventional Commit titles of the commits that changed the same inputs.
+
+The inputs are the site folder, or the paths you give with `--input`. Commits that change only `records/`, `dist/` or `.sitesync/` never count, so recording a copy changes nothing. Because every value comes from the source commit and not from the newest commit, a merge that leaves the inputs alone leaves the build, and its digest, the same, and `plan` publishes nothing. The stamp holds no digest of its own build.
+
+`stamp` reads only local git history. It needs full history, so in GitHub Actions give `actions/checkout` `fetch-depth: 0`. It writes nothing, and exits 2, for a shallow clone, uncommitted changes to the inputs, an input outside the checkout, a label or tag holding a character other than letters, digits, spaces and `._:+()/-`, a repository that is not a GitHub address, or a build that already holds either file. `sitesync help stamp` lists every option.
+
+In this repository, `mise run site:build --stamp PROGRAM` stamps each demo build and adds `sitesync-label` and `sitesync-commit` tags to each page. `site/shared/sitesync.js` reads those tags and shows "Version LABEL · commit 0123456789ab" at the foot of the page. It reads the tags rather than fetching `sitesync-build.json`, because whether a page on a Claude artifact or a ChatGPT Site can fetch a file from its own build is not yet tested.
+
 ## Publish a selected section
 
 Set `SITE` to the absolute path of a directory with your `sitesync.json`. For a copy named `pages`, hand sitesync the generated files in `$SITE/dist/pages/`. Start with an empty output directory for each build so that files from a previous selection cannot be published again.
