@@ -755,3 +755,69 @@ fn a_clone_with_uncommitted_changes_changes_nothing() {
     assert!(r.published().is_empty());
     assert!(r.gh_calls().is_empty());
 }
+
+/// The build with a stamp: the page, then `sitesync stamp`.
+const STAMPED_BUILD: &str = "rm -rf site/dist/pages && mkdir -p site/dist/pages && cp site/src/index.html site/dist/pages/ && \"$SITESYNC\" stamp site --out site/dist/pages";
+
+impl R {
+    /// Merge a pull request that changes only a file outside the site.
+    fn merge_outside(&self, text: &str) -> String {
+        self.git(&self.seed, &["fetch", "--quiet", "origin"]);
+        self.git(&self.seed, &["reset", "--quiet", "--hard", "origin/main"]);
+        fs::write(self.seed.join("README.md"), format!("{text}\n")).unwrap();
+        self.git(&self.seed, &["add", "README.md"]);
+        self.git(&self.seed, &["commit", "--quiet", "-m", text]);
+        self.git(
+            &self.seed,
+            &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+        );
+        self.git(&self.seed, &["rev-parse", "HEAD"])
+    }
+
+    fn run_stamped(&self) -> Output {
+        self.command(&self.a, "pages")
+            .env("RECONCILE_BUILD", STAMPED_BUILD)
+            .output()
+            .unwrap()
+    }
+
+    fn stamp_commit(&self) -> String {
+        let s =
+            fs::read_to_string(self.a.work.join("site/dist/pages/sitesync-build.json")).unwrap();
+        s.split("\"source_commit\":\"")
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .unwrap()
+            .to_string()
+    }
+}
+
+#[test]
+fn an_unrelated_merge_publishes_nothing_with_a_stamped_build() {
+    let r = R::new("stamped-unrelated");
+    let a = r.merge("A");
+    let o = r.run_stamped();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(r.published().len(), 1, "{:?}", r.published());
+    assert_eq!(r.stamp_commit(), a);
+    let (main, calls) = (r.origin_main(), r.gh_calls().len());
+
+    // A merge outside the site, after the record commit: the stamp still
+    // names A, the digest is the same, and the run publishes nothing.
+    let unrelated = r.merge_outside("docs: a readme");
+    let o = r.run_stamped();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains("pages shows"), "{}", out(&o));
+    assert_eq!(r.published().len(), 1, "{:?}", r.published());
+    assert_eq!(r.stamp_commit(), a);
+    assert_eq!(r.origin_main(), unrelated);
+    assert_ne!(main, unrelated);
+    assert_eq!(r.gh_calls().len(), calls, "{:?}", r.gh_calls());
+
+    // A merge inside the site publishes, stamped with its own commit.
+    let b = r.merge("B");
+    let o = r.run_stamped();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(r.published().len(), 2, "{:?}", r.published());
+    assert_eq!(r.stamp_commit(), b);
+}

@@ -20,6 +20,7 @@ use std::time::Duration;
 
 mod backup_cmd;
 mod media_cmd;
+mod stamp_cmd;
 
 const HELP: &str = "\
 sitesync: publish one web application to several hosts and keep its readers' data in git
@@ -32,6 +33,7 @@ Commands:
   plan    List the copies whose host does not show their build
   apply   Publish the copies a plan lists, through their adapters
   export  Write the published collections of a site with data for its build
+  stamp   Write a build's version, source commit and changelog into the build
   result  Save the output of one tool call of a work order
   resume  Continue a command that stopped for an agent
   order   Show a work order's calls as JSON, for an agent
@@ -1214,6 +1216,7 @@ enum Run {
     Media(Vec<String>),
     Export(PathBuf, AdapterOpts),
     Backup(Vec<String>),
+    Stamp(Vec<String>),
 }
 
 fn topic(c: &str) -> Option<&'static str> {
@@ -1228,6 +1231,7 @@ fn topic(c: &str) -> Option<&'static str> {
         "order" => Some(ORDER_HELP),
         "media" => Some(media_cmd::HELP),
         "backup" => Some(backup_cmd::HELP),
+        "stamp" => Some(stamp_cmd::HELP),
         _ => None,
     }
 }
@@ -1250,6 +1254,7 @@ fn parse(args: Vec<String>) -> Result<Run, String> {
         }
         "media" => return Ok(Run::Media(it.collect())),
         "backup" => return Ok(Run::Backup(it.collect())),
+        "stamp" => return Ok(Run::Stamp(it.collect())),
         c if topic(c).is_some() => {}
         other => return Err(format!("no command {}\n\n{HELP}", quoted(other))),
     }
@@ -1469,6 +1474,7 @@ fn main() -> ExitCode {
         Run::Media(args) => media_cmd::run(args),
         Run::Export(dir, opts) => export(&dir, &opts),
         Run::Backup(args) => backup_cmd::run(args),
+        Run::Stamp(args) => stamp_cmd::run(args),
     });
     match result {
         Ok(Done::Ok) => ExitCode::SUCCESS,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Build each site under site/ into its dist/<copy>/ folder; with no flags, the GitHub Pages copy of every site"
-# Usage: mise run site:build [--site DIR] [--copy NAME] [--forms URL] [--out DIR] [--project-id ID] [--export DIR]
+# Usage: mise run site:build [--site DIR] [--copy NAME] [--forms URL] [--out DIR] [--project-id ID] [--export DIR] [--stamp PROGRAM]
 #   --site DIR        Build only this site folder [default: every site under site/]
 #   --copy NAME       The copy the build is for; its name goes in each page's
 #                     sitesync-copy tag [default: pages, and the tag is left as committed]
@@ -13,13 +13,18 @@
 #                     `sitesync export` wrote, STATE/export. The build reads rows
 #                     and uploads from it alone, never from a data checkout, and
 #                     fails without it. Needs --site.
+#   --stamp PROGRAM   The sitesync program: run `PROGRAM stamp` on each build, so
+#                     it holds sitesync-build.json and sitesync-changelog.json, and
+#                     give each page sitesync-label and sitesync-commit tags. With
+#                     --forms, the stamp links the pull request and issue. Needs
+#                     the checkout's full history [default: no stamp]
 # The build never changes a file under version control.
 set -euo pipefail
 
-site_arg='' copy='' forms='' out_arg='' project_id='' export_arg=''
+site_arg='' copy='' forms='' out_arg='' project_id='' export_arg='' stamp=''
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --site | --copy | --forms | --out | --project-id | --export)
+    --site | --copy | --forms | --out | --project-id | --export | --stamp)
       [[ $# -ge 2 ]] || {
         echo "site:build: $1 needs a value" >&2
         exit 2
@@ -31,6 +36,7 @@ while [[ $# -gt 0 ]]; do
         --out) out_arg=$2 ;;
         --project-id) project_id=$2 ;;
         --export) export_arg=$2 ;;
+        --stamp) stamp=$2 ;;
       esac
       shift 2
       ;;
@@ -164,6 +170,34 @@ copy_files() {
     cp "$f" "$out/files/$name"
   done
 }
+# The build's stamp: which commit last changed the files it reads, its
+# version and its changelog, from `sitesync stamp`. A demo reads its own
+# folder, site/shared/ and this script; the home page reads its own files
+# and the garden example. Commits to records/ never count, so recording a
+# copy, or merging anything else, leaves the build's digest alone. Each
+# page then carries the label and commit for site/shared/sitesync.js.
+stamp_build() {
+  local site=$1 out=$2 inputs=() repo=() label commit
+  if [[ $site == site ]]; then
+    inputs=(--input site/index.html --input site/sitesync.json --input site/shared --input examples/garden)
+  else
+    inputs=(--input "$site" --input site/shared)
+  fi
+  inputs+=(--input .mise/tasks/site/build)
+  [[ -n $forms ]] && repo=(--repository "${forms%/issues/new}")
+  "$stamp" stamp "$site" --out "$out" "${inputs[@]}" ${repo[@]+"${repo[@]}"} >/dev/null
+  # stamp allows only letters, digits, spaces and ._:+()/- in a label and
+  # hex in a commit, so neither can break out of the tag or the sed below.
+  label=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).label)' "$out/sitesync-build.json")
+  commit=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).source_commit)' "$out/sitesync-build.json")
+  [[ $label =~ ^[A-Za-z0-9\ ._:+\(\)/-]{1,80}$ && $commit =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || {
+    echo "site:build: $out/sitesync-build.json holds a label or commit a page cannot carry" >&2
+    exit 1
+  }
+  find "$out" -type f -name '*.html' -print0 |
+    xargs -0 sed -i.bak -E "s#(<meta name=\"sitesync-host\" content=\"[a-z]+\">)#\\1\\n  <meta name=\"sitesync-label\" content=\"$label\">\\n  <meta name=\"sitesync-commit\" content=\"$commit\">#"
+  find "$out" -name '*.bak' -delete
+}
 build() {
   local site=$1 root=${out_arg:-$1/dist} out
   if [[ $site != site ]]; then
@@ -231,6 +265,7 @@ build() {
     # The garden generator writes its own publish-ready files.
     node examples/garden/build.mjs "$out/garden/notes"
   fi
+  [[ -n $stamp ]] && stamp_build "$site" "$out"
   echo "built $root/$name"
 }
 shopt -s nullglob

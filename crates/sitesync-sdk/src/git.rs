@@ -296,3 +296,138 @@ pub fn refuse_default_branch(git: &Git, flag: Option<&str>, what: &str) -> Resul
     }
     Ok(())
 }
+
+/// One commit as `git log` lists it for a changelog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntry {
+    pub commit: String,
+    /// The committer time, in seconds since 1970.
+    pub time: i64,
+    /// The title: the message's first paragraph on one line.
+    pub subject: String,
+}
+
+/// The questions `sitesync stamp` asks about history. Every pathspec
+/// comes from [`crate::stamp`], which builds it with `top` and `literal`
+/// magic, so a file name is never read as a pattern.
+impl Git {
+    /// Whether the repository is a shallow clone, whose history stops
+    /// before the commits a stamp needs.
+    pub fn is_shallow(&self) -> Result<bool, String> {
+        Ok(self.need(&["rev-parse", "--is-shallow-repository"])? == "true")
+    }
+
+    fn log_args<'a>(head: &'a [&'a str], rev: &'a str, specs: &'a [String]) -> Vec<&'a str> {
+        let mut args: Vec<&str> = head.to_vec();
+        args.push(rev);
+        args.push("--");
+        args.extend(specs.iter().map(String::as_str));
+        args
+    }
+
+    /// The last commit from HEAD that changed `specs`, with its committer
+    /// time, or `None` when no commit did or there is no commit yet.
+    pub fn last_change(&self, specs: &[String]) -> Result<Option<(String, i64)>, String> {
+        if self.head()?.is_none() {
+            return Ok(None);
+        }
+        let out = self.need(&Self::log_args(
+            &["log", "-1", "--format=%H %ct"],
+            "HEAD",
+            specs,
+        ))?;
+        if out.is_empty() {
+            return Ok(None);
+        }
+        let (commit, time) = out
+            .split_once(' ')
+            .ok_or("git log printed a line without a time")?;
+        let time: i64 = time
+            .parse()
+            .map_err(|_| "git log printed a time that is not a number".to_string())?;
+        Ok(Some((commit.to_string(), time)))
+    }
+
+    /// The full message of `commit`, at most `max` bytes, read as UTF-8
+    /// with any invalid bytes replaced.
+    pub fn message(&self, commit: &str, max: usize) -> Result<String, String> {
+        if !valid_rev(commit) {
+            return Err(format!("{}: not a revision", crate::site::quoted(commit)));
+        }
+        match self.run_bytes(&["log", "-1", "--format=%B", commit])? {
+            (true, mut bytes) => {
+                bytes.truncate(max);
+                Ok(String::from_utf8_lossy(&bytes).into_owned())
+            }
+            (false, _) => Err(format!("git log failed for {commit}")),
+        }
+    }
+
+    /// `git describe --tags --always --abbrev=12` of `commit`.
+    pub fn describe(&self, commit: &str) -> Result<String, String> {
+        if !valid_rev(commit) {
+            return Err(format!("{}: not a revision", crate::site::quoted(commit)));
+        }
+        self.need(&["describe", "--tags", "--always", "--abbrev=12", commit])
+    }
+
+    /// Up to `n` commits, newest first, that changed `specs`, from `commit`
+    /// back, leaving out merges.
+    pub fn changes_log(
+        &self,
+        commit: &str,
+        specs: &[String],
+        n: usize,
+    ) -> Result<Vec<LogEntry>, String> {
+        if !valid_rev(commit) {
+            return Err(format!("{}: not a revision", crate::site::quoted(commit)));
+        }
+        let limit = format!("-n{n}");
+        let head = ["log", "--no-merges", &limit, "--format=%H%x1f%ct%x1f%s%x1e"];
+        let args = Self::log_args(&head, commit, specs);
+        let (ok, out) = self.run_bytes(&args)?;
+        if !ok {
+            return Err(format!("git log failed in {}", self.dir.display()));
+        }
+        let mut list = Vec::new();
+        for rec in out.split(|b| *b == 0x1e) {
+            let rec = String::from_utf8_lossy(rec);
+            let rec = rec.trim_start_matches('\n');
+            if rec.is_empty() {
+                continue;
+            }
+            let mut parts = rec.splitn(3, '\u{1f}');
+            let (Some(c), Some(t), Some(s)) = (parts.next(), parts.next(), parts.next()) else {
+                return Err("git log printed an entry without its fields".into());
+            };
+            let time: i64 = t
+                .parse()
+                .map_err(|_| "git log printed a time that is not a number".to_string())?;
+            list.push(LogEntry {
+                commit: c.to_string(),
+                time,
+                subject: s.to_string(),
+            });
+        }
+        Ok(list)
+    }
+
+    /// Paths under `specs` with uncommitted changes, untracked files
+    /// included and ignored files left out.
+    pub fn changes_in(&self, specs: &[String]) -> Result<Vec<String>, String> {
+        let mut args = vec![
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--",
+        ];
+        args.extend(specs.iter().map(String::as_str));
+        let out = self.need(&args)?;
+        Ok(out
+            .split('\0')
+            .filter(|p| p.len() > 3)
+            .map(|p| p[3..].to_string())
+            .collect())
+    }
+}
