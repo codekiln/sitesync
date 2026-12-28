@@ -1,0 +1,39 @@
+{
+  "site": "smoke",
+  "copies": ["fakehost"],
+  "collections": {
+    "channels": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {
+        "name": {"type": "text", "required": true, "max": 40, "pattern": "[a-z][a-z0-9-]{0,39}"},
+        "topic": {"type": "text", "max": 200}
+      },
+      "on": {
+        "fakehost": {"none": true, "reason": "The channels are made-up rows kept in git for the smoke test."}
+      }
+    },
+    "messages": {
+      "kind": "append",
+      "reach": "git",
+      "fields": {
+        "channel": {"type": "text", "required": true, "pattern": "git:[a-z][a-z0-9-]{0,39}"},
+        "text": {"type": "text", "required": true, "max": 2000}
+      },
+      "on": {
+        "fakehost": "write"
+      }
+    },
+    "settings": {
+      "kind": "state",
+      "reach": "host",
+      "fields": {
+        "channel": {"type": "text", "required": true, "pattern": "git:[a-z][a-z0-9-]{0,39}"},
+        "notify": {"type": "text", "required": true, "pattern": "all|mentions|none"}
+      },
+      "on": {
+        "fakehost": "write"
+      }
+    }
+  }
+}

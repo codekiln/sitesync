@@ -199,6 +199,20 @@ The browser fixture drives it like this:
 
 Its tests, in `crates/sitesync/tests/fake_sync_host.rs`, cover the contract, each switch and the requests it refuses, such as a path out of the site folder, an author in the body, or an `append` write aimed at a `state` row to skip its version check.
 
+#### The browser driver
+
+`tests/browser/smoke.mjs` (task 3.3) is the driver. It starts the fake host with `--site`, launches an installed Chrome headless with a new profile in a throwaway folder under `~/.cache`, and sends Chrome DevTools Protocol commands over the WebSocket built into Node 24. `mise run browser:smoke` runs it; `tests/browser/smoke-site/` is the synthetic page (task 3.2).
+
+The probe used `playwright-core`. The driver does not, for three reasons:
+
+- It would be the repository's first JavaScript package, with a `package.json`, a lockfile and an install step in CI. Today Node runs the browser module's tests with no package at all.
+- Each step the fixture needs is one protocol command: `Network.emulateNetworkConditions` turns the network off, `Page.reload` reloads, `Target.createTarget` opens a second tab on the same profile, and `Storage.clearDataForOrigin` checks what a sign-out leaves.
+- The protocol client is under 100 lines, and the smoke case runs in about 3 seconds.
+
+The cost is that the driver has no automatic waiting or element selectors; each step waits for a condition the page sets, such as `data-state="ready"`. If the later cases need much more interaction than that, `playwright-core`, pinned and declared with its reason in `tests/browser/`, is the fallback.
+
+The run stays on the machine: Chrome's background services are off, and its host resolver answers only `localhost` and `127.0.0.1`. The smoke case joins `mise run ci`, because GitHub's hosted Ubuntu runners include Chrome. Where Chrome is not installed, the task fails and names `SITESYNC_CHROME`, which points it at another Chrome or Chromium binary.
+
 ## Risks / Trade-offs
 
 - [Safari removes a non-installed site's storage after 7 days without a visit] → The outbox is sent as soon as the page is online; the guide tells readers to add the app to the home screen, and the page shows unsent writes so a reader notices.
