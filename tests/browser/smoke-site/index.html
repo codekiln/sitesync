@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="sitesync-copy" content="fakehost">
+  <title>Browser smoke test</title>
+  <link rel="icon" href="data:,">
+</head>
+<body data-state="loading">
+  <!-- A synthetic page for the browser smoke test. Every row is made up. -->
+  <main>
+    <h1>Browser smoke test</h1>
+    <h2>Channels</h2>
+    <ul id="channels"></ul>
+    <h2>Messages</h2>
+    <ul id="messages"></ul>
+    <form id="post">
+      <label>Channel <select id="channel"></select></label>
+      <label>Message <textarea id="text" maxlength="2000" required></textarea></label>
+      <button type="submit">Send</button>
+    </form>
+    <h2>Channel settings</h2>
+    <label>Notify for the chosen channel
+      <select id="notify">
+        <option value="all">all</option>
+        <option value="mentions">mentions</option>
+        <option value="none">none</option>
+      </select>
+    </label>
+    <p id="status" role="status"></p>
+  </main>
+  <script type="module" src="smoke.js"></script>
+</body>
+</html>

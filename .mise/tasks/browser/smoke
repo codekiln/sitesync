@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Open a synthetic page in headless Chrome against sitesync-fake-sync-host on localhost, and write and read rows"
+set -euo pipefail
+# The driver speaks the Chrome DevTools Protocol through Node's own
+# WebSocket, so it needs no JavaScript package; it needs an installed Chrome
+# or Chromium, which GitHub's hosted Ubuntu runners include. Set
+# SITESYNC_CHROME to use another binary. The test opens no connection
+# beyond localhost.
+cargo build --locked -q -p sitesync --bin sitesync --bin sitesync-fake-sync-host
+target/debug/sitesync check tests/browser/smoke-site >/dev/null
+node tests/browser/smoke.mjs
