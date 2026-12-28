@@ -186,6 +186,19 @@ The `offline-sync` scenarios become one fixture that runs a synthetic page in a 
 
 The fake host must be std-only Rust, like the fake adapter, so it adds no dependency to the workspace. The browser driver is the part that may need a package; it runs outside the Rust workspace, and the task that adds it states its reason, as the repository's rules require. The same fixture, pointed at a real host's endpoint, is the live check for the UNKNOWN rows; that run happens outside CI, under `sitesync-live`'s rules.
 
+#### The fake host
+
+`sitesync-fake-sync-host` (task 3.1, `crates/sitesync/src/bin/sitesync-fake-sync-host.rs`) is the fake host. It is std-only Rust, keeps rows in memory, and listens on `127.0.0.1` alone, on a port the system picks unless `--port` names one. It prints `{"listening":"http://127.0.0.1:<port>"}` before it serves, so a driver reads the address from its first line. It opens no connection of its own.
+
+The browser fixture drives it like this:
+
+- **One origin.** `--site DIR` serves the test page's files from the same address as the calls, so the page needs no cross-origin rules, and a service worker may register, because `localhost` counts as a secure context.
+- **The contract.** `POST /api/write` takes one write: `collection`, `kind` (`append` or `state`), `mutation`, `id`, `base`, `at` and `fields`. The writer comes from the `x-fake-author` header, never the body, as a real host takes it from its sign-in; a test signs in as another account by sending another header. A repeated mutation id answers `applied: false` with the row as the first delivery left it. A `state` write whose `base` is not the row's version gets status 409 with the current row. `GET /api/changes?collection=C&after=CURSOR&limit=N` reads after a cursor of the form `<store>:<seq>`; a cursor from another store gets status 409 and `stale_cursor`. Each row carries `version` and `seq`, as a ChatGPT Site's `rows` table would, and keeps any `_` key the page wrote in its fields, such as `_version`, as a Claude artifact page would.
+- **The switches.** The driver sets them with `POST /api/control`, between the browser's steps: `drop_answers` applies the next writes and closes each connection without an answer, `deliver_twice` handles each of the next writes twice, `change` edits a row as another device would, and `new_store` becomes a new store with the same rows numbered again, so old cursors are refused. `GET /api/control` reads them back.
+- **Into git.** With `--rows DIR` it rewrites `DIR/<collection>.jsonl` after each change, in the form `sitesync-fake-adapter` serves with `SITESYNC_FAKE_HOST`, without `version`, `seq` or `_` keys. A fixture case can then run `sitesync pull` through the fake adapter and check that a write delivered twice adds one row to git.
+
+Its tests, in `crates/sitesync/tests/fake_sync_host.rs`, cover the contract, each switch and the requests it refuses, such as a path out of the site folder, an author in the body, or an `append` write aimed at a `state` row to skip its version check.
+
 ## Risks / Trade-offs
 
 - [Safari removes a non-installed site's storage after 7 days without a visit] → The outbox is sent as soon as the page is online; the guide tells readers to add the app to the home screen, and the page shows unsent writes so a reader notices.

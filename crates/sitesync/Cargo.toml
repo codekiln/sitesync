@@ -24,6 +24,13 @@ name = "sitesync-fake-store"
 path = "src/bin/sitesync-fake-store.rs"
 test = false
 
+# A stand-in host for the offline-sync conformance fixture; it listens on
+# 127.0.0.1 only, keeps rows in memory, and serves no real host.
+[[bin]]
+name = "sitesync-fake-sync-host"
+path = "src/bin/sitesync-fake-sync-host.rs"
+test = false
+
 # Ship only the `sitesync` program in release archives; the other programs
 # in this package exist for its tests.
 [package.metadata.dist]
