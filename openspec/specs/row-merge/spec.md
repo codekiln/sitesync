@@ -87,7 +87,7 @@ For an `append` collection, `pull` SHALL add only rows git lacks. For a `state` 
 
 ### Requirement: Pull refuses the default branch
 
-Every `pull` SHALL refuse to run when the checkout is on the default branch.
+Every `pull` SHALL refuse to run when the checkout that holds the rows is on its default branch: the site's checkout, or for a site with `data` the data checkout, whose default branch comes from `--data-default-branch` or its `refs/remotes/origin/HEAD`.
 
 #### Scenario: Pull on main
 
@@ -103,6 +103,16 @@ Every `pull` SHALL refuse to run when the checkout is on the default branch.
 
 - **WHEN** `ratings` gives `pages` a link to `chatgpt`, and `pull --from pages` runs
 - **THEN** the `pages` adapter is never asked for `ratings`
+
+#### Scenario: The data checkout is on its default branch
+
+- **WHEN** a site has `data`, the site's checkout is on a feature branch, and the data checkout is on its default branch
+- **THEN** `pull` exits 2, writes nothing, and says to pull on a branch of the data checkout
+
+#### Scenario: The app checkout is on its default branch
+
+- **WHEN** a site has `data`, the site's checkout is on its default branch, and the data checkout is on a branch
+- **THEN** `pull` runs
 
 ### Requirement: An author name is short, plain text
 
