@@ -23,7 +23,7 @@ Run it from cron, launchd or a CI job, on a clone of the repository used for not
    | 4 | The copy's adapter needs an AI agent, as a Claude artifact or a ChatGPT Site does. | Marks the deployment as waiting for an agent, prints the work order, and pushes nothing. |
    | other | An error. | Stops, with that status. |
 
-6. After `apply`, it commits only `SITE/records/COPY.json` with the message `🍱 chore(site): record the COPY copy of SITE` and pushes it to the default branch with `git push`, never with force. When a newer merge landed in the meantime, the push is refused, the run ends with status 2, and the next run deploys the newer commit.
+6. After `apply`, it commits only `SITE/records/COPY.json` with the message `🍱 chore(site): record the COPY copy of SITE` and pushes it to the default branch with `git push`, never with force. When a newer merge landed in the meantime, the push is refused, the run ends with status 2, and the next run deploys the newer commit. A site whose rows live in a data repository keeps its records there instead; see [A site whose rows live in a data repository](#a-site-whose-rows-live-in-a-data-repository).
 
 The run ends with status 0 when every copy shows the head and its record is pushed, 4 when a copy waits for an agent and none failed, and 2 for the lock, a dirty clone, another run's claim or a refused push.
 
@@ -36,6 +36,41 @@ export RECONCILE_BUILD="mise run site:build --stamp sitesync"
 ```
 
 The clone needs full history, which a plain `git clone` has.
+
+## A site whose rows live in a data repository
+
+For a site whose manifest names `data`, as [A data repository](data-repository.md) describes, give the script the data root:
+
+| Setting | What it holds |
+| --- | --- |
+| `RECONCILE_DATA` | The data root, absolute, in a clone of the data repository used for nothing else. |
+| `RECONCILE_DATA_DEFAULT_BRANCH` | The data repository's default branch. Default `main`. |
+| `RECONCILE_DATA_REMOTE` | The data clone's remote. Default `origin`. |
+
+With `RECONCILE_DATA` set, a run also does these things:
+
+- It refuses a data clone with uncommitted changes, fetches the data repository's default branch and moves the data clone to its head, as it does for the code.
+- It runs `sitesync export` before the build, and gives `plan` and `apply` `--data` and `--state RECONCILE_STATE`. The build must read rows only from `RECONCILE_STATE/export/` and write each copy to `RECONCILE_STATE/dist/<copy>/`, because sitesync reads a build of such a site there.
+- It keeps each copy's record in the data repository, at `records/<copy>.json` in the data root. Before `plan`, it copies that record into the state folder, where sitesync reads records, and removes a state record the data repository lacks, so a new runner with an empty state folder sees what is published. After `apply`, it commits only that file in the data clone with the usual message and pushes it to the data repository's default branch without force. Nothing is pushed to the code repository. A record names a copy's address, so it stays in the data repository, which is the private one.
+- A commit that lands only in the data repository and changes a published collection changes the export and the build's digest, so the run publishes it as it publishes a code merge. Its statuses go to the GitHub deployment for the code commit, which the run reuses; the run writes no data commit to GitHub.
+- A claim also names the data commit, and a claim in progress holds off a run only when it names the same code commit and the same data commit.
+- When a row merges into the data repository after the run fetched it, the push of the record is refused: the run posts `error`, releases its claim and exits 2, and the next run publishes the newer rows.
+
+A copy that needs an agent behaves as it does for any site: its deployment stays `queued` and nothing is pushed to either repository. After the agent session, the next run finds the host showing the build, plans only a record step, and pushes the record to the data repository.
+
+A wrapper for such a site, with made-up paths:
+
+```sh
+#!/bin/sh
+export RECONCILE_SITE="$HOME/sync/recipes-app/site/recipes"
+export RECONCILE_DATA="$HOME/sync/recipes-data/recipes"
+export RECONCILE_COPIES="pages claude"
+export RECONCILE_STATE="$HOME/.local/state/sitesync/reconcile-recipes"
+export RECONCILE_ADAPTERS="$HOME/.config/sitesync/adapters.json"
+export RECONCILE_BUILD='mise run site:build --site site/recipes --out "$RECONCILE_STATE/dist" --export "$RECONCILE_STATE/export"'
+export RECONCILE_REPOSITORY="example-owner/recipes-app"
+exec "$HOME/src/sitesync/docs/examples/reconcile.sh"
+```
 
 ## Claims: one machine publishes a copy
 
@@ -92,10 +127,9 @@ The build runs code from the default branch with the run's access to the adapter
 
 ## Limits
 
-- A site whose manifest says `data` keeps its records in the state folder, outside git, so this script does not handle it: `plan` exits 2 for it.
 - The script stops at the first copy that fails, so the copies after it wait for the next run.
 - When a record's push is refused, the local commit of that record is dropped at the next run, which writes the record again from the newer head.
 
 ## What is tested
 
-The tests in `crates/sitesync/tests/reconcile_example.rs` run the script against a scripted host, a bare repository in place of GitHub and a stand-in for `gh`: a first merge, a rerun, two merges with no run between them, two runs started together, a run that finds a claim in progress, a run stopped after the publish, a copy that needs an agent, a revert, a held lock, a clone with changes, and a merge outside a stamped site, which publishes nothing. They also check that the script pushes without force and lists every setting it reads. No test runs it against a real host or GitHub.
+The tests in `crates/sitesync/tests/reconcile_example.rs` run the script against a scripted host, a bare repository in place of GitHub and a stand-in for `gh`: a first merge, a rerun, two merges with no run between them, two runs started together, a run that finds a claim in progress, a run stopped after the publish, a copy that needs an agent, a revert, a held lock, a clone with changes, and a merge outside a stamped site, which publishes nothing. For a site whose rows live in a bare data repository, they also run a first publish, a rerun, a rerun with an empty state folder, a code merge, a row merged into the data repository alone, a claim for older rows, a claim for the same rows, two runs started together, a copy that needs an agent, a refused push to the data repository, and a data clone with changes. They also check that the script pushes without force and lists every setting it reads. No test runs it against a real host or GitHub.

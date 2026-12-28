@@ -155,11 +155,13 @@ fn quote(s: &str) -> String {
     sitesync_sdk::json::to_string(&sitesync_sdk::json::Value::Str(s.to_string()))
 }
 
-/// One machine that runs the script: its own clone and state folder.
+/// One machine that runs the script: its own clone and state folder, and
+/// for a site with data, its own clone of the data repository.
 struct Machine {
     work: PathBuf,
     state: PathBuf,
     xdg: PathBuf,
+    data: PathBuf,
 }
 
 /// A bare repository standing in for GitHub, a clone that merges pull
@@ -172,10 +174,22 @@ struct R {
     cfg: PathBuf,
     host: PathBuf,
     a: Machine,
+    /// For a site with data: the bare data repository and a clone that
+    /// merges rows into it.
+    data: Option<(PathBuf, PathBuf)>,
 }
 
 impl R {
     fn new(name: &str) -> R {
+        R::build(name, false)
+    }
+
+    /// A site whose rows live in a data repository of their own.
+    fn with_data(name: &str) -> R {
+        R::build(name, true)
+    }
+
+    fn build(name: &str, with_data: bool) -> R {
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join("reconcile-script")
             .join(name);
@@ -196,7 +210,9 @@ impl R {
                 work: PathBuf::new(),
                 state: PathBuf::new(),
                 xdg: PathBuf::new(),
+                data: PathBuf::new(),
             },
+            data: None,
             root,
         };
         fs::create_dir_all(&r.cfg).unwrap();
@@ -215,10 +231,43 @@ impl R {
             ],
         );
         let site = r.seed.join("site");
-        fs::create_dir_all(site.join("data")).unwrap();
         fs::create_dir_all(site.join("src")).unwrap();
-        fs::write(site.join("sitesync.json"), MANIFEST).unwrap();
-        fs::write(site.join("data/.keep"), "").unwrap();
+        if with_data {
+            fs::write(site.join("sitesync.json"), data_manifest()).unwrap();
+            let (origin, seed) = (r.root.join("data.git"), r.root.join("data-seed"));
+            r.git(
+                &r.root,
+                &["init", "--quiet", "--bare", origin.to_str().unwrap()],
+            );
+            r.git(
+                &r.root,
+                &[
+                    "clone",
+                    "--quiet",
+                    origin.to_str().unwrap(),
+                    seed.to_str().unwrap(),
+                ],
+            );
+            let root = seed.join(DATA_ROOT);
+            fs::create_dir_all(root.join("data")).unwrap();
+            fs::write(
+                root.join("sitesync-data.json"),
+                format!(r#"{{"v":1,"id":"{DATA_ID}","schema":1}}"#),
+            )
+            .unwrap();
+            fs::write(root.join("data/comments.jsonl"), comment("c1", "first")).unwrap();
+            r.git(&seed, &["add", "-A"]);
+            r.git(&seed, &["commit", "--quiet", "-m", "rows"]);
+            r.git(
+                &seed,
+                &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+            );
+            r.data = Some((origin, seed));
+        } else {
+            fs::create_dir_all(site.join("data")).unwrap();
+            fs::write(site.join("sitesync.json"), MANIFEST).unwrap();
+            fs::write(site.join("data/.keep"), "").unwrap();
+        }
         fs::write(site.join("src/index.html"), page("start")).unwrap();
         fs::write(r.seed.join(".gitignore"), "dist/\n.sitesync/\n").unwrap();
         r.git(&r.seed, &["add", "-A"]);
@@ -256,7 +305,19 @@ impl R {
             work: dir.join("work"),
             state: dir.join("state"),
             xdg: dir.join("xdg-state"),
+            data: dir.join("data"),
         };
+        if let Some((origin, _)) = &self.data {
+            self.git(
+                &self.root,
+                &[
+                    "clone",
+                    "--quiet",
+                    origin.to_str().unwrap(),
+                    m.data.to_str().unwrap(),
+                ],
+            );
+        }
         fs::create_dir_all(&m.state).unwrap();
         private(&m.state, 0o700);
         self.git(
@@ -351,6 +412,10 @@ impl R {
             .env("RECONCILE_ADAPTERS", self.cfg.join("adapters.json"))
             .env("RECONCILE_BUILD", BUILD)
             .env("RECONCILE_REPOSITORY", "example-owner/example-app");
+        if self.data.is_some() {
+            c.env("RECONCILE_DATA", m.data.join(DATA_ROOT))
+                .env("RECONCILE_BUILD", DATA_BUILD);
+        }
         c
     }
 
@@ -820,4 +885,398 @@ fn an_unrelated_merge_publishes_nothing_with_a_stamped_build() {
     assert_eq!(code(&o), 0, "{}", out(&o));
     assert_eq!(r.published().len(), 2, "{:?}", r.published());
     assert_eq!(r.stamp_commit(), b);
+}
+
+// ---------- a site whose rows live in a data repository ----------
+
+/// The made-up id a site with data and its data root share.
+const DATA_ID: &str = "k7q2m9x4c1v8b3n6";
+/// The data root's folder in the data repository.
+const DATA_ROOT: &str = "reading-list";
+const DATA_RECORD: &str = "reading-list/records/pages.json";
+/// The build of a site with data: the page and the exported rows, into the
+/// state folder.
+const DATA_BUILD: &str = "for c in pages claude; do rm -rf \"$RECONCILE_STATE/dist/$c\" && mkdir -p \"$RECONCILE_STATE/dist/$c\" && cp site/src/index.html \"$RECONCILE_STATE/export/data/comments.jsonl\" \"$RECONCILE_STATE/dist/$c/\"; done";
+
+fn data_manifest() -> String {
+    MANIFEST
+        .replacen(
+            r#""copies""#,
+            &format!(r#""data": {{"id": "{DATA_ID}"}}, "copies""#),
+            1,
+        )
+        .replacen(
+            r#""kind": "append""#,
+            r#""kind": "append", "publish": true"#,
+            1,
+        )
+}
+
+fn comment(id: &str, text: &str) -> String {
+    format!(
+        "{{\"book\":\"dune\",\"host\":\"claude\",\"host_id\":\"{id}\",\"id\":\"claude:{id}\",\"text\":\"{text}\"}}\n"
+    )
+}
+
+impl R {
+    fn data_origin(&self) -> &Path {
+        &self.data.as_ref().unwrap().0
+    }
+
+    fn data_main(&self) -> String {
+        self.git(self.data_origin(), &["rev-parse", "refs/heads/main"])
+    }
+
+    /// Commit a new published row in the data seed; push it unless `hold`.
+    fn add_row(&self, id: &str, text: &str, hold: bool) -> String {
+        let seed = &self.data.as_ref().unwrap().1;
+        self.git(seed, &["fetch", "--quiet", "origin"]);
+        self.git(seed, &["reset", "--quiet", "--hard", "origin/main"]);
+        let file = seed.join(DATA_ROOT).join("data/comments.jsonl");
+        let mut rows = fs::read_to_string(&file).unwrap();
+        rows.push_str(&comment(id, text));
+        fs::write(&file, rows).unwrap();
+        self.git(seed, &["commit", "--quiet", "-am", "a row"]);
+        if !hold {
+            self.git(seed, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+        }
+        self.git(seed, &["rev-parse", "HEAD"])
+    }
+
+    /// The data repository's newest commit: its message and the files it
+    /// changed.
+    fn data_last(&self) -> (String, String) {
+        let head = self.data_main();
+        let o = self.data_origin();
+        (
+            self.git(o, &["log", "-1", "--format=%B", &head]),
+            self.git(o, &["diff", "--name-only", &format!("{head}^"), &head]),
+        )
+    }
+
+    fn claim_message(&self, copy: &str) -> String {
+        let c = self
+            .origin_ref(&format!("refs/sitesync/claims/reading-list/{copy}"))
+            .unwrap();
+        self.git(&self.origin, &["log", "-1", "--format=%B", &c])
+    }
+}
+
+#[test]
+fn a_site_with_data_publishes_and_records_in_the_data_repository() {
+    let r = R::with_data("data-first");
+    let a = r.merge("A");
+    let rows = r.data_main();
+    let o = r.run();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(r.published().len(), 1, "{:?}", r.published());
+    assert_eq!(r.origin_main(), a, "a record went to the code repository");
+    assert_eq!(
+        r.data_last(),
+        (RECORD_MSG.to_string(), DATA_RECORD.to_string())
+    );
+    let record = r.git(
+        r.data_origin(),
+        &["show", &format!("refs/heads/main:{DATA_RECORD}")],
+    );
+    assert!(record.contains(&r.live("pages")), "{record}");
+    assert!(record.contains(&rows), "{record}");
+    assert_eq!(r.states("1"), ["queued", "in_progress", "success"]);
+    assert_eq!(r.claim_state("pages").as_deref(), Some("released"));
+    assert!(
+        r.claim_message("pages").contains(&format!("data: {rows}")),
+        "{}",
+        r.claim_message("pages")
+    );
+}
+
+#[test]
+fn a_rerun_of_a_site_with_data_does_nothing() {
+    let r = R::with_data("data-rerun");
+    r.merge("A");
+    assert_eq!(code(&r.run()), 0);
+    let (main, data, claim, calls) = (
+        r.origin_main(),
+        r.data_main(),
+        r.origin_ref("refs/sitesync/claims/reading-list/pages"),
+        r.gh_calls().len(),
+    );
+    let o = r.run();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains("pages shows"), "{}", out(&o));
+    assert_eq!(r.published().len(), 1);
+    assert_eq!(r.origin_main(), main);
+    assert_eq!(r.data_main(), data);
+    assert_eq!(
+        r.origin_ref("refs/sitesync/claims/reading-list/pages"),
+        claim
+    );
+    assert_eq!(r.gh_calls().len(), calls, "{:?}", r.gh_calls());
+}
+
+#[test]
+fn a_fresh_state_folder_reads_the_record_from_the_data_repository() {
+    let r = R::with_data("data-fresh-state");
+    r.merge("A");
+    assert_eq!(code(&r.run()), 0);
+    let (data, calls) = (r.data_main(), r.gh_calls().len());
+    for e in fs::read_dir(&r.a.state).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            fs::remove_dir_all(&p).unwrap();
+        } else {
+            fs::remove_file(&p).unwrap();
+        }
+    }
+    let o = r.run();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains("pages shows"), "{}", out(&o));
+    assert_eq!(r.published().len(), 1, "{:?}", r.published());
+    assert_eq!(r.data_main(), data);
+    assert_eq!(r.gh_calls().len(), calls, "{:?}", r.gh_calls());
+}
+
+#[test]
+fn a_code_merge_of_a_site_with_data_publishes() {
+    let r = R::with_data("data-code-merge");
+    r.merge("A");
+    assert_eq!(code(&r.run()), 0);
+    let first = r.data_main();
+    let b = r.merge("B");
+    let o = r.run();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(r.published().len(), 2, "{:?}", r.published());
+    assert_eq!(r.origin_main(), b);
+    assert_ne!(r.data_main(), first);
+    assert_eq!(
+        r.data_last(),
+        (RECORD_MSG.to_string(), DATA_RECORD.to_string())
+    );
+    let shas: Vec<String> = r.deployments().into_iter().map(|d| d.0).collect();
+    assert_eq!(shas.len(), 2, "{shas:?}");
+    assert!(shas.contains(&b), "{shas:?}");
+}
+
+#[test]
+fn a_row_merged_into_the_data_repository_publishes_with_no_code_merge() {
+    let r = R::with_data("data-only");
+    let a = r.merge("A");
+    assert_eq!(code(&r.run()), 0);
+    let before = r.live("pages");
+    let row = r.add_row("c2", "second", false);
+    let o = r.run();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(r.published().len(), 2, "{:?}", r.published());
+    assert_ne!(r.live("pages"), before);
+    assert_eq!(r.origin_main(), a);
+    assert_eq!(
+        r.data_last(),
+        (RECORD_MSG.to_string(), DATA_RECORD.to_string())
+    );
+    assert_eq!(
+        r.git(r.data_origin(), &["rev-parse", "refs/heads/main^"]),
+        row
+    );
+    // The publish adds to the code commit's deployment.
+    assert_eq!(r.deployments().len(), 1, "{:?}", r.deployments());
+    assert_eq!(
+        r.states("1"),
+        [
+            "queued",
+            "in_progress",
+            "success",
+            "queued",
+            "in_progress",
+            "success"
+        ]
+    );
+}
+
+#[test]
+fn a_claim_for_older_rows_does_not_hold_off_new_rows() {
+    // An unreleased claim names the same code commit and the rows before c2.
+    let r = R::with_data("data-claim-older-rows");
+    let a = r.merge("A");
+    let old_rows = r.data_main();
+    r.add_row("c2", "second", false);
+    let tree = r.git(&r.seed, &["hash-object", "-t", "tree", "/dev/null"]);
+    let claim = r.git(
+        &r.seed,
+        &[
+            "commit-tree",
+            &tree,
+            "-m",
+            &format!(
+                "sitesync claim\n\nsite: reading-list\ncopy: pages\ncommit: {a}\ndata: {old_rows}\nstate: claimed\nnonce: 00"
+            ),
+        ],
+    );
+    r.git(
+        &r.seed,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("{claim}:refs/sitesync/claims/reading-list/pages"),
+        ],
+    );
+    let o = r.run();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(r.published().len(), 1, "{:?}", r.published());
+}
+
+#[test]
+fn a_claim_for_the_same_rows_holds_off_a_run_of_a_site_with_data() {
+    let r = R::with_data("data-claim-same-rows");
+    let a = r.merge("A");
+    let rows = r.data_main();
+    let tree = r.git(&r.seed, &["hash-object", "-t", "tree", "/dev/null"]);
+    let claim = r.git(
+        &r.seed,
+        &[
+            "commit-tree",
+            &tree,
+            "-m",
+            &format!(
+                "sitesync claim\n\nsite: reading-list\ncopy: pages\ncommit: {a}\ndata: {rows}\nstate: claimed\nnonce: 00"
+            ),
+        ],
+    );
+    r.git(
+        &r.seed,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("{claim}:refs/sitesync/claims/reading-list/pages"),
+        ],
+    );
+    let o = r.run();
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("has not released it"), "{}", out(&o));
+    assert!(r.published().is_empty());
+    assert_eq!(r.data_main(), rows);
+}
+
+#[test]
+fn two_runs_of_a_site_with_data_started_together_publish_once() {
+    let r = R::with_data("data-together");
+    let a = r.merge("A");
+    let b = r.machine("b");
+    let path = format!(
+        "{}:{}",
+        r.root.join("bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let other = format!(
+        "env XDG_STATE_HOME='{}' RECONCILE_SITE='{}' RECONCILE_STATE='{}' RECONCILE_DATA='{}' SITESYNC=\"$real\" PATH='{path}' bash '{}' >&2",
+        r.a.xdg.display(),
+        r.a.work.join("site").display(),
+        r.a.state.display(),
+        r.a.data.join(DATA_ROOT).display(),
+        script().display()
+    );
+    let wrapper = r.wrapper(
+        "sitesync-then-other",
+        &format!(
+            "\"$real\" \"$@\"; status=$?\nif [ \"$1\" = plan ] && [ ! -e '{0}/other-ran' ]; then\n  touch '{0}/other-ran'\n  {other}\nfi\nexit $status\n",
+            r.root.display()
+        ),
+    );
+    let o = r.run_with(&b, &wrapper);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("another run claimed the copy after this run started"),
+        "{}",
+        out(&o)
+    );
+    assert!(r.root.join("other-ran").exists());
+    assert_eq!(r.published().len(), 1, "{:?}", r.published());
+    assert_eq!(
+        r.deployments(),
+        vec![(a, ENV_PAGES.to_string(), "1".to_string())]
+    );
+    assert_eq!(r.data_last().0, RECORD_MSG);
+}
+
+#[test]
+fn an_agent_copy_of_a_site_with_data_stays_queued_and_pushes_nothing() {
+    let r = R::with_data("data-agent");
+    r.rules(&[(r#"{"op":"status","copy":"claude"}"#, NEEDS_READ)]);
+    let a = r.merge("A");
+    let rows = r.data_main();
+    let o = r.command(&r.a, "claude").output().unwrap();
+    assert_eq!(code(&o), 4, "{}", out(&o));
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains(r#""order":"#),
+        "{}",
+        out(&o)
+    );
+    let statuses = r.statuses("1");
+    assert_eq!(statuses.len(), 1, "{statuses:?}");
+    assert_eq!(statuses[0].0, "queued");
+    assert!(statuses[0].1.contains("needs an agent session"));
+    assert_eq!(r.origin_main(), a);
+    assert_eq!(r.data_main(), rows);
+    assert_eq!(
+        r.origin_ref("refs/sitesync/claims/reading-list/claude"),
+        None
+    );
+    assert!(r.published().is_empty());
+}
+
+#[test]
+fn a_refused_push_to_the_data_repository_stops_the_run() {
+    let r = R::with_data("data-refused");
+    let a = r.merge("A");
+    // A row is merged into the data repository while apply runs.
+    let row = r.add_row("c2", "second", true);
+    let seed = r.data.as_ref().unwrap().1.clone();
+    let wrapper = r.wrapper(
+        "sitesync-row-lands-during-apply",
+        &format!(
+            "\"$real\" \"$@\"; status=$?\nif [ \"$1\" = apply ]; then git -C '{}' push --quiet origin HEAD:refs/heads/main; fi\nexit $status\n",
+            seed.display()
+        ),
+    );
+    let o = r.run_with(&r.a, &wrapper);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(
+        out(&o).contains("the push of the record was refused"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(r.published().len(), 1);
+    assert_eq!(r.data_main(), row, "the record push used force");
+    assert_eq!(r.origin_main(), a);
+    assert_eq!(r.states("1"), ["queued", "in_progress", "error"]);
+    assert_eq!(r.claim_state("pages").as_deref(), Some("released"));
+    // The next run publishes the newer rows and records them.
+    let o = r.run();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(r.published().len(), 2, "{:?}", r.published());
+    assert_eq!(
+        r.data_last(),
+        (RECORD_MSG.to_string(), DATA_RECORD.to_string())
+    );
+    assert_eq!(
+        r.git(r.data_origin(), &["rev-parse", "refs/heads/main^"]),
+        row
+    );
+}
+
+#[test]
+fn a_data_clone_with_uncommitted_changes_changes_nothing() {
+    let r = R::with_data("data-dirty");
+    r.merge("A");
+    fs::write(
+        r.a.data.join(DATA_ROOT).join("data/comments.jsonl"),
+        comment("c9", "unmerged"),
+    )
+    .unwrap();
+    let o = r.run();
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("uncommitted changes"), "{}", out(&o));
+    assert!(r.published().is_empty());
+    assert!(r.gh_calls().is_empty());
 }
