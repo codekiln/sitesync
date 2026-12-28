@@ -17,8 +17,20 @@ pr-run-mode = "skip"
 cache-builds = false
 # Run every CI check before any release build.
 plan-jobs = ["./release-checks"]
+# Build each package on its own (`cargo build --package`) instead of the whole
+# workspace, so a target builds only the packages that ship for it: the
+# Windows build leaves out sitesync-live, which uses Unix file modes.
+precise-builds = true
 # Steps that set RUSTFLAGS and SOURCE_DATE_EPOCH before each release build.
 github-build-setup = "../build-setup.yml"
+
+# Runners for the release builds. dist 0.32.0 builds Apple silicon archives on
+# macos-14, which GitHub no longer offers: the v0.1.0 release job for
+# aarch64-apple-darwin was refused with "macos-14-arm64-us-default is not
+# supported". macos-15 is GitHub's Apple silicon (arm64) runner. Every other
+# target keeps dist's default, which GitHub still lists.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
 
 # Pin every action the generated release workflow uses to a commit.
 [dist.github-action-commits]
