@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/codekiln/sitesync/compare/v0.1.1...v0.2.0) - 2026-12-28
+
+### Added
+
+- *(stamp)* stamp each build with its source commit (#203) (#211)
+- *(reconcile)* deploy the default branch's head to every copy after a merge (#209)
+- *(claude)* read uploads as artifact assets in pull (#202)
+
+### Fixed
+
+- *(stamp)* find the issue line above a squash merge's trailers (#212)
+
 ## [0.1.1](https://github.com/codekiln/sitesync/compare/v0.1.0...v0.1.1) - 2026-12-28
 
 ### Fixed
