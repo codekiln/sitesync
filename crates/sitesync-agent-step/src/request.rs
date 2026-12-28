@@ -31,6 +31,10 @@ pub const PULL: [&str; 3] = ["collection", "kind", "cursor"];
 /// The key a list read adds to a `pull` request, sent only to an adapter
 /// whose `describe` says `restore`.
 pub const LISTS: &str = "lists";
+/// The keys a `pull` request for a collection with `image` or `file` fields
+/// adds, sent only to an adapter whose `describe` says `files`: each field's
+/// `max_bytes`, and for an `append` collection the host ids git holds.
+pub const FILES: [&str; 2] = ["images", "have"];
 /// The extra keys of a `restore` request, sent only to an adapter whose
 /// `describe` says `restore`. `schema`, the manifest's schema number, comes
 /// only to an adapter whose `describe` also says `row_schema`.
@@ -47,6 +51,8 @@ pub struct Accepts {
     pub lists: bool,
     /// The `restore` request: the adapter's `describe` says `restore`.
     pub restore: bool,
+    /// [`FILES`] in a `pull` request: the adapter's `describe` says `files`.
+    pub files: bool,
 }
 
 /// An `ok:false` answer line with at most the protocol's error length.
@@ -142,8 +148,16 @@ pub fn parse_with(line: &str, accepts: Accepts) -> Result<Request, String> {
         }
         "status" => keys(&o, &[&COMMON[..], &[ABILITIES]].concat())?,
         "publish" => keys(&o, &[&COMMON[..], &PUBLISH[..], &[ABILITIES]].concat())?,
-        "pull" if accepts.lists => keys(&o, &[&COMMON[..], &PULL[..], &[LISTS]].concat())?,
-        "pull" => keys(&o, &[&COMMON[..], &PULL[..]].concat())?,
+        "pull" => {
+            let mut allowed = [&COMMON[..], &PULL[..]].concat();
+            if accepts.lists {
+                allowed.push(LISTS);
+            }
+            if accepts.files {
+                allowed.extend(FILES);
+            }
+            keys(&o, &allowed)?
+        }
         "restore" if accepts.restore => keys(&o, &[&COMMON[..], &RESTORE[..]].concat())?,
         _ => return Err(format!("this adapter does not answer {op:?}")),
     }
@@ -238,6 +252,19 @@ mod tests {
         assert!(parse_with(line, lists).is_ok());
         let status = r#"{"v":1,"op":"status","site":"a","copy":"b","record":null,"lists":true}"#;
         assert!(parse_with(status, lists).is_err());
+    }
+
+    #[test]
+    fn images_and_have_are_refused_unless_the_adapter_reads_files() {
+        let line = r#"{"v":1,"op":"pull","site":"a","copy":"b","record":null,"collection":"c","kind":"append","cursor":null,"images":{"photo":2097152},"have":["r1"]}"#;
+        assert!(parse(line).err().unwrap().contains("unknown key"));
+        let files = Accepts {
+            files: true,
+            ..Accepts::default()
+        };
+        assert!(parse_with(line, files).is_ok());
+        let status = r#"{"v":1,"op":"status","site":"a","copy":"b","record":null,"images":{}}"#;
+        assert!(parse_with(status, files).is_err());
     }
 
     #[test]
