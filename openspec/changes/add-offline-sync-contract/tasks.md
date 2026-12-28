@@ -18,7 +18,8 @@
 
 ## 3. The conformance fixture
 
-- [ ] 3.1 Add a std-only fake host binary beside `sitesync-fake-adapter` that keeps the write and cursor contract and can drop an answer, deliver twice, change a row, and change its store identity. Verify: its own tests cover each switch.
+- [x] 3.1 Add a std-only fake host binary beside `sitesync-fake-adapter` that keeps the write and cursor contract and can drop an answer, deliver twice, change a row, and change its store identity. Verify: its own tests cover each switch.
+  - Result: `sitesync-fake-sync-host`, in `crates/sitesync/src/bin/sitesync-fake-sync-host.rs`, listens on `127.0.0.1` only and serves an optional site folder on the same origin. `cargo test -p sitesync --test fake_sync_host` runs 29 tests: the contract (one row per mutation id, a `state` write only against the version seen, reads after a cursor across pages), each switch (`drop_answers`, `deliver_twice`, `change`, `new_store`), the `--rows` file a pull reads, and the refused requests. design.md, "The fake host", says how the browser fixture drives it.
 - [ ] 3.2 Add a synthetic test page with made-up messages and channel settings, built with the browser module. Verify: it opens against the fake host on `localhost`.
 - [ ] 3.3 Choose the headless browser driver, run outside the Rust workspace, and write the reason for any package in the pull request. Verify: `mise run deps:check` still passes.
 - [ ] 3.4 Turn each `offline-sync` scenario into one fixture case. Verify: the fixture runs offline and fails when the fake host breaks the matching rule.
