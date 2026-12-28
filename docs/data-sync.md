@@ -9,6 +9,8 @@ Two files do the work, and both are in this repository:
 
 You can run the same script from cron or launchd on your own computer instead; see [A schedule on your own computer](#a-schedule-on-your-own-computer).
 
+To publish each merge to every copy, the other direction, see [Deploy each merge to every copy](reconcile.md).
+
 ## What a run does
 
 1. It takes a lock in the state folder. A second run that starts while the first holds the lock stops and changes nothing.

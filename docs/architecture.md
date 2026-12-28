@@ -153,7 +153,7 @@ flowchart TB
   P --> S --> D --> F --> A --> R --> U --> W
 ```
 
-A rerun after a crash is safe: `plan` sees a host that already shows the new build and only writes its missing record.
+A rerun after a crash is safe: `plan` sees a host that already shows the new build and only writes its missing record. [Deploy each merge to every copy](reconcile.md) runs `plan` and `apply` after each merge, outside the core.
 
 For a site with `data`, `plan` first requires the data checkout to be clean on its default branch, records its commit as `data_commit`, and computes the export from those rows: `export::verify` refuses a `<state>/export/` that is missing or differs. `apply` repeats both checks before it publishes. The build itself reads only that folder, so no build can be planned against rows other than the commit's or hold a private collection. [A data repository](data-repository.md#the-export-and-the-build) describes the steps.
 

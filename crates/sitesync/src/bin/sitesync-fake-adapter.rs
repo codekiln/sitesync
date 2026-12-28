@@ -24,6 +24,12 @@
 //! row there, and for a list read one `list` line per author; a `restore`
 //! appends the rows it carries, so a later pull reads them back. A missing
 //! file is an empty host.
+//!
+//! In the same mode the folder also holds what each copy shows: a `publish`
+//! writes `<folder>/live-<copy>.json` with the request's digest and appends
+//! `<copy> <digest>` to `<folder>/published.log`, and a `status` answers that
+//! digest, with the address `https://example.test/<copy>` and the host id
+//! `<copy>-1`, or `live: null` when the copy was never published.
 
 use sitesync_sdk::json::{self, Value};
 use std::collections::BTreeMap;
@@ -156,8 +162,13 @@ fn text(o: &BTreeMap<String, Value>, k: &str) -> Option<String> {
     }
 }
 
-/// Serve `pull` and `restore` from the rows kept in `host`.
+/// Serve `pull` and `restore` from the rows kept in `host`, and `publish`
+/// and `status` from the digest each copy shows.
 fn serve_host(host: &std::path::Path, req: &BTreeMap<String, Value>) {
+    if let Some(op @ ("publish" | "status")) = text(req, "op").as_deref() {
+        serve_copy(host, op, req);
+        return;
+    }
     let Some(collection) = text(req, "collection").filter(|c| {
         !c.is_empty()
             && c.chars()
@@ -248,5 +259,53 @@ fn serve_host(host: &std::path::Path, req: &BTreeMap<String, Value>) {
             println!(r#"{{"ok":true,"restored":{}}}"#, rows.len());
         }
         _ => println!(r#"{{"ok":false,"error":"the fake host serves only pull and restore"}}"#),
+    }
+}
+
+/// Serve `publish` and `status` for one copy from `<host>/live-<copy>.json`.
+fn serve_copy(host: &std::path::Path, op: &str, req: &BTreeMap<String, Value>) {
+    let Some(copy) = text(req, "copy").filter(|c| {
+        !c.is_empty()
+            && c.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    }) else {
+        println!(r#"{{"ok":false,"error":"the fake host needs a copy"}}"#);
+        return;
+    };
+    let live = host.join(format!("live-{copy}.json"));
+    let address = format!("https://example.test/{copy}");
+    let host_id = format!("{copy}-1");
+    if op == "publish" {
+        let Some(digest) = text(req, "digest") else {
+            println!(r#"{{"ok":false,"error":"the fake host needs a digest"}}"#);
+            return;
+        };
+        let _ = std::fs::create_dir_all(host);
+        let logged = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(host.join("published.log"))
+            .and_then(|mut f| f.write_all(format!("{copy} {digest}\n").as_bytes()));
+        if logged.is_err() || std::fs::write(&live, &digest).is_err() {
+            println!(r#"{{"ok":false,"error":"the fake host could not keep the copy"}}"#);
+            return;
+        }
+        let mut o = BTreeMap::new();
+        o.insert("ok".to_string(), Value::Bool(true));
+        o.insert("address".to_string(), Value::Str(address));
+        o.insert("host_id".to_string(), Value::Str(host_id));
+        println!("{}", json::to_string(&Value::Obj(o)));
+        return;
+    }
+    match std::fs::read_to_string(&live) {
+        Ok(digest) => {
+            let mut o = BTreeMap::new();
+            o.insert("ok".to_string(), Value::Bool(true));
+            o.insert("live".to_string(), Value::Str(digest));
+            o.insert("address".to_string(), Value::Str(address));
+            o.insert("host_id".to_string(), Value::Str(host_id));
+            println!("{}", json::to_string(&Value::Obj(o)));
+        }
+        Err(_) => println!(r#"{{"ok":true,"live":null}}"#),
     }
 }
