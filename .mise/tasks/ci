@@ -2,6 +2,10 @@
 #MISE description="Run every check that CI runs"
 #MISE depends=["format", "lint", "test", "js:test", "deps:check", "dist:check", "release:impact-test", "docs:lint", "rulesync:check", "openspec:validate", "site:check", "site:build-test", "live-ids:scan", "live-ids:test"]
 set -euo pipefail
+# When one task fails, mise stops the others it is running. A test cut short
+# that way is not flaky: node --test reports its file as cancelled, most often
+# tests/js/garden.test.mjs, the slowest file. Fix the first task that failed,
+# or run `mise run -c ci` to let every task finish and see every failure.
 # CI runs offline: no task that reaches a person's accounts may run here.
 if grep -E '^#MISE depends=.*"(live|demo|adapters):' "${BASH_SOURCE[0]}"; then
   echo "ci depends on a live:, demo: or adapters: task" >&2
