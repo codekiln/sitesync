@@ -2,15 +2,17 @@
 
 A release of sitesync is a GitHub release with one archive for each program on each target, a SHA-256 checksum for each archive, and an attestation of where each archive was built. cargo-dist generates the workflow that builds them, `.github/workflows/release.yml`, and runs it only when a `v<version>` tag is pushed.
 
-Each archive holds one program, its licenses and the README. The archive is named for the program and the target, such as `sitesync-x86_64-unknown-linux-gnu.tar.xz` or `sitesync-pages-aarch64-apple-darwin.tar.xz`; the Windows archives are `.zip` files. The programs are `sitesync`, the adapters `sitesync-pages`, `sitesync-claude` and `sitesync-chatgpt`, the store program `sitesync-s3`, and `sitesync-live`, which runs live tests in your own accounts. The targets are:
+Each archive holds one program, its licenses and the README. The archive is named for the program and the target, such as `sitesync-x86_64-unknown-linux-gnu.tar.xz` or `sitesync-pages-aarch64-apple-darwin.tar.xz`; the Windows archives are `.zip` files. The programs are `sitesync`, the adapters `sitesync-pages`, `sitesync-claude` and `sitesync-chatgpt`, the store program `sitesync-s3`, and `sitesync-live`, which runs live tests in your own accounts. Each program ships for these targets:
 
-| Target | System |
-| --- | --- |
-| `aarch64-apple-darwin` | macOS on Apple silicon |
-| `x86_64-apple-darwin` | macOS on Intel |
-| `x86_64-unknown-linux-gnu` | Linux on x86-64 |
-| `aarch64-unknown-linux-gnu` | Linux on ARM64 |
-| `x86_64-pc-windows-msvc` | Windows on x86-64 |
+| Target | System | Programs |
+| --- | --- | --- |
+| `aarch64-apple-darwin` | macOS on Apple silicon | all six |
+| `x86_64-apple-darwin` | macOS on Intel | all six |
+| `x86_64-unknown-linux-gnu` | Linux on x86-64 | all six |
+| `aarch64-unknown-linux-gnu` | Linux on ARM64 | all six |
+| `x86_64-pc-windows-msvc` | Windows on x86-64 | all but `sitesync-live` |
+
+`sitesync-live` keeps its records private with Unix file modes, so it has no Windows archive. Its `targets` list in `crates/sitesync-live/Cargo.toml` sets this, and `precise-builds = true` in `dist-workspace.toml` makes cargo-dist build each package on its own (`cargo build --package`), so the Windows build never compiles `sitesync-live`.
 
 ## Install a release with mise
 
@@ -97,7 +99,9 @@ Every program in a release archive is built from this repository's source by the
 
 ### Runners
 
-The build jobs run on GitHub-hosted runner images that cargo-dist chooses for each target: `macos-14` for `aarch64-apple-darwin`, `macos-15-intel` for `x86_64-apple-darwin`, `ubuntu-22.04` for `x86_64-unknown-linux-gnu`, `ubuntu-22.04-arm` for `aarch64-unknown-linux-gnu`, and `windows-2022` for `x86_64-pc-windows-msvc`. The `plan`, `host` and `announce` jobs run on `ubuntu-22.04`, and the release checks on `ubuntu-latest`. GitHub updates these images, so the system linker and C library a build uses can change between releases.
+The build jobs run on GitHub-hosted runner images: `macos-15` for `aarch64-apple-darwin`, `macos-15-intel` for `x86_64-apple-darwin`, `ubuntu-22.04` for `x86_64-unknown-linux-gnu`, `ubuntu-22.04-arm` for `aarch64-unknown-linux-gnu`, and `windows-2022` for `x86_64-pc-windows-msvc`. The `plan`, `host` and `announce` jobs run on `ubuntu-22.04`, and the release checks on `ubuntu-latest`. GitHub updates these images, so the system linker and C library a build uses can change between releases.
+
+cargo-dist chooses each runner, except where `[dist.github-custom-runners]` in `dist-workspace.toml` names one. cargo-dist 0.32.0 chooses `macos-14` for `aarch64-apple-darwin`, which GitHub no longer offers, so that table names `macos-15`, GitHub's Apple silicon runner. When GitHub retires another image, check its label against [GitHub's list of hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), add the target to that table, and run `dist generate` and `dist plan`.
 
 ## Identical builds
 
