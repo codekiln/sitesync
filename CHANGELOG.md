@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/codekiln/sitesync/compare/v0.1.0...v0.1.1) - 2026-12-28
+
+### Fixed
+
+- *(release)* build Apple silicon on macos-15 and leave sitesync-live out of Windows (#201)
+
 ## [0.1.0](https://github.com/codekiln/sitesync/releases/tag/v0.1.0) - 2026-12-28
 
 ### Added
