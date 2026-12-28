@@ -233,7 +233,7 @@ The test page keeps only what these cases need: each account's last cursor and t
 
 #### The outbox cases
 
-`outbox.mjs` (task 3.6) holds the cases the page's outbox decides. The browser module has no outbox until task 4.2, so today each of them fails, and the run must show that it fails for the right reason.
+`outbox.mjs` (task 3.6) holds the cases the page's outbox decides. Each failed until task 4.2 gave the browser module its outbox (see "The outbox" below); each is now required, and `expected-failures.json` lists none of them.
 
 **Expected failures.** `tests/browser/expected-failures.json` lists, under each case file's name, each case that must fail today and the `offline-sync` requirement it must fail on. Every check in a case names the requirement it checks. `tests/browser/xfail.mjs` runs a file's cases and holds them to the list; `mise run browser:outbox` and `mise run browser:local`, both part of `mise run ci`, pass only when:
 
@@ -241,9 +241,9 @@ The test page keeps only what these cases need: each account's last cursor and t
 - each case not listed passes; and
 - every listed name is a case in its file, and every listed file is in `tests/browser/`.
 
-A listed case that passes, or fails for another reason, such as a timeout, a page error or a check of another requirement, fails the run. Task 4.2 makes an outbox case required by deleting its entry.
+A listed case that passes, or fails for another reason, such as a timeout, a page error or a check of another requirement, fails the run. Task 4.2 made the outbox cases required by deleting their entries.
 
-| Case | What it checks | Requirement it fails on today |
+| Case | What it checks | Requirement it failed on before task 4.2 |
 | --- | --- | --- |
 | A message written offline | A message written with the network off shows as not yet sent, with a mutation id a host accepts; a `sitesync:` IndexedDB database exists; nothing reached the host | Every write carries a mutation id chosen once |
 | A retry keeps the id | With `drop_answers` on, the host applies the first delivery and the page never gets the answer; the page tries again, every attempt carries one mutation id, the host holds one row, and the page shows the message as sent | Every write carries a mutation id chosen once |
@@ -252,9 +252,18 @@ A listed case that passes, or fails for another reason, such as a timeout, a pag
 | Two tabs reconnect together | Two tabs of one account each write a message offline; both tabs show both as unsent; when both reconnect at once, the tabs send each write once between them, and both show both as sent | One sender per account and device |
 | A write that never reached the host | A `sitesync pull` through the fake adapter while the message is unsent leaves git unchanged; after delivery one pull adds it, and a second pull adds nothing | An offline write reaches git only through its host |
 
-Today every case stops at its first check that needs the outbox: the send fails, the test page sets `data-state="not-sent"`, and nothing keeps the message. Task 4.2 can tighten a case once an outbox lets it run past that check.
+Before task 4.2 every case stopped at its first check that needs the outbox: the send failed, the test page set `data-state="not-sent"`, and nothing kept the message. With the outbox each case runs to its end. Removing the Web Lock from the browser module makes "Two tabs reconnect together" fail, because both tabs send each write.
 
-**What the cases read from the page.** After a write the test page sets `data-state` to `sent`, `unsent` or `not-sent`, and shows a kept message as `#messages li[data-from="outbox"]` whose `data-id` is its mutation id, which for an `append` row is also its id on the host. Task 4.2 wires the test page to the browser module's outbox so it keeps that markup.
+**What the cases read from the page.** After a write the test page sets `data-state` to `sent` or `unsent`, and shows a message in the outbox as `#messages li[data-from="outbox"]` whose `data-id` is its mutation id, which for an `append` row is also its id on the host.
+
+**The outbox.** Task 4.2 added `site.openLocal({ account, send })` to the browser module. A page that never calls it opens no database and sends nothing, so existing sites are unchanged. Building it settled these points:
+
+- **The page supplies `send`.** The module knows no host. `send(write)` delivers one write and resolves to the host's answer; an answer with `ok: true` removes the write from the outbox. An answer with `ok` false, such as a refused `state` write, keeps the write in the outbox marked `refused`, where the conflict view of task 4.3 finds it, and the sender moves on to the next write. When `send` throws, the write may or may not have arrived, so the sender tries again with the same mutation id.
+- **Retries.** While the browser reports it is online, the sender tries again after 250 ms, 1 s and 4 s, holding the lock, then waits on a timer that doubles up to 30 s. It also sends when the outbox opens, on the `online` event, when the tab becomes visible, and when the page calls `flush()`.
+- **The sender reads the outbox again under the lock** before each write, so a tab that waited for the lock finds the writes another tab already sent gone.
+- **A mutation id is 32 hexadecimal digits**, the 128 random bits of D5, which every adapter accepts as a row id.
+- **The database is created whole.** `sitesync:<site>:<account key>` gets its `rows`, `cursors`, `outbox`, `uploads` and `meta` object stores at version 1, so tasks 4.3 and 4.4 add no upgrade. The account key is the SHA-256 of the account id. When the manifest's `schema` differs from the one `meta` recorded, the rows and cursors are dropped and the outbox stays. The test page still keeps the host rows and cursors it reads in `localStorage`; reading after a cursor into the local store is task 4.3.
+- **The test page sends its `state` setting outside the outbox**, as before, so "Two devices change one setting" keeps its steps. Task 4.3 moves it into the outbox along with the conflict view.
 
 **What the cases read from the driver.** `Tab.sentWrites()` lists every `POST /api/write` the tab sent, with its body and its answer or network error, so a case counts delivery attempts even when the host's answer was dropped. It sees requests a tab makes. If the browser module sends from a worker, the driver must attach to that worker too.
 

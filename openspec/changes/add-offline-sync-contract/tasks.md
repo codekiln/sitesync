@@ -40,7 +40,8 @@
 ## 4. The browser module
 
 - [ ] 4.1 Add the app shell service worker, caching by build stamp. Verify: the "Opening the app offline after an update" case passes.
-- [ ] 4.2 Add the per-account IndexedDB store, the outbox with mutation ids, and the single sender across tabs. Verify: the offline, reload, duplicate delivery and two-tab cases pass.
+- [x] 4.2 Add the per-account IndexedDB store, the outbox with mutation ids, and the single sender across tabs. Verify: the offline, reload, duplicate delivery and two-tab cases pass.
+  - Result: `site.openLocal({ account, send })` in `site/shared/sitesync.js` opens the database `sitesync:<site>:<SHA-256 of the account>` and keeps each write in its outbox with a mutation id, sends it from one tab at a time under a Web Lock, and tells the other tabs on a BroadcastChannel. The test page keeps its messages there. All six outbox cases now pass and are required: `expected-failures.json` no longer lists `outbox.mjs`. With the Web Lock removed, "Two tabs reconnect together" fails because both tabs send each write. "Duplicate delivery" still passes in `browser:contract`, and `browser:smoke` now checks that a message written offline is sent once the network returns. The six `local.mjs` cases still fail on their requirements. design.md, "The outbox", records what the implementation settled.
 - [ ] 4.3 Add reading after a cursor and the conflict view. Verify: the catch-up, store-replaced and conflict recovery cases pass.
 - [ ] 4.4 Add sign-out with send or save of unsent writes, and uploads sent before their rows. Verify: the sign-out, second account, two sites and photo cases pass.
 

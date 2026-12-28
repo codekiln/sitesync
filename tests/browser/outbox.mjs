@@ -10,11 +10,10 @@
 // against a new fake host that keeps the contract and a new browser profile.
 // A check that fails names the spec requirement it checks.
 //
-// The browser module has no outbox until task 4.2, so these cases fail
-// today. xfail.mjs runs them and holds each to expected-failures.json:
-// every listed case must fail on the requirement its entry names, and every
-// other case must pass. Task 4.2 makes a case required by deleting its
-// entry. driver.mjs says how the run stays on this machine. Every account
+// The test page keeps its messages in the browser module's outbox
+// (site.openLocal in site/shared/sitesync.js), and every case is required:
+// xfail.mjs runs them, and expected-failures.json lists none of them.
+// driver.mjs says how the run stays on this machine. Every account
 // and message is made up.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

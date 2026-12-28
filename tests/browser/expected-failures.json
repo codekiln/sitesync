@@ -1,12 +1,4 @@
 {
-  "outbox.mjs": {
-    "A message written offline": "Every write carries a mutation id chosen once",
-    "A retry keeps the id": "Every write carries a mutation id chosen once",
-    "A lost answer": "A host applies each mutation id at most once",
-    "Reload while offline": "The outbox survives a reload",
-    "Two tabs reconnect together": "One sender per account and device",
-    "A write that never reached the host": "An offline write reaches git only through its host"
-  },
   "local.mjs": {
     "Conflict recovery": "A refused write is shown, never dropped",
     "Sign-out with unsent writes": "Local data belongs to one account",
