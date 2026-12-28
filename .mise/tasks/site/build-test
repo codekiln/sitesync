@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Check that site:build writes a copy's build with its copy name and forms address, and changes no tracked file"
+#MISE depends=["build:programs"]
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 build="$here/build"
@@ -79,9 +80,8 @@ host_is "$out/pages" static
 # With --stamp: a copy of the chat demo in a repository of its own, since
 # CI checks out one commit and stamp needs full history. A commit outside
 # the demo leaves its stamp, and so its build, alone.
-target=$(cargo metadata --format-version 1 --no-deps | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).target_directory))')
-cargo build --quiet -p sitesync
-sitesync=$target/debug/sitesync
+# build:programs writes this copy; see that task for why no cargo runs here.
+sitesync=$(cd "${CARGO_TARGET_DIR:-target}" && pwd)/programs/sitesync
 cache=${XDG_CACHE_HOME:-$HOME/.cache}
 mkdir -p "$cache"
 repo=$(mktemp -d "$cache/sitesync-build-test.XXXXXX")

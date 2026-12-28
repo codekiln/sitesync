@@ -6,7 +6,7 @@
 // WebSocket, so it needs no JavaScript package. It finds Chrome at
 // $SITESYNC_CHROME, the usual macOS path, or google-chrome, chromium or
 // chromium-browser on PATH, and the fake host at $SITESYNC_FAKE_SYNC_HOST or
-// target/debug/sitesync-fake-sync-host.
+// target/programs/sitesync-fake-sync-host, which `mise run build:programs` writes.
 //
 // Everything runs on this machine. Chrome gets a new profile in a throwaway
 // folder under ~/.cache, which the caller removes, and its host resolver
@@ -153,7 +153,7 @@ export function pullThroughFakeAdapter(dir, git, rowsDir, collection) {
   mkdirSync(cfg, { recursive: true, mode: 0o755 });
   const describe = JSON.stringify({ ok: true, versions: [1], publish: "files", access: ["write", "form"], agent: false });
   writeFileSync(join(cfg, "script.json"), JSON.stringify({ rules: [{ when: { op: "describe" }, lines: [describe] }] }));
-  const adapter = realpathSync(join(repo, "target/debug/sitesync-fake-adapter"));
+  const adapter = realpathSync(join(repo, "target/programs/sitesync-fake-adapter"));
   const adapters = join(cfg, "adapters.json");
   writeFileSync(
     adapters,
@@ -168,7 +168,7 @@ export function pullThroughFakeAdapter(dir, git, rowsDir, collection) {
     }),
   );
   chmodSync(adapters, 0o644);
-  const sitesync = realpathSync(join(repo, "target/debug/sitesync"));
+  const sitesync = realpathSync(join(repo, "target/programs/sitesync"));
   const args = ["pull", git.site, "--from", "fakehost", "--collection", collection];
   args.push("--adapters", adapters, "--default-branch", "refs/heads/main", "--state", join(dir, "state"));
   return execFileSync(sitesync, args, { env: git.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -180,8 +180,8 @@ export const lines = (file) => readFileSync(file, "utf8").split("\n").filter(Boo
 /** sitesync-fake-sync-host serving `siteDir`; `args` adds options such as `--rows`. */
 export class Host {
   static async start(siteDir, args = []) {
-    const bin = process.env.SITESYNC_FAKE_SYNC_HOST || join(repo, "target/debug/sitesync-fake-sync-host");
-    if (!existsSync(bin)) fail(`no fake host at ${bin}: run cargo build -p sitesync --bin sitesync-fake-sync-host`);
+    const bin = process.env.SITESYNC_FAKE_SYNC_HOST || join(repo, "target/programs/sitesync-fake-sync-host");
+    if (!existsSync(bin)) fail(`no fake host at ${bin}: run mise run build:programs`);
     const h = startAndRead(bin, ["--site", siteDir, ...args], "stdout", /^\{"listening":"http:\/\/127\.0\.0\.1:(\d+)"\}$/);
     const port = (await h.line)[1];
     return new Host(h.child, port);

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Run the offline-sync cases the host's contract decides in headless Chrome, against sitesync-fake-sync-host kept and broken"
-#MISE depends=["browser:build"]
+#MISE depends=["build:programs"]
 set -euo pipefail
 # Each case passes against a fake host that keeps the contract and must fail
 # against one told to break the rule the case checks. Like browser:smoke, it

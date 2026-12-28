@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Run the offline-sync outbox cases in headless Chrome against sitesync-fake-sync-host, each listed in tests/browser/expected-failures.json failing on its requirement"
-#MISE depends=["browser:build"]
+#MISE depends=["build:programs"]
 set -euo pipefail
 # The browser module has no outbox until task 4.2, so each case listed in
 # tests/browser/expected-failures.json must fail on the spec requirement the

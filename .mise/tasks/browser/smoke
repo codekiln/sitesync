@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Open a synthetic page in headless Chrome against sitesync-fake-sync-host on localhost, and write and read rows"
-#MISE depends=["browser:build"]
+#MISE depends=["build:programs"]
 set -euo pipefail
 # The driver speaks the Chrome DevTools Protocol through Node's own
 # WebSocket, so it needs no JavaScript package; it needs an installed Chrome
