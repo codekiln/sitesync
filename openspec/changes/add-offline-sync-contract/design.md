@@ -202,7 +202,7 @@ Its tests, in `crates/sitesync/tests/fake_sync_host.rs`, cover the contract, eac
 
 #### The browser driver
 
-`tests/browser/driver.mjs` (tasks 3.3 and 3.4) is the driver. It starts the fake host with `--site`, launches an installed Chrome headless with a new profile in a throwaway folder under `~/.cache`, and sends Chrome DevTools Protocol commands over the WebSocket built into Node 24. `tests/browser/smoke-site/` is the synthetic page (task 3.2). `smoke.mjs` is the smoke case (`mise run browser:smoke`), and `contract.mjs` holds the cases the host's contract decides (`mise run browser:contract`).
+`tests/browser/driver.mjs` (tasks 3.3 and 3.4) is the driver. It starts the fake host with `--site`, launches an installed Chrome headless with a new profile in a throwaway folder under `~/.cache`, and sends Chrome DevTools Protocol commands over the WebSocket built into Node 24. `tests/browser/smoke-site/` is the synthetic page (task 3.2). `smoke.mjs` is the smoke case (`mise run browser:smoke`), `contract.mjs` holds the cases the host's contract decides (`mise run browser:contract`), and `outbox.mjs` the cases the page's outbox decides (`mise run browser:outbox`).
 
 The steps the cases share, each one protocol command or a form on the page:
 
@@ -225,6 +225,35 @@ The test page keeps only what these cases need: each account's last cursor and t
 | Catching up after a flight | A laptop tab goes offline; a second tab signed in as another account writes 30 messages; when the laptop reconnects, its reads after its cursor return exactly those 30, in order, and the host's last cursor | `read_from_start` |
 | The store was replaced | A tab saves its cursor and closes; the host becomes a new store; the reopened tab's old cursor is refused, and it reads the collection again from the start | `accept_any_store` |
 | Two devices change one setting | A laptop tab changes a setting offline; the host's `change` switch stands in for the phone; on reconnect the host refuses the laptop's write, keeps the phone's row, and the page shows both values | `ignore_base` |
+
+#### The outbox cases
+
+`outbox.mjs` (task 3.6) holds the cases the page's outbox decides. The browser module has no outbox until task 4.2, so today each of them fails, and the run must show that it fails for the right reason.
+
+**Expected failures.** `tests/browser/expected-failures.json` maps each case that must fail today to the `offline-sync` requirement it must fail on. Every check in a case names the requirement it checks. `mise run browser:outbox`, part of `mise run ci`, passes only when:
+
+- each listed case fails a check of the requirement its entry names, and the run prints `xfail`, the requirement and what the page did;
+- each case not listed passes; and
+- every listed name is a case in `outbox.mjs`.
+
+A listed case that passes, or fails for another reason, such as a timeout, a page error or a check of another requirement, fails the run. Task 4.2 makes a case required by deleting its entry. The same list can hold the cases of tasks 3.7 to 3.9 until 4.1, 4.3 and 4.4 land.
+
+| Case | What it checks | Requirement it fails on today |
+| --- | --- | --- |
+| A message written offline | A message written with the network off shows as not yet sent, with a mutation id a host accepts; a `sitesync:` IndexedDB database exists; nothing reached the host | Every write carries a mutation id chosen once |
+| A retry keeps the id | With `drop_answers` on, the host applies the first delivery and the page never gets the answer; the page tries again, every attempt carries one mutation id, the host holds one row, and the page shows the message as sent | Every write carries a mutation id chosen once |
+| A lost answer | The same lost answer, then the network goes off and on; the page sends the write again, the host answers `applied: false`, holds one row, and the page empties its outbox | A host applies each mutation id at most once |
+| Reload while offline | Two messages written offline; the tab closes and the page reopens with the network still off; both show as not yet sent, and after the network returns both reach the host in the order written | The outbox survives a reload |
+| Two tabs reconnect together | Two tabs of one account each write a message offline; both tabs show both as unsent; when both reconnect at once, the tabs send each write once between them, and both show both as sent | One sender per account and device |
+| A write that never reached the host | A `sitesync pull` through the fake adapter while the message is unsent leaves git unchanged; after delivery one pull adds it, and a second pull adds nothing | An offline write reaches git only through its host |
+
+Today every case stops at its first check that needs the outbox: the send fails, the test page sets `data-state="not-sent"`, and nothing keeps the message. Task 4.2 can tighten a case once an outbox lets it run past that check.
+
+**What the cases read from the page.** After a write the test page sets `data-state` to `sent`, `unsent` or `not-sent`, and shows a kept message as `#messages li[data-from="outbox"]` whose `data-id` is its mutation id, which for an `append` row is also its id on the host. Task 4.2 wires the test page to the browser module's outbox so it keeps that markup.
+
+**What the cases read from the driver.** `Tab.sentWrites()` lists every `POST /api/write` the tab sent, with its body and its answer or network error, so a case counts delivery attempts even when the host's answer was dropped. It sees requests a tab makes. If the browser module sends from a worker, the driver must attach to that worker too.
+
+**Opening a page offline before the app shell exists.** "Reload while offline" reopens the page with the network already off. Until the service worker of task 4.1 caches the app shell, `Profile.tab(url, { offlineFrom })` stands in for it: Chrome's network is off from the start, and the driver answers the page's own files from the site folder through the protocol's `Fetch` domain and fails every `/api/` call. `Tab.online()` ends the stand-in. Once task 4.1 lands, the case can open from the real cache instead. The smoke case uses the stand-in on every run, so it keeps working while the outbox cases cannot reach it.
 
 The probe used `playwright-core`. The driver does not, for three reasons:
 

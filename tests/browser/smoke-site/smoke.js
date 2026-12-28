@@ -9,6 +9,15 @@
 // those belong to the browser module itself
 // (openspec/changes/add-offline-sync-contract, tasks group 4), not to a
 // test page.
+//
+// What the outbox cases (tests/browser/outbox.mjs) read from the page: after
+// a write, `data-state` on the body is "sent" when the host confirmed it,
+// "unsent" when the page kept it to send later, or "not-sent" when the send
+// failed and nothing kept it, which is all a page can do without an outbox.
+// A message the page keeps unsent shows as `#messages li[data-from="outbox"]`
+// whose `data-id` is its mutation id; once sent it shows as a host row with
+// that id. Task 4.2 makes the page keep writes in the browser module's
+// outbox.
 import { openSite, el } from "./shared/sitesync.js";
 
 const $ = (id) => document.getElementById(id);
@@ -133,7 +142,13 @@ async function sendSetting(setting) {
 async function main() {
   site = await openSite("./");
   $("channel").replaceChildren(...site.rows("channels").map((c) => el("option", { value: c.id }, c.name)));
-  await refresh();
+  try {
+    await refresh();
+  } catch (err) {
+    // Opened offline: show what this account read last time.
+    if (navigator.onLine || !(err instanceof TypeError)) throw err;
+    render();
+  }
 
   $("signin").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -146,12 +161,20 @@ async function main() {
   $("post").addEventListener("submit", async (e) => {
     e.preventDefault();
     status("sending");
-    const { answer } = await write({
-      collection: "messages",
-      kind: "append",
-      mutation: crypto.randomUUID(),
-      fields: { channel: $("channel").value, text: $("text").value },
-    });
+    let answer;
+    try {
+      ({ answer } = await write({
+        collection: "messages",
+        kind: "append",
+        mutation: crypto.randomUUID(),
+        fields: { channel: $("channel").value, text: $("text").value },
+      }));
+    } catch (err) {
+      if (!(err instanceof TypeError)) throw err;
+      // The network failed and there is no outbox to keep the message.
+      status("not-sent");
+      return;
+    }
     if (!answer.ok) throw new Error("write messages failed");
     $("text").value = "";
     await refresh();

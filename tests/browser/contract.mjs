@@ -12,10 +12,9 @@
 // must fail on that rule. The second run shows the case can catch a host
 // that does not keep its rule. driver.mjs says how the run stays on this
 // machine. Every account, message and setting is made up.
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { Browser, Host, copySite, fail, removeScratch, repo, scratch } from "./driver.mjs";
+import { Browser, Host, copySite, fail, gitSite, lines, pullThroughFakeAdapter, removeScratch, scratch } from "./driver.mjs";
 
 /** A check of one host rule failed. */
 class RuleBroken extends Error {
@@ -33,61 +32,6 @@ const savedCursor = (tab, account, collection) =>
   tab.eval(`JSON.parse(localStorage.getItem("smoke:${account}") || "{}").cursors?.${collection} || ""`);
 const hostMessagesShown = (tab) =>
   tab.eval(`[...document.querySelectorAll('#messages li[data-from="host"]')].map((l) => l.dataset.id)`);
-
-/** A git repository holding a copy of the site, on a branch a pull may write. */
-function gitSite(dir) {
-  const repoDir = join(dir, "repo");
-  copySite(join(repoDir, "site"));
-  writeFileSync(join(dir, "gitconfig"), "");
-  const env = {
-    PATH: process.env.PATH,
-    HOME: dir,
-    GIT_CONFIG_GLOBAL: join(dir, "gitconfig"),
-    GIT_CONFIG_NOSYSTEM: "1",
-    XDG_CONFIG_HOME: join(dir, "config"),
-    XDG_STATE_HOME: join(dir, "state-home"),
-  };
-  const git = (...args) =>
-    execFileSync("git", ["-c", "user.name=sitesync-test", "-c", "user.email=test@example.invalid", ...args], {
-      cwd: repoDir,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  git("init", "--quiet", "--initial-branch=main");
-  git("add", "-A");
-  git("commit", "--quiet", "-m", "start");
-  git("switch", "--quiet", "-c", "rows");
-  return { site: join(repoDir, "site"), env };
-}
-
-/** `sitesync pull` of one collection through sitesync-fake-adapter, reading the fake host's rows files. */
-function pullThroughFakeAdapter(dir, git, rowsDir, collection) {
-  const cfg = join(dir, "cfg");
-  mkdirSync(cfg, { mode: 0o755 });
-  const describe = JSON.stringify({ ok: true, versions: [1], publish: "files", access: ["write", "form"], agent: false });
-  writeFileSync(join(cfg, "script.json"), JSON.stringify({ rules: [{ when: { op: "describe" }, lines: [describe] }] }));
-  const adapter = realpathSync(join(repo, "target/debug/sitesync-fake-adapter"));
-  const adapters = join(cfg, "adapters.json");
-  writeFileSync(
-    adapters,
-    JSON.stringify({
-      v: 1,
-      adapters: {
-        fakehost: {
-          program: adapter,
-          env: { PATH: "/usr/bin:/bin", SITESYNC_FAKE_SCRIPT: join(cfg, "script.json"), SITESYNC_FAKE_HOST: rowsDir },
-        },
-      },
-    }),
-  );
-  chmodSync(adapters, 0o644);
-  const sitesync = realpathSync(join(repo, "target/debug/sitesync"));
-  const args = ["pull", git.site, "--from", "fakehost", "--collection", collection];
-  args.push("--adapters", adapters, "--default-branch", "refs/heads/main", "--state", join(dir, "state"));
-  return execFileSync(sitesync, args, { env: git.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-}
-
-const lines = (file) => readFileSync(file, "utf8").split("\n").filter(Boolean);
 
 const CASES = [
   {
