@@ -12,7 +12,7 @@
 ## 3. Identical builds
 
 - [x] 3.1 Add the `repro` CI job on the runner image cargo-dist builds Linux on: build the `dist` profile for `x86_64-unknown-linux-gnu` in two folders with the release flags and compare every program's SHA-256, on pull requests that change a build input and in the release checks; verified by the job passing, and failing on a branch that drops the remap flag from one of the two builds
-- [ ] 3.2 On a release tag, compare the `repro` programs with the programs in the published Linux x86-64 archive; verified on the first release
+- [x] 3.2 On a release tag, compare the SHA-256 of each program in the published Linux x86-64 archives with the digests the release run's `repro` job prints, and describe the comparison in `docs/releases.md`; verified on the first published release, `v0.1.1`, and again on `v0.2.0`: all six programs match
 
 ## 4. Release tasks
 
@@ -22,5 +22,9 @@
 
 ## 5. First release
 
-- [ ] 5.1 Run `mise run ci`, then merge, run `release:prepare`, merge the release pull request and run `release:tag`; verified by the `v0.1.0` release holding an archive, checksum and attestation for each target, `gh attestation verify` passing for the Linux archive, and the downloaded `sitesync --version` printing `0.1.0`; then remove the README's sentence saying `v0.1.0` is not published yet
-  - Note: the `v0.1.0` tag exists but its release was never published, because its Apple silicon and Windows builds failed; `v0.1.1` is the first published release. The README clause is done: the README and `docs/releases.md` now point at `v0.1.1` and no longer say a release is unpublished.
+- [x] 5.1 Run `mise run ci`, then merge, run `release:prepare`, merge the release pull request and run `release:tag`; verified by the first published release holding an archive, checksum and attestation for each program and target, `gh attestation verify` passing, and the downloaded `sitesync --version` printing the release version; then remove the README's sentence saying no release is published yet
+  - Note: the `v0.1.0` tag (`5dc8c1b`) has no published release, because its Windows build failed to compile `sitesync-live` and its Apple silicon build asked for a retired runner; #201 fixed both. `v0.1.1` (`2735eee`) is the first published release: 29 archives, every checksum and attestation verified, and the Apple silicon `sitesync --version` prints `sitesync 0.1.1`. `v0.2.0` (`c6a72b4`) passed the same checks. The README now points at the latest release.
+
+## 6. Release record
+
+- [x] 6.1 Write `docs/release-history.md` with each release's tag, commit, workflow run and checks, including the `v0.1.0` failures and how they were fixed, and the `v0.1.0` changelog gap; link it from `docs/releases.md` and add checking the release to the steps in "Cut a release"

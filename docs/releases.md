@@ -2,6 +2,8 @@
 
 A release of sitesync is a GitHub release with one archive for each program on each target, a SHA-256 checksum for each archive, and an attestation of where each archive was built. cargo-dist generates the workflow that builds them, `.github/workflows/release.yml`, and runs it only when a `v<version>` tag is pushed.
 
+[Release history](release-history.md) lists every release, the workflow run that built it, and the checks that verified it.
+
 Each archive holds one program, its licenses and the README. The archive is named for the program and the target, such as `sitesync-x86_64-unknown-linux-gnu.tar.xz` or `sitesync-pages-aarch64-apple-darwin.tar.xz`; the Windows archives are `.zip` files. The programs are `sitesync`, the adapters `sitesync-pages`, `sitesync-claude` and `sitesync-chatgpt`, the store program `sitesync-s3`, and `sitesync-live`, which runs live tests in your own accounts. Each program ships for these targets:
 
 | Target | System | Programs |
@@ -66,7 +68,8 @@ The maintainer cuts a release from an up-to-date `main` with no uncommitted chan
 
 1. Run `mise run release:prepare`. It uses [release-plz](https://release-plz.dev/) to read the commit titles merged since the last `v<version>` tag, choose the next version, and open or update the pull request `🔖 chore(release): prepare v<version> (#11)`. The pull request sets the version in `Cargo.toml` and adds the new section of `CHANGELOG.md`. The task signs in with `gh auth token`, which needs the `repo` scope.
 2. Read the pull request, wait for CI to pass, and merge it.
-3. Update local `main` with `git pull --ff-only` and run `mise run release:tag`. It pushes the annotated tag `v<version>` on that commit, which starts the release workflow. It waits for the workflow to finish, then checks that the release holds every archive cargo-dist planned, each with its checksum and its attestation, and lists anything missing.
+3. Update local `main` with `git pull --ff-only` and run `mise run release:tag`. Merging the pull request creates no tag; this step does. It pushes the annotated tag `v<version>` on that commit, which starts the release workflow. It waits for the workflow to finish, then checks that the release holds every archive cargo-dist planned, each with its checksum and its attestation, and lists anything missing.
+4. Check the published release as [Release history](release-history.md#how-each-release-was-checked) describes, and add its entry to that page.
 
 When the release workflow fails, the tag stays. Fix the cause in a pull request; the fix ships as the next patch version. When the version already has a tag, `release:tag` creates none and checks the existing release.
 
@@ -112,3 +115,5 @@ cargo-dist chooses each runner, except where `[dist.github-custom-runners]` in `
 Two builds of one commit in different folders make the same programs. Before each release build, `release.yml` runs `.github/build-flags.sh`, which sets `RUSTFLAGS` to replace the checkout, Cargo and Rust toolchain folders with fixed names in the programs, and sets `SOURCE_DATE_EPOCH` to the commit's time.
 
 `mise run dist:repro` checks this: it builds the `dist` profile twice in two folders with those flags and fails when any program's SHA-256 differs, naming the program. The `Identical builds` workflow, `.github/workflows/repro.yml`, runs it for `x86_64-unknown-linux-gnu` on `ubuntu-22.04`, the runner image the Linux x86-64 release build uses. It runs on every pull request that changes a `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `dist-workspace.toml` or the build flags, and in the release checks before any release build.
+
+The `repro` job in a release run prints each Linux x86-64 program's SHA-256. After the release is published, extract the programs from its `x86_64-unknown-linux-gnu` archives and compare their SHA-256 with those lines, as [Release history](release-history.md) records for each release. A match shows the published programs are the ones two separate builds of the tagged commit made.
