@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#MISE description="Build the debug programs, copy the ones tasks run outside cargo test into target/programs, and check the browser cases' synthetic site"
+set -euo pipefail
+# Every cargo command replaces each program in target/debug as it starts,
+# even when nothing changed, and `cargo test` gives up its lock on target/
+# while its tests run. So a cargo command that runs beside another task can
+# make a program vanish while that task starts it. To prevent that:
+# - test, site:build-test and the browser cases depend on this task, so no
+#   cargo command in them starts while this one builds;
+# - the tasks other than test run the copies in target/programs, which no
+#   cargo command touches, so test's own cargo run cannot replace them.
+# Each copy is renamed into place, so a program already running keeps its file.
+target=${CARGO_TARGET_DIR:-target}
+cargo build --locked -q -p sitesync --bin sitesync --bin sitesync-fake-sync-host --bin sitesync-fake-adapter
+mkdir -p "$target/programs"
+for bin in sitesync sitesync-fake-sync-host sitesync-fake-adapter; do
+  cp "$target/debug/$bin" "$target/programs/.$bin.new"
+  mv -f "$target/programs/.$bin.new" "$target/programs/$bin"
+done
+"$target/programs/sitesync" check tests/browser/smoke-site >/dev/null

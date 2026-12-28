@@ -1,9 +1,0 @@
-#!/usr/bin/env bash
-#MISE description="Build the programs the browser cases run, and check their synthetic site"
-set -euo pipefail
-# browser:smoke, browser:contract, browser:outbox and browser:local depend
-# on this task, so `mise run ci` builds the programs once, before any
-# browser case runs. Three builds of the same binaries at once raced with
-# the first runs of those binaries, and one `sitesync check` hung.
-cargo build --locked -q -p sitesync --bin sitesync --bin sitesync-fake-sync-host --bin sitesync-fake-adapter
-target/debug/sitesync check tests/browser/smoke-site >/dev/null
