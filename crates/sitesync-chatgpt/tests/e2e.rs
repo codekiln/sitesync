@@ -1045,6 +1045,45 @@ fn a_state_collection_is_replaced_only_from_a_table_that_fits_one_page() {
     );
 }
 
+/// Pull one synthetic page of rows, and return what lands in git.
+fn pull_fixture(name: &str, tamper: fn(&str, String) -> String) -> (String, String) {
+    let mut w = World::new(name);
+    w.publish();
+    w.host.tamper = Some(tamper);
+    git(&w.repo, &["switch", "--quiet", "-c", "rows"]);
+    let o = w.pull();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let t = text(&o);
+    assert_eq!(t.matches(", 0 skipped").count(), 2, "{t}");
+    let read = |c: &str| fs::read_to_string(w.site.join(format!("data/{c}.jsonl"))).unwrap();
+    (read("comments"), read("ratings"))
+}
+
+#[test]
+fn a_rows_table_with_version_and_seq_columns_pulls_the_same_rows() {
+    let without = pull_fixture("no-version-columns", |tool, out| {
+        if tool == "read_database_table_rows" {
+            include_str!("fixtures/rows-without-version-columns.json").to_string()
+        } else {
+            out
+        }
+    });
+    let with = pull_fixture("version-columns", |tool, out| {
+        if tool == "read_database_table_rows" {
+            include_str!("fixtures/rows-with-version-columns.json").to_string()
+        } else {
+            out
+        }
+    });
+    assert_eq!(without.0.lines().count(), 2, "{}", without.0);
+    assert_eq!(without.1.lines().count(), 1, "{}", without.1);
+    assert!(without.1.contains(r#""stars":4"#), "{}", without.1);
+    assert_eq!(with, without);
+    for l in with.0.lines().chain(with.1.lines()) {
+        assert!(!l.contains("version") && !l.contains("seq"), "{l}");
+    }
+}
+
 #[test]
 fn an_oversized_page_is_refused() {
     let mut w = World::new("oversized");

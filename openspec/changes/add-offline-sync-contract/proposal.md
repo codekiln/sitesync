@@ -6,7 +6,7 @@ A page published with sitesync works only while the reader is online: it reads r
 
 ## What Changes
 
-This is a research and design increment. It adds no product code.
+This is a research and design increment. Its only product code is one fix to the Claude artifact adapter that a fixture in group 2 showed was needed.
 
 - A design (`design.md`) that decides how a sitesync page works offline: an app shell cached by a service worker, a local store in IndexedDB, a durable outbox of writes with idempotent mutation ids, and a pull of the host's rows after a per-collection cursor. It compares this with conflict-free replicated data types (CRDTs) such as Automerge and Yjs, and states when a site should reach for one.
 - The design separates platform behavior proven by primary sources (W3C and WHATWG specifications, MDN, browser vendor documentation) from what each host allows. Every host fact that no primary source or repository fixture proves is marked UNKNOWN, with the live test that would settle it.
@@ -24,9 +24,12 @@ The core does not change: it stays offline, std-only and clock-free, and the row
 
 ### Modified Capabilities
 
-None. The row merge (`row-merge`), the data repository (`data-repository`) and the adapters keep their requirements; the design explains why each one already fits.
+- `claude-adapter`: a key in a row that starts with `_`, such as a version key the page keeps, never becomes a field and never makes the adapter skip the row. Before, only `_schema` was treated this way.
+
+The row merge (`row-merge`), the data repository (`data-repository`) and the other adapters keep their requirements; the design explains why each one already fits.
 
 ## Impact
 
 - New files only: this change's artifacts, `docs/offline.md`, and one line in the README's list of guides.
-- No crate, dependency, adapter or CLI change. No live host was used.
+- Synthetic fixtures and tests in `sitesync-chatgpt` and `sitesync-claude`, and the `_` key fix in `crates/sitesync-claude/src/rows.rs`, with its line in `docs/adapters.md`.
+- No crate, dependency or CLI change. No live host was used.

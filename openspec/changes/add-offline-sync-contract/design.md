@@ -48,7 +48,7 @@ Checked against primary sources on 2026-12-28.
 
 ### What each host allows
 
-UNKNOWN means no primary source and no fixture in this repository proves the fact. Each UNKNOWN names the live check that would settle it; this change ran none.
+UNKNOWN means no primary source and no fixture in this repository proves the fact. Each UNKNOWN names the live check that would settle it; this change ran none. A fixture result says what an adapter does with such rows, not what the live host stores.
 
 | Question | GitHub Pages | ChatGPT Site | Claude artifact | Cloudflare, self-hosted |
 | --- | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ UNKNOWN means no primary source and no fixture in this repository proves the fac
 | Can the app be installed? | Yes, as a top-level HTTPS site with a web app manifest. | UNKNOWN, depends on the two rows above. | Not as itself: the page a reader opens is claude.ai, not the artifact. | Yes. |
 | Can the site set response headers? | No. GitHub's docs offer no way to set headers; a CSP can come only from a `<meta>` tag. | UNKNOWN for static files. Worker routes set their own headers. | No. The host sets a strict CSP that allows scripts from six CDN hosts and refuses `fetch` to the site's own API. | Yes, with `_headers` for static files ([Workers](https://developers.cloudflare.com/workers/static-assets/headers/)), and in code for Worker routes. |
 | Where do rows go online? | Nowhere; issue forms only. | D1, through the Site's Worker (`docs/adapters.md`). | The artifact's database, one document per reader. | D1 or a Durable Object ([Durable Objects](https://developers.cloudflare.com/durable-objects/)). |
-| Can the host keep the contract? | No writes, so no outbox to send. An offline write can only become a filled-in issue form link the reader opens later. | Yes, in the Worker: `INSERT … ON CONFLICT DO NOTHING` on the mutation id, a version column for `state`, a sequence column for the cursor. Whether `sitesync-chatgpt` tolerates extra columns in `rows` is UNKNOWN; its fixtures settle it offline. | Partly. Writing rows by id into the reader's document makes a repeat harmless. Whether the page's database offers a conditional write is UNKNOWN, so two devices of one reader can overwrite each other's document. Check the artifact runtime's database calls for a version or precondition. | Yes, fully; the reference host for the fixture. |
+| Can the host keep the contract? | No writes, so no outbox to send. An offline write can only become a filled-in issue form link the reader opens later. | Yes, in the Worker: `INSERT … ON CONFLICT DO NOTHING` on the mutation id, a version column for `state`, a sequence column for the cursor. `sitesync-chatgpt` pulls the same rows and fields from a `rows` table with added `version` and `seq` columns (fixture, see [Fixture results](#fixture-results)). Whether a live Site's Worker can add and fill them is UNKNOWN; publish a Site whose Worker does, and pull from it. | Partly. Writing rows by id into the reader's document makes a repeat harmless. A version key the page writes in a row, such as `_version`, never becomes a field and never costs the row (fixture, after the fix in [Fixture results](#fixture-results)). Whether the page's database offers a conditional write is UNKNOWN, so two devices of one reader can overwrite each other's document. Check the artifact runtime's database calls for a version or precondition. | Yes, fully; the reference host for the fixture. |
 | Is storage kept? | Shared with every other site under the same Pages address. Safari's 7-day rule applies unless the app is on the home screen. | UNKNOWN beyond the platform rules. | Partitioned under claude.ai if available at all; never installable, so Safari's 7-day rule always applies. | Platform rules only. |
 
 A self-hosted Cloudflare deployment has no sitesync adapter today. It appears here because its owner controls headers, origin and server code, which makes it the host where every requirement can be met and the fixture's fake host can be modeled on it.
@@ -70,6 +70,21 @@ A self-hosted Cloudflare deployment has no sitesync adapter today. It appears he
 - The `allow-scripts`-only frame had origin `null`. IndexedDB, Cache Storage, localStorage, service worker registration and Web Locks all threw `SecurityError`; `navigator.storage` calls threw `TypeError`. BroadcastChannel could be constructed, but with no storage and no worker it cannot carry an outbox. This matches the specifications, and shows what a Claude artifact gets if its frame is sandboxed that way.
 - The two other cross-site frames could use every API.
 - The probe could not show storage partitioning: the cross-site frames read a value written at the top level of their own origin, even with Playwright's `--disable-features` list removed. Some other automation default likely turns partitioning off. The design relies on the vendor documents above for partitioning, not on this probe.
+
+### Fixture results
+
+Group 2's synthetic fixtures check what each adapter does with the extra data the contract adds to a row. They use made-up rows and say nothing about what a live host stores or accepts.
+
+**ChatGPT Site: `version` and `seq` columns (task 2.1).** `crates/sitesync-chatgpt/tests/fixtures/rows-with-version-columns.json` holds three rows from a `rows` table with `seq` as its first column and `version` among the others; `rows-without-version-columns.json` holds the same rows without them. The adapter reads both into the same protocol rows, ids and next page, and a full `pull` writes the same `comments.jsonl` and `ratings.jsonl` from each, with no row skipped and neither column in git. The adapter checks that its seven columns are present and ignores any other column except `schema`, so no change was needed. Tests: `rows::tests::version_and_seq_columns_leave_the_projected_rows_unchanged` and `a_rows_table_with_version_and_seq_columns_pulls_the_same_rows` in `tests/e2e.rs`.
+
+**Claude artifact: a version key in a row (task 2.2).** `crates/sitesync-claude/tests/fixtures/builtin-db-list-row-version.txt` holds one reader's document, in the built-in tools' listing form, with two rows: one with `"_schema": 1` and `"_version": 3`, one with `_schema` alone. Before the fix the adapter failed the check:
+
+- `_version` became a field of the pull row: `{"_version": 3, "text": "A made-up note that carries a version."}`. The row was kept. The core drops undeclared fields, so git would not have changed, but the adapter broke the rule that only the declared fields and `_schema`'s number come from a row.
+- A `_` key holding a list or object cost the row: `reader u_a: row m1's _seen is not text, a number or true/false`. A page that kept a structured version there would have lost every row it wrote.
+
+The fix, in `crates/sitesync-claude/src/rows.rs`, skips every key that starts with `_`, as it already skipped `_schema`. No manifest field can start with `_`, since a field name starts with a lowercase letter, so no declared field is lost. The `claude-adapter` delta spec in this change states the rule. Tests: `builtin::tests::a_version_key_the_page_writes_never_becomes_a_field_and_keeps_the_row` and `rows::tests::a_page_key_holding_a_list_or_object_neither_becomes_a_field_nor_costs_the_row`.
+
+The recorded listing in `builtin-db-list.txt`, made with `mise run fixtures:redact`, shows each document with a `"version"` number and an `updatedAt` time beside its `data`. That shows the listing reports a version per document; it does not show that a write can be made conditional on it, which stays UNKNOWN.
 
 ## Decisions
 
