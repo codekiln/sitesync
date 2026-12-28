@@ -45,6 +45,14 @@
 //! - `{"new_store": true}`: become a new store holding the same rows, as a
 //!   copy published again and refilled with `plan --restore`. Rows are
 //!   numbered again from 1 and every older cursor is refused.
+//! - `{"break": RULE}`: break one rule of the contract on purpose, so a
+//!   conformance case can show it fails against a host that does not keep
+//!   that rule. `"none"` keeps every rule again. The rules:
+//!   - `apply_twice`: a repeated mutation id is applied again, as a new row.
+//!   - `read_from_start`: a read ignores its cursor and answers every row.
+//!   - `accept_any_store`: a cursor from another store is read as if it
+//!     were this store's, never refused.
+//!   - `ignore_base`: a `state` write is applied whatever version it names.
 //!
 //! With `--rows DIR`, every change rewrites `DIR/<collection>.jsonl` with
 //! the collection's rows in the form `sitesync-fake-adapter` serves from
@@ -127,6 +135,38 @@ impl Row {
     }
 }
 
+/// A rule of the contract the host can be told to break.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Broken {
+    #[default]
+    None,
+    ApplyTwice,
+    ReadFromStart,
+    AcceptAnyStore,
+    IgnoreBase,
+}
+
+impl Broken {
+    const ALL: [(Broken, &'static str); 5] = [
+        (Broken::None, "none"),
+        (Broken::ApplyTwice, "apply_twice"),
+        (Broken::ReadFromStart, "read_from_start"),
+        (Broken::AcceptAnyStore, "accept_any_store"),
+        (Broken::IgnoreBase, "ignore_base"),
+    ];
+
+    fn name(self) -> &'static str {
+        Broken::ALL
+            .iter()
+            .find(|(b, _)| *b == self)
+            .map_or("none", |(_, n)| n)
+    }
+
+    fn parse(s: &str) -> Option<Broken> {
+        Broken::ALL.iter().find(|(_, n)| *n == s).map(|(b, _)| *b)
+    }
+}
+
 #[derive(Default)]
 struct Host {
     /// Which store this is; the n in `fake-store-<n>`.
@@ -141,6 +181,8 @@ struct Host {
     applied: BTreeMap<String, Row>,
     drop_answers: i64,
     deliver_twice: i64,
+    /// The rule the host breaks on purpose, if any.
+    broken: Broken,
     rows_dir: Option<PathBuf>,
 }
 
@@ -374,7 +416,10 @@ fn read_request(r: &mut impl BufRead) -> Result<Request, (u16, String)> {
     let mut q = BTreeMap::new();
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        if q.insert(k.to_string(), v.to_string()).is_some() {
+        let (Some(k), Some(v)) = (unescape(k), unescape(v)) else {
+            return Err((400, "the query has a malformed % escape".into()));
+        };
+        if q.insert(k.clone(), v).is_some() {
             return Err((400, format!("the query names {k} twice")));
         }
     }
@@ -385,6 +430,26 @@ fn read_request(r: &mut impl BufRead) -> Result<Request, (u16, String)> {
         headers,
         body,
     })
+}
+
+/// Decode a query part as a browser's `URLSearchParams` writes it: `+` is
+/// a space and `%XX` a byte. `None` for a bad escape or bytes that are not
+/// UTF-8.
+fn unescape(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        match b {
+            b'+' => out.push(b' '),
+            b'%' => {
+                let hi = (bytes.next()? as char).to_digit(16)?;
+                let lo = (bytes.next()? as char).to_digit(16)?;
+                out.push(u8::try_from(hi * 16 + lo).ok()?);
+            }
+            _ => out.push(b),
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Answer one request, or `None` when the drop switch swallows the answer.
@@ -527,17 +592,25 @@ fn write(h: &mut Host, req: &Request) -> Answer {
         );
     }
     // A mutation id already applied: success, and the row as it was left.
-    if let Some(done) = h.applied.get(&mutation) {
+    let twice = h.broken == Broken::ApplyTwice;
+    if let Some(done) = h.applied.get(&mutation)
+        && !twice
+    {
         return row_answer(false, &done.clone());
     }
+    let mut id = id;
     let current = h.rows.get(&collection).and_then(|m| m.get(&id)).cloned();
     if kind == "append" {
         // A store refilled after a new identity has forgotten its mutation
         // ids, but an append row's id is its mutation id.
-        if let Some(row) = current {
-            return row_answer(false, &row);
+        if let Some(row) = &current {
+            if !twice {
+                return row_answer(false, row);
+            }
+            // The broken host stores the repeat as a row of its own.
+            id = format!("{}-again-{}", row.id, h.seq + 1);
         }
-    } else if current.as_ref().map(|r| r.version) != base {
+    } else if h.broken != Broken::IgnoreBase && current.as_ref().map(|r| r.version) != base {
         let mut o = BTreeMap::new();
         o.insert("ok".into(), Value::Bool(false));
         o.insert("conflict".into(), Value::Bool(true));
@@ -552,7 +625,11 @@ fn write(h: &mut Host, req: &Request) -> Answer {
         author_name,
         at,
         fields,
-        version: base.unwrap_or(0) + 1,
+        version: if kind == "state" {
+            current.as_ref().map_or(0, |r| r.version) + 1
+        } else {
+            1
+        },
         seq: h.next_seq(),
     };
     h.kinds.insert(collection.clone(), kind);
@@ -587,15 +664,23 @@ fn changes(h: &Host, req: &Request) -> Answer {
             let Ok(pos) = pos.parse::<i64>() else {
                 return Answer::error(400, "the cursor is malformed");
             };
-            if store != h.store() || pos < 0 || pos > h.seq {
+            if h.broken == Broken::AcceptAnyStore {
+                pos.clamp(0, h.seq)
+            } else if store != h.store() || pos < 0 || pos > h.seq {
                 let mut o = BTreeMap::new();
                 o.insert("ok".into(), Value::Bool(false));
                 o.insert("stale_cursor".into(), Value::Bool(true));
                 o.insert("store".into(), Value::Str(h.store()));
                 return Answer::json(409, &Value::Obj(o));
+            } else {
+                pos
             }
-            pos
         }
+    };
+    let after = if h.broken == Broken::ReadFromStart {
+        0
+    } else {
+        after
     };
     let mut rows: Vec<&Row> = h
         .rows
@@ -623,6 +708,7 @@ fn switches(h: &Host) -> Answer {
     o.insert("store".into(), Value::Str(h.store()));
     o.insert("drop_answers".into(), Value::Int(h.drop_answers));
     o.insert("deliver_twice".into(), Value::Int(h.deliver_twice));
+    o.insert("break".into(), Value::Str(h.broken.name().into()));
     Answer::json(200, &Value::Obj(o))
 }
 
@@ -636,11 +722,16 @@ fn control(h: &mut Host, req: &Request) -> Answer {
     let mut deliver_twice = None;
     let mut change = None;
     let mut new_store = false;
+    let mut broken = None;
     for (k, v) in &o {
         match (k.as_str(), v) {
             ("drop_answers", Value::Int(n @ 0..=1000)) => drop_answers = Some(*n),
             ("deliver_twice", Value::Int(n @ 0..=1000)) => deliver_twice = Some(*n),
             ("new_store", Value::Bool(b)) => new_store = *b,
+            ("break", Value::Str(r)) => match Broken::parse(r) {
+                Some(b) => broken = Some(b),
+                None => return Answer::error(400, &format!("break names no rule: {r}")),
+            },
             ("change", Value::Obj(c)) => {
                 let text = |k: &str| match c.get(k) {
                     Some(Value::Str(s)) if valid_id(s) => Some(s.clone()),
@@ -670,6 +761,9 @@ fn control(h: &mut Host, req: &Request) -> Answer {
     }
     if let Some(n) = deliver_twice {
         h.deliver_twice = n;
+    }
+    if let Some(b) = broken {
+        h.broken = b;
     }
     if let Some((col, id, fields)) = change {
         let seq = h.next_seq();
