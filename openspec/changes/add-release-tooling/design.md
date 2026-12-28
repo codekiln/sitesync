@@ -32,7 +32,7 @@ The first release is `v0.1.0`, set by hand in `Cargo.toml`, since release-plz re
 
 `release-plz.toml` follows clilint's and logseq-gardener's: `git_only = true`, `publish = false`, `git_release_enable = false`, and the same commit parsers for gitmoji titles. Two mise tasks run locally:
 
-- `mise run release:prepare` runs `release-plz release-pr` with `GIT_TOKEN` set from `gh auth token`, which needs the `repo` scope. It opens or updates the pull request `🔖 release: prepare v<version>`. It is an ordinary pull request from the maintainer's account, so CI runs on it, and it merges like any other.
+- `mise run release:prepare` runs `release-plz release-pr` with `GIT_TOKEN` set from `gh auth token`, which needs the `repo` scope. It opens or updates the pull request `🔖 chore(release): prepare v<version> (#11)`. It is an ordinary pull request from the maintainer's account, so CI runs on it, and it merges like any other.
 - `mise run release:tag` fetches `origin` with its tags, refuses unless local `main` matches `origin/main` and the working tree is clean, reads the version from `Cargo.toml`, and, when `v<version>` does not exist, creates an annotated tag on that commit and pushes it with `git push`. A tag pushed with the maintainer's sign-in sends the `push` event that the generated release workflow listens for. GitHub documents only the `create` event for a tag made through its API, so the task pushes with git and leaves tagging out of release-plz.
 
 Alternatives considered:

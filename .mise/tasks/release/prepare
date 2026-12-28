@@ -2,7 +2,7 @@
 #MISE description="Open or update the release pull request from the commits merged since the last release tag"
 # Usage: mise run release:prepare
 # release-plz reads the commit titles since the last v<version> tag and opens
-# the pull request "🔖 release: prepare v<version>" from the maintainer's
+# the pull request "🔖 chore(release): prepare v<version> (#11)" from the maintainer's
 # account, so CI runs on it. See docs/releases.md.
 set -euo pipefail
 
