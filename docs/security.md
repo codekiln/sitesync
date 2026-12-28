@@ -73,6 +73,10 @@ sitesync keeps the SHA-256 of each work order in the person's own folder, `$XDG_
 
 The hash shows that this person's sitesync wrote the order. It cannot stop a program that can write the person's state folder from writing a matching hash. `docs/make-your-own-copy.md` starts the agent with `--add-dir ~/.local/state/sitesync`, so an agent steered by hostile text could forge an order there. Check each call's tool against the operations the adapter uses before you make it; the `sitesync-agent-step` skill refuses any other. A forged order cannot choose which adapter runs, because `resume` refuses an order whose adapters file differs from the one it loaded. Use `--state` with a folder outside the repository to keep work orders out of the checkout; see [Keep the state outside the repository](adapters.md#keep-the-state-outside-the-repository).
 
+### An agent session's own permissions
+
+sitesync checks the calls in a work order, but it cannot limit what else the agent session may do. [Agent permissions](agent-permissions.md) records which Codex settings deny unrelated reads, writes, shell commands, patches and delegation, and what remains unproven. Until that is settled, no schedule runs an agent.
+
 ### A secret in a work order
 
 The ChatGPT adapter reads the Site's environment variables to find its marker. If a saved `get_environment_variables` result shows the value of a secret, the value is already in the work order folder and in the agent's session. The adapter stops, names the folder, and never repeats the value. Then:
