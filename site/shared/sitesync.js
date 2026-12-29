@@ -864,8 +864,10 @@ function shellSettled(worker) {
 // ---------- The local store and outbox, for a page that works offline ----------
 //
 // A page opts in by calling site.openLocal({ account, send }). Pages that do
-// not call it open no database and send nothing. The design is
-// openspec/changes/add-offline-sync-contract/design.md, D3 to D5.
+// not call it open no database and send nothing. A page whose rows name
+// files also passes `upload`, and the outbox sends each file before the row
+// that names it. The design is
+// openspec/changes/add-offline-sync-contract/design.md, D3 to D5 and D9.
 
 /** An id a host accepts for a row: letters, digits, `_` and `-`, at most 64. */
 export const ROW_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -890,13 +892,26 @@ export async function accountKey(account, subtle = globalThis.crypto.subtle) {
 /** The prefix of every database and cache name `site` uses on this origin. */
 export const localPrefix = (site) => `sitesync:${site}:`;
 
+/**
+ * Upload refusals no later attempt can change: the write that names the
+ * file is marked refused instead of being tried again.
+ */
+export const FINAL_UPLOAD_CODES = ["not_granted", "too_large", "not_declared"];
+
+/** A host's reference for an uploaded file: 1 to 256 characters, none of them a control character. */
+export function uploadRef(id) {
+  const s = typeof id === "number" && Number.isFinite(id) ? String(id) : id;
+  return typeof s === "string" && /^[^\u0000-\u001f\u007f]{1,256}$/.test(s) ? s : null;
+}
+
 /** What a sign-out may do with the account's unsent writes; see signOut. */
 export const SIGN_OUT_CHOICES = ["send", "save", "discard"];
 
 /**
  * The file a sign-out saves: JSON naming the site, when it was saved, and
  * each unsent write with its mutation id, collection, row id, base and
- * fields. It names no account.
+ * fields, and the SHA-256 of each file it names. It names no account, and
+ * holds no file's bytes.
  */
 export function unsentFile(site, writes, at) {
   const list = writes.map((w) => ({
@@ -907,6 +922,7 @@ export function unsentFile(site, writes, at) {
     base: w.base ?? null,
     at: w.at,
     fields: plain(w.fields),
+    files: plain(w.files || {}),
     refused: Boolean(w.refused),
   }));
   const day = String(at).slice(0, 10).replace(/[^0-9-]/g, "");
@@ -962,16 +978,29 @@ function idbDone(tx) {
  * write may not have arrived, such as a network failure or an answer that
  * never came; the sender then tries again with the same mutation id.
  *
+ * `upload`, when given, is an upload handle of the shape `site.use("upload")`
+ * gives a page: an object whose `upload(file, { sha256 })` sends one file
+ * and resolves to `{ id }`, the host's reference for it. A write whose
+ * `files` name a file (see add) is sent only after `upload` has resolved
+ * for each of them, with each reference in its field. A failed upload is
+ * tried again like a failed send, and the write waits; an upload refused
+ * with a code in FINAL_UPLOAD_CODES marks the write refused instead. Each
+ * file is held in the database under its SHA-256 until no write in the
+ * outbox names it, and a reference once given is not asked for again.
+ *
  * Only one tab per account sends at a time, under the Web Lock
  * `sitesync:<site>:<account key>:outbox`, and every tab hears of added,
  * confirmed, refused and settled writes on a BroadcastChannel of the same name. The
  * outbox sends when it opens, when the browser comes online, when the tab
  * becomes visible, and when the page calls flush().
  */
-export async function openLocal({ site, schema = 1, account, send, env = {} }) {
+export async function openLocal({ site, schema = 1, account, send, upload = null, env = {} }) {
   if (typeof site !== "string" || site === "") throw new Error("sitesync: openLocal needs the site's name");
   if (typeof account !== "string" || account === "") throw new Error("sitesync: openLocal needs the signed-in account");
   if (typeof send !== "function") throw new Error("sitesync: openLocal needs a send function");
+  if (upload !== null && (!upload || typeof upload.upload !== "function")) {
+    throw new Error("sitesync: openLocal's upload is an upload handle, with an upload(file) function");
+  }
   const e = {
     indexedDB: globalThis.indexedDB,
     locks: globalThis.navigator && globalThis.navigator.locks,
@@ -987,6 +1016,7 @@ export async function openLocal({ site, schema = 1, account, send, env = {} }) {
     document: globalThis.document,
     caches: globalThis.caches,
     save: (file) => saveFile(file, globalThis.document),
+    storage: globalThis.navigator && globalThis.navigator.storage,
     ...env,
   };
   if (!e.indexedDB) throw new Error("sitesync: this browser has no IndexedDB, so the page cannot keep writes offline");
@@ -1002,7 +1032,7 @@ export async function openLocal({ site, schema = 1, account, send, env = {} }) {
     if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
   };
   const db = await idbAsk(open);
-  const local = new LocalStore(db, site, name, key, send, e);
+  const local = new LocalStore(db, site, name, key, send, upload, e);
   await local._checkSchema(schema);
   local._watch();
   local.flush();
@@ -1016,12 +1046,13 @@ function hostRow(row) {
 
 /** One account's local store and outbox; made by openLocal. */
 class LocalStore {
-  constructor(db, site, name, key, send, env) {
+  constructor(db, site, name, key, send, upload, env) {
     this.db = db;
     this.site = site;
     this.name = name;
     this.accountKey = key;
     this._send = send;
+    this._upload = upload;
     this._env = env;
     this._listeners = new Set();
     this._flushing = null;
@@ -1095,14 +1126,24 @@ class LocalStore {
    * Keep one write in the outbox and give it a mutation id. `write` holds
    * `collection`, `kind` ("append" or "state"), `fields`, and for a `state`
    * row its `id` and `base`, the host version the reader saw (null for a new
-   * row). An `append` row's id is its mutation id. Resolves to the kept
-   * entry; call flush() to send it.
+   * row). An `append` row's id is its mutation id.
+   *
+   * `files`, when given, maps a field name to a file (a Blob) the row names
+   * in that field, such as `{ photo: file }`. Each file is held in the
+   * database under its SHA-256, and the field gets the host's reference for
+   * it when the outbox sends the row, after the file. It needs openLocal's
+   * `upload`. A file larger than MAX_UPLOAD_BYTES is refused with
+   * `too_large`, and so is one the browser says it has no room to keep.
+   *
+   * Resolves to the kept entry, whose `files` maps each field to its file's
+   * SHA-256; call flush() to send it.
    */
   async add(write) {
     const w = write || {};
     if (typeof w.collection !== "string" || w.collection === "") throw new Error("sitesync: a write needs its collection");
     if (w.kind !== "append" && w.kind !== "state") throw new Error('sitesync: a write\'s kind is "append" or "state"');
     if (!w.fields || typeof w.fields !== "object" || Array.isArray(w.fields)) throw new Error("sitesync: a write needs its fields");
+    const held = await this._holdFiles(w.files, w.fields);
     const mutation = mutationId(this._env.random);
     const id = w.kind === "append" ? mutation : w.id;
     if (typeof id !== "string" || !ROW_ID.test(id)) throw new Error("sitesync: a state write needs an id a host accepts");
@@ -1115,11 +1156,93 @@ class LocalStore {
       at: typeof w.at === "string" ? w.at : this._env.now(),
       fields: plain(w.fields),
     };
-    const tx = this._tx(["outbox"], "readwrite");
+    if (held.length) entry.files = Object.fromEntries(held.map((f) => [f.field, f.sha256]));
+    const tx = this._tx(["outbox", "uploads"], "readwrite");
+    const uploads = tx.objectStore("uploads");
+    // The file and the write that names it join the database together.
+    for (const f of held) {
+      if (!(await idbAsk(uploads.get(f.sha256)))) uploads.put({ sha256: f.sha256, type: f.type, size: f.size, blob: f.blob, ref: null });
+    }
     entry.order = await idbAsk(tx.objectStore("outbox").add(entry));
     await idbDone(tx);
     this._announce({ type: "added", mutation, collection: entry.collection });
     return entry;
+  }
+
+  /** Check and hash a write's files before its transaction, which cannot wait on them. */
+  async _holdFiles(files, fields) {
+    if (files === undefined || files === null) return [];
+    if (typeof files !== "object" || Array.isArray(files)) throw new Error("sitesync: a write's files map field names to files");
+    const names = Object.keys(files);
+    if (names.length === 0) return [];
+    if (!this._upload) throw new Error("sitesync: a write that names a file needs openLocal's upload handle");
+    const e = this._env;
+    const held = [];
+    let total = 0;
+    for (const field of names) {
+      const file = files[field];
+      if (!/^[a-z][a-z0-9_]{0,63}$/.test(field)) throw new Error(`sitesync: ${field} is not a field name`);
+      if (Object.prototype.hasOwnProperty.call(fields, field)) throw new Error(`sitesync: ${field} is both a field and a file`);
+      if (!file || typeof file.arrayBuffer !== "function" || typeof file.size !== "number") throw new Error(`sitesync: the file for ${field} is not a file`);
+      if (file.size === 0) throw new Error(`sitesync: the file for ${field} is empty`);
+      if (file.size > MAX_UPLOAD_BYTES) throw new SitesyncError("too_large");
+      const bytes = await file.arrayBuffer();
+      const sha256 = hex(new Uint8Array(await e.subtle.digest("SHA-256", bytes)));
+      const type = typeof file.type === "string" ? file.type : "";
+      held.push({ field, sha256, type, size: bytes.byteLength, blob: new Blob([bytes], { type }) });
+      total += bytes.byteLength;
+    }
+    // Files take most of the quota: refuse, with the reason, rather than fail later.
+    if (e.storage && typeof e.storage.estimate === "function") {
+      const { quota, usage } = await e.storage.estimate();
+      if (Number.isFinite(quota) && Number.isFinite(usage) && quota - usage < total) throw new SitesyncError("too_large");
+    }
+    return held;
+  }
+
+  /** The files `entry` names that no other write in `left` names; theirs are kept. */
+  static _unshared(entry, left) {
+    const named = new Set(left.filter((w) => w.order !== entry.order).flatMap((w) => Object.values(w.files || {})));
+    return Object.values(entry.files || {}).filter((sha) => !named.has(sha));
+  }
+
+  /**
+   * The write's fields with each file's host reference, uploading each file
+   * that has none yet. Resolves to `{ fields }`, or to `{ refused }` with the
+   * answer to keep when an upload was refused for good or the file is gone.
+   * Throws when an upload may be tried again.
+   */
+  async _withUploads(entry) {
+    const fields = { ...entry.fields };
+    for (const [field, sha256] of Object.entries(entry.files || {})) {
+      const rec = await idbAsk(this._tx(["uploads"]).objectStore("uploads").get(sha256));
+      // Never send a row naming a file the outbox no longer holds.
+      if (!rec) return { refused: { ok: false, upload: "missing", field, sha256 } };
+      let ref = rec.ref;
+      if (!ref) {
+        const file = typeof File === "function" ? new File([rec.blob], sha256, { type: rec.type }) : rec.blob;
+        let answer;
+        try {
+          answer = await this._upload.upload(file, { sha256 });
+        } catch (err) {
+          const code = err instanceof SitesyncError ? err.code : null;
+          if (FINAL_UPLOAD_CODES.includes(code)) return { refused: { ok: false, upload: code, field, sha256 } };
+          throw err;
+        }
+        ref = uploadRef(answer && answer.id);
+        // An answer with no reference may not have stored the file: try again.
+        if (!ref) throw new Error(`sitesync: the host's answer for ${field} names no file`);
+        if (this.closed) throw new Error("sitesync: this account's local store is closed");
+        const tx = this._tx(["uploads"], "readwrite");
+        const store = tx.objectStore("uploads");
+        const now = await idbAsk(store.get(sha256));
+        if (now) store.put({ ...now, ref });
+        await idbDone(tx);
+        this._announce({ type: "uploaded", sha256, field, ref });
+      }
+      fields[field] = ref;
+    }
+    return { fields };
   }
 
   /** Every write in the outbox, oldest first, including refused ones (each has `refused`). */
@@ -1142,8 +1265,12 @@ class LocalStore {
    * reader's own change as a conflict.
    */
   async _confirm(entry, answerRow) {
-    const tx = this._tx(["outbox", "rows"], "readwrite");
+    const tx = this._tx(["outbox", "rows", "uploads"], "readwrite");
     const outbox = tx.objectStore("outbox");
+    // The host holds the files now; keep only those another write still names.
+    if (entry.files) {
+      for (const sha of LocalStore._unshared(entry, await idbAsk(outbox.getAll()))) tx.objectStore("uploads").delete(sha);
+    }
     outbox.delete(entry.order);
     const row = hostRow(answerRow);
     if (row) {
@@ -1185,12 +1312,16 @@ class LocalStore {
    */
   async resolve(mutation, choice) {
     if (choice !== "mine" && choice !== "discard") throw new Error('sitesync: a refused write is settled with "mine" or "discard"');
-    const tx = this._tx(["outbox"], "readwrite");
+    const tx = this._tx(["outbox", "uploads"], "readwrite");
     const outbox = tx.objectStore("outbox");
-    const entry = (await idbAsk(outbox.getAll())).find((w) => w.refused && w.mutation === mutation);
+    const all = await idbAsk(outbox.getAll());
+    const entry = all.find((w) => w.refused && w.mutation === mutation);
     let again = null;
     if (entry) {
       outbox.delete(entry.order);
+      if (choice === "discard" && entry.files) {
+        for (const sha of LocalStore._unshared(entry, all)) tx.objectStore("uploads").delete(sha);
+      }
       if (choice === "mine") {
         const row = hostRow(entry.refused.row);
         const next = mutationId(this._env.random);
@@ -1203,6 +1334,7 @@ class LocalStore {
           at: this._env.now(),
           fields: entry.fields,
         };
+        if (entry.files) again.files = entry.files;
         again.order = await idbAsk(outbox.add(again));
       }
     }
@@ -1315,21 +1447,30 @@ class LocalStore {
       // Read the outbox again under the lock: another tab may have sent it.
       const entry = await this._next();
       if (!entry) return;
-      const write = {
-        collection: entry.collection,
-        kind: entry.kind,
-        mutation: entry.mutation,
-        id: entry.id,
-        base: entry.base,
-        at: entry.at,
-        fields: entry.fields,
-      };
       let answer;
       try {
-        answer = await this._send(write);
+        // Each file the row names goes first; the row waits until the host holds them all.
+        const ready = await this._withUploads(entry);
+        if (ready.refused) {
+          if (this.closed) return;
+          this._attempt = 0;
+          await this._refuse(entry, ready.refused);
+          this._announce({ type: "refused", mutation: entry.mutation, collection: entry.collection, answer: ready.refused });
+          continue;
+        }
+        answer = await this._send({
+          collection: entry.collection,
+          kind: entry.kind,
+          mutation: entry.mutation,
+          id: entry.id,
+          base: entry.base,
+          at: entry.at,
+          fields: ready.fields,
+        });
       } catch {
-        // The write may or may not have arrived. Try again with the same
-        // mutation id: soon while there are retries left, later after that.
+        // The write or one of its files may or may not have arrived. Try
+        // again with the same mutation id and the same SHA-256: soon while
+        // there are retries left, later after that.
         const ms = RETRY_MS[this._attempt];
         this._attempt++;
         if (ms !== undefined && e.online()) {

@@ -781,3 +781,53 @@ fn an_upload_without_an_author_a_hash_or_bytes_is_refused() {
     assert_eq!(s, 400);
     assert!(stored(&h).is_empty());
 }
+
+#[test]
+fn the_fail_uploads_switch_stores_nothing_until_a_later_delivery() {
+    let h = start(&[]);
+    control(&h, r#"{"fail_uploads":1}"#);
+    let (s, _) = upload(&h, FAKE_SHA, "made-up photo bytes");
+    assert_eq!(s, 503);
+    assert!(stored(&h).is_empty(), "a failed upload stored the file");
+    assert_eq!(int(&control(&h, "{}"), "fail_uploads"), 0);
+    let (s, v) = upload(&h, FAKE_SHA, "made-up photo bytes");
+    assert_eq!(s, 200);
+    assert_eq!(field(&v, "applied"), &Value::Bool(true));
+    assert_eq!(int(&stored(&h)[0], "deliveries"), 1);
+}
+
+#[test]
+fn the_drop_upload_answers_switch_stores_the_file_but_sends_no_answer() {
+    let h = start(&[]);
+    control(&h, r#"{"drop_upload_answers":1}"#);
+    let path = format!("/api/upload?sha256={FAKE_SHA}");
+    let (s, _) = call(
+        &h,
+        "POST",
+        &path,
+        &[("x-fake-author", "u_fake0001")],
+        "made-up photo bytes",
+    );
+    assert_eq!(s, 0, "the answer should have been dropped");
+    assert_eq!(stored(&h).len(), 1);
+    // The page sends the file again: the same reference, no second copy.
+    let (s, v) = upload(&h, FAKE_SHA, "made-up photo bytes");
+    assert_eq!(s, 200);
+    assert_eq!(field(&v, "applied"), &Value::Bool(false));
+    assert_eq!(text(&v, "ref"), format!("fake-upload-{}", &FAKE_SHA[..32]));
+    let up = stored(&h);
+    assert_eq!(up.len(), 1);
+    assert_eq!(int(&up[0], "deliveries"), 2);
+    assert_eq!(int(&control(&h, "{}"), "drop_upload_answers"), 0);
+}
+
+#[test]
+fn the_upload_switches_leave_writes_alone() {
+    let h = start(&[]);
+    control(&h, r#"{"fail_uploads":1,"drop_upload_answers":1}"#);
+    let (s, _) = write(&h, &message("m-fake-1", "No file here."));
+    assert_eq!(s, 200);
+    let sw = control(&h, "{}");
+    assert_eq!(int(&sw, "fail_uploads"), 1);
+    assert_eq!(int(&sw, "drop_upload_answers"), 1);
+}

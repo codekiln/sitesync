@@ -30,6 +30,11 @@
 // out. With unsent writes the page sets "sign-out-offer" and shows
 // `#unsent-offer` with `button[data-offer="send"]` and
 // `button[data-offer="save"]`; it ends in "signed-out".
+//
+// What the photo case reads: a file picked in `#photo` goes with the
+// message as its `photo`. The outbox holds the file, sends it to the fake
+// host's `/api/upload` before the row, and the row's `photo` field holds
+// the host's reference.
 import { openSite, el } from "./shared/sitesync.js";
 
 const $ = (id) => document.getElementById(id);
@@ -91,6 +96,26 @@ async function sendWrite(body) {
   if (r.status >= 500) throw new Error(`write ${body.collection}: ${r.status}`);
   return answer;
 }
+
+/**
+ * The fake host's upload handle, of the shape `site.use("upload")` gives a
+ * page on a host with an upload feature: `upload(file)` resolves to
+ * `{ id }`, the host's reference for the file. The outbox passes the
+ * file's SHA-256, which the fake host files it under. It throws when the
+ * host did not take the file, so the outbox tries again.
+ */
+const fakeHostUpload = {
+  async upload(file, { sha256 } = {}) {
+    const r = await fetch(`/api/upload?${new URLSearchParams({ sha256 })}`, {
+      method: "POST",
+      headers: { "content-type": file.type || "application/octet-stream", "x-fake-author": account() },
+      body: file,
+    });
+    const b = await r.json().catch(() => null);
+    if (!r.ok || !b || !b.ok) throw new Error(`upload: ${r.status}`);
+    return { id: b.ref, size: b.size, type: file.type || "" };
+  },
+};
 
 let site;
 let local; // the signed-in account's local store and outbox
@@ -165,7 +190,7 @@ async function show() {
 /** Open the signed-in account's outbox, and show what other tabs add or send. */
 async function openOutbox() {
   if (local) local.close();
-  local = await site.openLocal({ account: account(), send: sendWrite });
+  local = await site.openLocal({ account: account(), send: sendWrite, upload: fakeHostUpload });
   // A confirmed write's host row is already in the local store.
   local.subscribe((ev) => {
     if (ev.type !== "signed-out") return show();
@@ -266,13 +291,16 @@ async function main() {
     e.preventDefault();
     if (!local) return status("signed-out");
     status("sending");
+    const photo = $("photo").files[0];
     const entry = await local.add({
       collection: "messages",
       kind: "append",
       at: new Date().toISOString(),
       fields: { channel: $("channel").value, text: $("text").value },
+      files: photo ? { photo } : undefined,
     });
     $("text").value = "";
+    $("photo").value = "";
     await show();
     if (navigator.onLine) await local.flush();
     const waiting = (await local.list()).some((w) => w.mutation === entry.mutation);

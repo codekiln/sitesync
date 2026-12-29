@@ -49,6 +49,10 @@
 //!   connection without an answer.
 //! - `{"deliver_twice": N}`: handle each of the next N writes twice, as a
 //!   network that repeats a request, and answer the second handling.
+//! - `{"fail_uploads": N}`: answer each of the next N uploads with status
+//!   503 and store nothing, as a host that could not take the file.
+//! - `{"drop_upload_answers": N}`: store each of the next N uploads, then
+//!   close the connection without an answer, as a network that lost it.
 //! - `{"change": {"collection", "id", "fields"}}`: change a row behind every
 //!   page's back, as another device would, which moves its version and its
 //!   place in the sequence.
@@ -200,6 +204,8 @@ struct Host {
     uploads: BTreeMap<String, Upload>,
     drop_answers: i64,
     deliver_twice: i64,
+    fail_uploads: i64,
+    drop_upload_answers: i64,
     /// The rule the host breaks on purpose, if any.
     broken: Broken,
     rows_dir: Option<PathBuf>,
@@ -348,6 +354,7 @@ fn write_answer(stream: &mut TcpStream, a: &Answer) -> std::io::Result<()> {
         411 => "Length Required",
         413 => "Content Too Large",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "Error",
     };
     let head = format!(
@@ -494,7 +501,18 @@ fn route(req: &Request, host: &Mutex<Host>, site: Option<&Path>) -> Option<Answe
             }
             a
         }
-        ("POST", "/api/upload") => upload(&mut h, req),
+        ("POST", "/api/upload") => {
+            if h.fail_uploads > 0 {
+                h.fail_uploads -= 1;
+                return Some(Answer::error(503, "the host could not take the file"));
+            }
+            let a = upload(&mut h, req);
+            if h.drop_upload_answers > 0 && a.status == 200 {
+                h.drop_upload_answers -= 1;
+                return None;
+            }
+            a
+        }
         ("GET", "/api/uploads") => uploads(&h),
         ("GET", "/api/changes") => changes(&h, req),
         ("GET", "/api/store") => {
@@ -791,6 +809,11 @@ fn switches(h: &Host) -> Answer {
     o.insert("store".into(), Value::Str(h.store()));
     o.insert("drop_answers".into(), Value::Int(h.drop_answers));
     o.insert("deliver_twice".into(), Value::Int(h.deliver_twice));
+    o.insert("fail_uploads".into(), Value::Int(h.fail_uploads));
+    o.insert(
+        "drop_upload_answers".into(),
+        Value::Int(h.drop_upload_answers),
+    );
     o.insert("break".into(), Value::Str(h.broken.name().into()));
     Answer::json(200, &Value::Obj(o))
 }
@@ -803,6 +826,8 @@ fn control(h: &mut Host, req: &Request) -> Answer {
     // Check every switch before setting any, so a bad call changes nothing.
     let mut drop_answers = None;
     let mut deliver_twice = None;
+    let mut fail_uploads = None;
+    let mut drop_upload_answers = None;
     let mut change = None;
     let mut new_store = false;
     let mut broken = None;
@@ -810,6 +835,8 @@ fn control(h: &mut Host, req: &Request) -> Answer {
         match (k.as_str(), v) {
             ("drop_answers", Value::Int(n @ 0..=1000)) => drop_answers = Some(*n),
             ("deliver_twice", Value::Int(n @ 0..=1000)) => deliver_twice = Some(*n),
+            ("fail_uploads", Value::Int(n @ 0..=1000)) => fail_uploads = Some(*n),
+            ("drop_upload_answers", Value::Int(n @ 0..=1000)) => drop_upload_answers = Some(*n),
             ("new_store", Value::Bool(b)) => new_store = *b,
             ("break", Value::Str(r)) => match Broken::parse(r) {
                 Some(b) => broken = Some(b),
@@ -844,6 +871,12 @@ fn control(h: &mut Host, req: &Request) -> Answer {
     }
     if let Some(n) = deliver_twice {
         h.deliver_twice = n;
+    }
+    if let Some(n) = fail_uploads {
+        h.fail_uploads = n;
+    }
+    if let Some(n) = drop_upload_answers {
+        h.drop_upload_answers = n;
     }
     if let Some(b) = broken {
         h.broken = b;
