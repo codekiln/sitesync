@@ -71,6 +71,42 @@ async function main() {
     if (after.length !== 2 || after[1].fields.text !== later) fail(`the host's messages after the network returned: ${JSON.stringify(after)}`);
     console.log("ok  the page opened offline from what it saved, kept a message written offline, and sent it when the network returned");
 
+    // 6. Two changes to one setting while offline: the second was made
+    // against the version the first replaces, and must not be refused as a
+    // conflict with the reader's own change.
+    const lobby = async () => (await host.all("settings")).rows.find((r) => r.id === "settings-git-lobby");
+    const v1 = (await lobby()).version;
+    await away.offline();
+    for (const value of ["none", "all"]) {
+      await away.setNotify(value);
+      await away.until(`document.body.dataset.state === "unsent"`, `the setting ${value} to wait for the network`);
+    }
+    await away.online();
+    await away.until(`["saved", "conflict"].includes(document.body.dataset.state)`, "the two changes to be sent");
+    const twice = await lobby();
+    if ((await away.state()) !== "saved" || twice.fields.notify !== "all" || twice.version !== v1 + 2) {
+      fail(`two offline changes to one setting ended ${await away.state()}, with the host holding ${JSON.stringify(twice)}`);
+    }
+    console.log("ok  two changes to one setting made offline both reached the host, the second against the first's version");
+
+    // 7. A conflict the reader settles by taking the host's value: nothing
+    // more is sent, and the page shows the host's value.
+    await away.offline();
+    await away.setNotify("mentions");
+    await away.until(`document.body.dataset.state === "unsent"`, "the setting to wait for the network");
+    await host.control({ change: { collection: "settings", id: "settings-git-lobby", fields: { channel: "git:lobby", notify: "none" } } });
+    const other = await lobby();
+    await away.online();
+    await away.until(`document.body.dataset.state === "conflict"`, "the host to refuse the change");
+    await away.eval(`document.querySelector('#conflict button[data-choose="discard"]').click()`);
+    await away.until(`document.body.dataset.state === "saved"`, "the reader's version to be discarded");
+    const left = await away.eval(`({ box: document.getElementById("conflict").childElementCount, notify: document.getElementById("notify").value })`);
+    const kept2 = await lobby();
+    if (left.box !== 0 || left.notify !== "none" || kept2.version !== other.version || kept2.fields.notify !== "none") {
+      fail(`after discarding, the page shows ${JSON.stringify(left)} and the host holds ${JSON.stringify(kept2)}`);
+    }
+    console.log("ok  discarding a refused setting sent nothing more and showed the host's value");
+
     console.log("browser smoke: ok");
   } finally {
     // Wait for each program to exit, so Chrome has stopped writing its profile.

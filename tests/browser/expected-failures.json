@@ -1,6 +1,5 @@
 {
   "local.mjs": {
-    "Conflict recovery": "A refused write is shown, never dropped",
     "Sign-out with unsent writes": "Local data belongs to one account",
     "Another account signs in": "Local data belongs to one account",
     "Two sites on one origin": "Local data belongs to one account",

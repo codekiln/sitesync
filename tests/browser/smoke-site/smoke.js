@@ -5,16 +5,24 @@
 // reader writes goes into that store's outbox, which sends it to the fake
 // host. The page reads the host's rows after the stored cursor with the
 // store's catchUp, so a reopened tab presents its old cursor and an offline
-// tab shows what it read last. It keeps the signed-in account per tab, and
-// one unsent setting in memory, sent when the network returns. The conflict
-// view, sign-out and the app shell come with tasks 4.1, 4.3 and 4.4 of
-// openspec/changes/add-offline-sync-contract.
+// tab shows what it read last. A channel setting is a `state` row that goes
+// through the same outbox, against the host version the page last read; a
+// setting the host refuses stays in the outbox and shows in the conflict
+// view, where the reader keeps their own or the host's. The page keeps the
+// signed-in account per tab. Sign-out and the app shell come with tasks 4.1
+// and 4.4 of openspec/changes/add-offline-sync-contract.
 //
 // What the outbox cases (tests/browser/outbox.mjs) read from the page: after
 // a write, `data-state` on the body is "sent" when the host confirmed it, or
 // "unsent" when the outbox kept it to send later. A message in the outbox
 // shows as `#messages li[data-from="outbox"]` whose `data-id` is its
 // mutation id; once sent it shows as a host row with that id.
+//
+// What the conflict cases read: after a setting, `data-state` is "saved",
+// "unsent" or "conflict". The conflict view, `#conflict`, holds the host's
+// value in `data-host` and the reader's in `data-mine`, and offers
+// `button[data-choose="mine"]` and `button[data-choose="discard"]`; choosing
+// ends in "saved" once the host holds the result.
 import { openSite, el } from "./shared/sitesync.js";
 
 const $ = (id) => document.getElementById(id);
@@ -72,23 +80,11 @@ async function sendWrite(body) {
   return answer;
 }
 
-async function write(body) {
-  const sent = { at: new Date().toISOString(), ...body };
-  const r = await fetch("/api/write", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-fake-author": account() },
-    body: JSON.stringify(sent),
-  });
-  const answer = await r.json();
-  smoke.writes.push({ body: sent, status: r.status, answer });
-  return { status: r.status, answer };
-}
-
 let site;
 let local; // the signed-in account's local store and outbox
 let unsent = []; // the outbox's messages, as last read
+let settingsOut = []; // the outbox's settings, refused ones included, as last read
 let fromHost = { messages: [], settings: [] }; // the host rows the local store holds, as last read
-let pending = null; // one setting written while offline, sent when the network returns
 
 const hostRows = (c) => [...fromHost[c]].sort((a, b) => a.seq - b.seq);
 const settingsId = (channel) => `settings-${channel.replace(/[^A-Za-z0-9_-]/g, "-")}`;
@@ -109,15 +105,40 @@ function render() {
   $("messages").replaceChildren(
     ...all.map((m) => el("li", { "data-id": m.id, "data-from": m.from }, `${m.channel} ${m.text}`)),
   );
-  if (!pending) {
-    const s = fromHost.settings.find((r) => r.id === settingsId($("channel").value));
-    $("notify").value = s ? s.fields.notify : "all";
+  // The chosen channel's setting: the reader's unsent change, or the host's row.
+  const id = settingsId($("channel").value);
+  const mine = settingsOut.filter((w) => w.id === id && !w.refused).at(-1);
+  const theirs = fromHost.settings.find((r) => r.id === id);
+  $("notify").value = mine ? mine.fields.notify : theirs ? theirs.fields.notify : "all";
+  renderConflict();
+}
+
+/** Show the first refused setting beside the host's row, with a choice. */
+function renderConflict() {
+  const box = $("conflict");
+  const c = settingsOut.find((w) => w.refused);
+  if (!c) {
+    box.replaceChildren();
+    for (const k of ["host", "mine", "mutation"]) delete box.dataset[k];
+    return;
   }
+  const host = c.refused.row ? c.refused.row.fields.notify : "";
+  box.dataset.host = host;
+  box.dataset.mine = c.fields.notify;
+  box.dataset.mutation = c.mutation;
+  box.replaceChildren(
+    `${c.fields.channel}: you chose ${c.fields.notify}, but it was changed to ${host || "nothing"} elsewhere. `,
+    el("button", { type: "button", "data-choose": "mine" }, `Keep ${c.fields.notify}`),
+    " ",
+    el("button", { type: "button", "data-choose": "discard" }, `Use ${host || "the other"}`),
+  );
 }
 
 /** Read the outbox and the host rows again from the local store, and show them. */
 async function show() {
-  unsent = (await local.list()).filter((w) => w.collection === "messages");
+  const out = await local.list();
+  unsent = out.filter((w) => w.collection === "messages");
+  settingsOut = out.filter((w) => w.collection === "settings");
   fromHost = { messages: await local.rows("messages"), settings: await local.rows("settings") };
   render();
 }
@@ -136,22 +157,18 @@ async function refresh() {
   await show();
 }
 
-/** Send the setting; a refusal shows the host's row beside the reader's. */
-async function sendSetting(setting) {
-  const { status: code, answer } = await write(setting);
-  if (code === 409 && answer.conflict) {
-    $("conflict").textContent = `yours: ${setting.fields.notify}; the host's: ${answer.row ? answer.row.fields.notify : "none"}`;
-    $("conflict").dataset.host = answer.row ? answer.row.fields.notify : "";
-    $("conflict").dataset.mine = setting.fields.notify;
-    pending = null;
-    await refresh();
-    status("conflict");
-    return;
-  }
-  if (!answer.ok) throw new Error(`write settings: ${code}`);
-  pending = null;
-  await refresh();
-  status("saved");
+/**
+ * Send the outbox and say what became of the settings with these mutation
+ * ids: "conflict" when the host refused one, "unsent" when one still waits,
+ * and "saved" when the host holds them all.
+ */
+async function settle(mutations) {
+  await local.flush();
+  const left = (await local.list()).filter((w) => mutations.includes(w.mutation));
+  if (left.length === 0 || left.some((w) => w.refused)) await refresh();
+  else await show();
+  if (left.some((w) => w.refused)) return "conflict";
+  return left.length ? "unsent" : "saved";
 }
 
 async function main() {
@@ -196,30 +213,49 @@ async function main() {
   $("notify").addEventListener("change", async () => {
     const channel = $("channel").value;
     const seen = fromHost.settings.find((r) => r.id === settingsId(channel));
-    const setting = {
+    const entry = await local.add({
       collection: "settings",
       kind: "state",
-      mutation: crypto.randomUUID(),
       id: settingsId(channel),
       base: seen ? seen.version : null,
+      at: new Date().toISOString(),
       fields: { channel, notify: $("notify").value },
-    };
+    });
+    await show();
     if (!navigator.onLine) {
-      pending = setting;
       status("unsent");
       return;
     }
     status("saving");
-    await sendSetting(setting);
+    status(await settle([entry.mutation]));
+  });
+
+  $("conflict").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-choose]");
+    const mutation = $("conflict").dataset.mutation;
+    if (!b || !mutation) return;
+    status("saving");
+    const again = await local.resolve(mutation, b.dataset.choose);
+    if (!again) {
+      // Discarded, or another tab settled it first.
+      await show();
+      status("saved");
+      return;
+    }
+    await show();
+    status(navigator.onLine ? await settle([again.mutation]) : "unsent");
   });
 
   window.addEventListener("offline", () => status("offline"));
   window.addEventListener("online", async () => {
     status("reconnecting");
-    if (pending) return sendSetting(pending);
+    const waiting = settingsOut.filter((w) => !w.refused).map((w) => w.mutation);
+    if (waiting.length) {
+      status(await settle(waiting));
+      return;
+    }
     await local.flush();
     await refresh();
-    await show();
     status("caught-up");
   });
 

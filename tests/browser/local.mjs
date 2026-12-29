@@ -11,7 +11,8 @@
 // against a new fake host that keeps the contract and a new browser profile.
 // A check that fails names the spec requirement it checks.
 //
-// Tasks 4.1, 4.3 and 4.4 add what these cases need, so they fail today.
+// Tasks 4.1 and 4.4 add what the account, upload and app-shell cases need,
+// so they fail today; task 4.3 made "Conflict recovery" pass.
 // xfail.mjs runs them and holds each to expected-failures.json: every
 // listed case must fail on the requirement its entry names, and every other
 // case must pass. The task that makes a case pass deletes its entry.
@@ -139,7 +140,8 @@ const CASES = [
       needs(REFUSED_SHOWN, kept, "after the tab was reopened the page no longer holds the reader's refused version");
 
       await reopened.eval(`document.querySelector('#conflict button[data-choose="mine"]').click()`);
-      await reopened.until(`document.body.dataset.state === "saved"`, "the reader's version to be saved");
+      await reopened.until(`["saved", "conflict"].includes(document.body.dataset.state)`, "the host to answer the reader's version");
+      needs(REFUSED_SHOWN, (await reopened.state()) === "saved", "the host refused the reader's version again: it was not sent against the phone's version");
       const last = (await reopened.sentWrites()).filter((w) => w.body.collection === "settings").at(-1);
       needs(REFUSED_SHOWN, last?.body.base === phone.version, `the new write named version ${last?.body.base}, not the phone's ${phone.version}`);
       const after = (await host.all("settings")).rows.find((r) => r.id === id);
