@@ -7,7 +7,7 @@ sitesync is building offline support in steps. Today a page can open with no net
 | | GitHub Pages | ChatGPT Site | Claude artifact |
 | --- | --- | --- | --- |
 | Open the app with no network | Yes, by the service worker specification, and the app shell passes the local test; not yet tried on a live Pages site. | Unknown. | Unknown, and unlikely: the artifact runs inside claude.ai, so it cannot be installed as an app. |
-| Queue a reader's writes offline | Only as an issue form to open later, because Pages stores no rows. | Yes, once the Site's own server code keeps the write contract below. | Partly: a repeated write is harmless, but two devices of one reader can overwrite each other's changed rows. |
+| Queue a reader's writes offline | Only as an issue form to open later, because Pages stores no rows. | Yes, once the Site's own server code keeps the write contract below. [The offline write and read routes](adapters.md#the-offline-write-and-read-routes) describes that code and a sample, checked only on this machine. | Partly: a repeated write is harmless, but two devices of one reader can overwrite each other's changed rows. |
 | Install as an app | Yes. | Unknown. | No. |
 
 "Unknown" means no public document or test in this repository settles it. The design lists the check that would settle each one.

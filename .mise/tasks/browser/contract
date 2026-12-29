@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-#MISE description="Run the offline-sync cases the host's contract decides in headless Chrome, against sitesync-fake-sync-host kept and broken"
+#MISE description="Run the offline-sync cases the host's contract decides in headless Chrome, against sitesync-fake-sync-host and the sample ChatGPT Site Worker route, each kept and broken"
 #MISE depends=["build:programs"]
 set -euo pipefail
-# Each case passes against a fake host that keeps the contract and must fail
-# against one told to break the rule the case checks. Like browser:smoke, it
-# needs an installed Chrome or Chromium (SITESYNC_CHROME names another) and
-# no JavaScript package, and opens no connection beyond localhost.
+# Each case passes against a host that keeps the contract and must fail
+# against one told to break the rule the case checks. The hosts are the
+# fake host and tests/browser/sample-worker/sync.mjs, run by its serve.mjs.
+# Like browser:smoke, it needs an installed Chrome or Chromium
+# (SITESYNC_CHROME names another) and no JavaScript package, and opens no
+# connection beyond localhost.
 node tests/browser/contract.mjs

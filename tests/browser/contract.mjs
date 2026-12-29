@@ -5,13 +5,17 @@
 //
 //   node tests/browser/contract.mjs
 //
-// `mise run browser:contract` builds the binaries first. Each case runs
-// twice, each time against a new fake host and a new browser profile:
-// once against a host that keeps the contract, where it must pass, and
-// once against a host told to break the one rule the case checks, where it
-// must fail on that rule. The second run shows the case can catch a host
-// that does not keep its rule. driver.mjs says how the run stays on this
-// machine. Every account, message and setting is made up.
+// `mise run browser:contract` builds the binaries first. The cases run
+// against two hosts: sitesync-fake-sync-host, and the sample ChatGPT Site
+// Worker route in tests/browser/sample-worker/, run on this machine by its
+// serve.mjs. Against each host, each case runs twice, each time against a
+// new host and a new browser profile: once against a host that keeps the
+// contract, where it must pass, and once against a host told to break the
+// one rule the case checks, where it must fail on that rule. The second run
+// shows the case can catch a host that does not keep its rule; for the
+// sample route, the break is a change to the route's own code. driver.mjs
+// says how the run stays on this machine. Every account, message and
+// setting is made up.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { Browser, Host, copySite, fail, gitSite, lines, pullThroughFakeAdapter, removeScratch, scratch } from "./driver.mjs";
@@ -32,6 +36,10 @@ function keeps(rule, ok, msg) {
 const savedCursor = (tab, collection) => tab.eval(`window.smoke.cursor(${JSON.stringify(collection)})`);
 const hostMessagesShown = (tab) =>
   tab.eval(`[...document.querySelectorAll('#messages li[data-from="host"]')].map((l) => l.dataset.id)`);
+
+// The hosts the cases run against, as Host.start names them.
+const HOSTS = ["fake", "sample-worker"];
+const HOST_NAMES = { fake: "sitesync-fake-sync-host", "sample-worker": "the sample ChatGPT Site Worker route" };
 
 const CASES = [
   {
@@ -60,6 +68,8 @@ const CASES = [
       const held = (await host.all("messages")).rows;
       keeps("apply_twice", held.length === 1, `the host holds ${held.length} rows for one mutation id`);
       keeps("apply_twice", again.answer.row.id === held[0].id, "the second answer names another row");
+      const same = (a, b) => a.version === b.version && a.seq === b.seq && JSON.stringify(a.fields) === JSON.stringify(b.fields);
+      keeps("apply_twice", same(again.answer.row, sent.answer.row) && same(held[0], sent.answer.row), "the second delivery changed the row the first left");
 
       const out = pullThroughFakeAdapter(dir, git, join(dir, "rows"), "messages");
       const added = lines(gitFile).length - before;
@@ -112,7 +122,8 @@ const CASES = [
       await tab.post("A made-up message in the old store.");
       await tab.post("A second made-up message in the old store.");
       const old = await savedCursor(tab, "messages");
-      if (!old.startsWith("fake-store-1:")) fail(`the saved cursor ${old}`);
+      const storeOf = (cursor) => cursor.slice(0, cursor.lastIndexOf(":"));
+      if (!storeOf(old)) fail(`the saved cursor ${old} names no store`);
       await tab.close();
 
       // The copy is published again to a new store, refilled with the same rows.
@@ -123,7 +134,7 @@ const CASES = [
       const reread = await reopened.eval(`window.smoke.reread.filter((r) => r.collection === "messages")`);
       keeps("accept_any_store", reread.length === 1 && reread[0].cursor === old, `the host did not refuse the cursor ${old}`);
       const now = await savedCursor(reopened, "messages");
-      keeps("accept_any_store", now.startsWith("fake-store-2:"), `the cursor after reopening is ${now}`);
+      keeps("accept_any_store", storeOf(now) && storeOf(now) !== storeOf(old), `the cursor after reopening is ${now}`);
       const shown = await hostMessagesShown(reopened);
       const held = (await host.all("messages")).rows.map((r) => r.id);
       if (JSON.stringify(shown) !== JSON.stringify(held)) fail(`the page shows ${JSON.stringify(shown)}, the host holds ${JSON.stringify(held)}`);
@@ -169,32 +180,35 @@ async function main() {
   try {
     browser = await Browser.start(top);
     console.log(`browser ${browser.product}`);
-    for (const c of CASES) {
-      for (const broken of [false, true]) {
-        const dir = join(top, `${c.rule}-${broken ? "broken" : "kept"}`);
-        mkdirSync(dir);
-        const host = await Host.start(copySite(join(dir, "site")), c.hostArgs ? c.hostArgs(dir) : []);
-        const profile = await browser.profile();
-        try {
-          if (broken) await host.control({ break: c.rule });
-          let said;
-          let err;
+    for (const kind of HOSTS) {
+      console.log(`host ${HOST_NAMES[kind]}`);
+      for (const c of CASES) {
+        for (const broken of [false, true]) {
+          const dir = join(top, `${kind}-${c.rule}-${broken ? "broken" : "kept"}`);
+          mkdirSync(dir);
+          const host = await Host.start(copySite(join(dir, "site")), c.hostArgs ? c.hostArgs(dir) : [], kind);
+          const profile = await browser.profile();
           try {
-            said = await c.run({ host, profile, dir });
+            if (broken) await host.control({ break: c.rule });
+            let said;
+            let err;
+            try {
+              said = await c.run({ host, profile, dir });
+            } catch (e) {
+              err = e;
+            }
+            if (!broken && err) throw err;
+            if (!broken) console.log(`ok  ${c.name}: ${said}`);
+            else if (err instanceof RuleBroken && err.rule === c.rule) console.log(`ok  ${c.name} fails against a host that breaks ${c.rule}: ${err.message}`);
+            else if (err) throw new Error(`against a host that breaks ${c.rule} it failed for another reason: ${err.message}`);
+            else throw new Error(`it passed against a host that breaks ${c.rule}`);
           } catch (e) {
-            err = e;
+            failed++;
+            console.error(`FAIL ${c.name} (${HOST_NAMES[kind]}): ${e.message}`);
+          } finally {
+            await profile.close().catch(() => {});
+            await host.stop();
           }
-          if (!broken && err) throw err;
-          if (!broken) console.log(`ok  ${c.name}: ${said}`);
-          else if (err instanceof RuleBroken && err.rule === c.rule) console.log(`ok  ${c.name} fails against a host that breaks ${c.rule}: ${err.message}`);
-          else if (err) throw new Error(`against a host that breaks ${c.rule} it failed for another reason: ${err.message}`);
-          else throw new Error(`it passed against a host that breaks ${c.rule}`);
-        } catch (e) {
-          failed++;
-          console.error(`FAIL ${c.name}: ${e.message}`);
-        } finally {
-          await profile.close().catch(() => {});
-          await host.stop();
         }
       }
     }
@@ -202,7 +216,7 @@ async function main() {
     await browser?.stop();
     removeScratch(top);
   }
-  if (failed) fail(`${failed} of ${CASES.length * 2} runs failed`);
+  if (failed) fail(`${failed} of ${HOSTS.length * CASES.length * 2} runs failed`);
   console.log("browser contract: ok");
 }
 
