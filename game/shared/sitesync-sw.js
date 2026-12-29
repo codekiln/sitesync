@@ -16,7 +16,7 @@
 // The page then calls `site.openShell()` from sitesync.js. A page that does
 // not call it registers no worker.
 //
-// How it works (design: openspec/changes/add-offline-sync-contract/design.md,
+// How it works (design: openspec/changes/archive/2026-12-29-add-offline-sync-contract/design.md,
 // D2 and "The app shell"):
 //
 // - Each build's files go in the cache `sitesync:<site>:<version>`. The
