@@ -106,9 +106,34 @@ Every program in a release archive is built from this repository's source by the
 
 ### Runners
 
-The build jobs run on GitHub-hosted runner images: `macos-15` for `aarch64-apple-darwin`, `macos-15-intel` for `x86_64-apple-darwin`, `ubuntu-22.04` for `x86_64-unknown-linux-gnu`, `ubuntu-22.04-arm` for `aarch64-unknown-linux-gnu`, and `windows-2022` for `x86_64-pc-windows-msvc`. The `plan`, `host` and `announce` jobs run on `ubuntu-22.04`, and the release checks on `ubuntu-latest`. GitHub updates these images, so the system linker and C library a build uses can change between releases.
+The build jobs run on GitHub-hosted runner images: `macos-15-intel` for `aarch64-apple-darwin` and `x86_64-apple-darwin`, `ubuntu-22.04` for `x86_64-unknown-linux-gnu`, `ubuntu-22.04-arm` for `aarch64-unknown-linux-gnu`, and `windows-2022` for `x86_64-pc-windows-msvc`. The `plan`, `host` and `announce` jobs run on `ubuntu-22.04`, and the release checks on `ubuntu-latest`. GitHub updates these images, so the system linker and C library a build uses can change between releases.
 
-cargo-dist chooses each runner, except where `[dist.github-custom-runners]` in `dist-workspace.toml` names one. cargo-dist 0.32.0 chooses `macos-14` for `aarch64-apple-darwin`, which GitHub no longer offers, so that table names `macos-15`, GitHub's Apple silicon runner. When GitHub retires another image, check its label against [GitHub's list of hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), add the target to that table, and run `dist generate` and `dist plan`.
+cargo-dist chooses each runner, except where `[dist.github-custom-runners]` in `dist-workspace.toml` names one. When GitHub retires an image, check its label against [GitHub's list of hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), add the target to that table, and run `dist generate` and `dist plan`.
+
+#### Apple silicon builds on an Intel runner
+
+The `aarch64-apple-darwin` archives are cross-compiled on `macos-15-intel`, an Intel Mac, rather than built on an Apple silicon runner. Neither Apple silicon option worked:
+
+- cargo-dist 0.32.0 asks for `macos-14`, which GitHub no longer offers. The v0.1.0 build was refused, as [Release history](release-history.md) records.
+- `macos-15`, GitHub's Apple silicon runner, never started the v0.3.0 build. GitHub cancelled the job three times with the annotations "The job was not acquired by Runner of type hosted even after multiple attempts" and "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+
+`macos-15-intel` is one of GitHub's standard runners, free for public repositories, and the `x86_64-apple-darwin` build in the same v0.3.0 run finished on it. GitHub lists it as an Intel macOS label in [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), and [actions/runner-images](https://github.com/actions/runner-images#available-images) lists it as the x64 image of macOS 15. `macos-26-intel` is also listed, but cargo-dist 0.32.0 does not know which platform it is; `macos-15-intel` is the label cargo-dist itself uses for `x86_64-apple-darwin`.
+
+`dist-workspace.toml` names the runner and its platform as cargo-dist's [cross-compilation guide](https://github.com/axodotdev/cargo-dist/blob/v0.32.0/book/src/ci/customizing.md#cross-compilation) describes:
+
+```toml
+[dist.github-custom-runners.aarch64-apple-darwin]
+runner = "macos-15-intel"
+host = "x86_64-apple-darwin"
+```
+
+Because the host and the target differ, cargo-dist runs `rustup target add aarch64-apple-darwin` before the build ([`cargo-dist/src/build/cargo.rs`](https://github.com/axodotdev/cargo-dist/blob/v0.32.0/cargo-dist/src/build/cargo.rs)). The macOS SDK on the Intel image links arm64 programs, so no other tool is needed. `dist plan` shows the result:
+
+```text
+macos-15-intel  x86_64-apple-darwin  --artifacts=local --target=aarch64-apple-darwin
+```
+
+The `Apple silicon cross-build` workflow, `.github/workflows/apple-silicon.yml`, checks this on every pull request that changes a `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `dist-workspace.toml`, the build flags or `release.yml`. It fails when `dist plan` names a different runner, runs the release build's `dist build` command for `aarch64-apple-darwin` on `macos-15-intel`, and fails unless `lipo -archs` reports `arm64` alone for every program in the six archives. It publishes nothing; it keeps the archives as a workflow artifact for three days. Checksums, attestations and the identical-build check are the same as for every other target.
 
 ## Identical builds
 

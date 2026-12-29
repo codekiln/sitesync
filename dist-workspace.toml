@@ -24,13 +24,21 @@ precise-builds = true
 # Steps that set RUSTFLAGS and SOURCE_DATE_EPOCH before each release build.
 github-build-setup = "../build-setup.yml"
 
-# Runners for the release builds. dist 0.32.0 builds Apple silicon archives on
-# macos-14, which GitHub no longer offers: the v0.1.0 release job for
-# aarch64-apple-darwin was refused with "macos-14-arm64-us-default is not
-# supported". macos-15 is GitHub's Apple silicon (arm64) runner. Every other
-# target keeps dist's default, which GitHub still lists.
-[dist.github-custom-runners]
-aarch64-apple-darwin = "macos-15"
+# Runners for the release builds. Every target but aarch64-apple-darwin keeps
+# dist's default, which GitHub still lists.
+#
+# Apple silicon archives are cross-compiled on macos-15-intel, the free,
+# standard Intel macOS runner the x86_64-apple-darwin build already uses. The
+# arm64 runners failed twice: dist 0.32.0's default, macos-14, is gone
+# ("macos-14-arm64-us-default is not supported" in v0.1.0), and macos-15 was
+# never acquired for v0.3.0 ("Due to capacity constraints, jobs targeting
+# macOS arm64 runners may experience longer queue times"). With `host` set,
+# dist sees that target and host differ and runs `rustup target add
+# aarch64-apple-darwin` before `cargo build --target aarch64-apple-darwin`.
+# Sources and the check that proves the result is arm64: docs/releases.md#runners.
+[dist.github-custom-runners.aarch64-apple-darwin]
+runner = "macos-15-intel"
+host = "x86_64-apple-darwin"
 
 # Pin every action the generated release workflow uses to a commit.
 [dist.github-action-commits]
