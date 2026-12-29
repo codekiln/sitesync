@@ -471,7 +471,7 @@ The pages are read one after another, and a row deleted between two pages moves 
 
 ### The offline write and read routes
 
-A page that keeps a reader's writes while offline, with `site.openLocal()`, needs the Site's Worker to keep the host's part of the [offline-sync contract](../openspec/changes/add-offline-sync-contract/specs/offline-sync/spec.md): apply each write once, check a changed row against the version its writer saw, and answer reads after a cursor. This section says what such a route receives and answers.
+A page that keeps a reader's writes while offline, with `site.openLocal()`, needs the Site's Worker to keep the host's part of the [offline-sync contract](../openspec/specs/offline-sync/spec.md): apply each write once, check a changed row against the version its writer saw, and answer reads after a cursor. This section says what such a route receives and answers.
 
 `tests/browser/sample-worker/sync.mjs` is a sample route. The conformance fixture runs it on this machine only, with made-up accounts and a stand-in for D1 built on Node's own SQLite. Passing the fixture shows the route keeps the contract. It does not show how a live ChatGPT Site runs the route: that has not been tried.
 

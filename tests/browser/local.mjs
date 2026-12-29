@@ -3,7 +3,7 @@
 // "Sign-out with unsent writes", "Another account signs in", "Two sites on
 // one origin", "A photo sent offline" and "Opening the app offline after an
 // update" in
-// openspec/changes/add-offline-sync-contract/specs/offline-sync/spec.md.
+// openspec/specs/offline-sync/spec.md.
 //
 //   node tests/browser/local.mjs
 //

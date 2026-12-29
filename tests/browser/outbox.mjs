@@ -2,7 +2,7 @@
 // written offline", "A retry keeps the id", "A lost answer", "Reload while
 // offline", "Two tabs reconnect together" and "A write that never reached
 // the host" in
-// openspec/changes/add-offline-sync-contract/specs/offline-sync/spec.md.
+// openspec/specs/offline-sync/spec.md.
 //
 //   node tests/browser/outbox.mjs
 //

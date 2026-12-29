@@ -1,7 +1,7 @@
 // The offline-sync cases the host's contract decides, which need no outbox:
 // the scenarios "Duplicate delivery", "Catching up after a flight", "The
 // store was replaced" and "Two devices change one setting" in
-// openspec/changes/add-offline-sync-contract/specs/offline-sync/spec.md.
+// openspec/specs/offline-sync/spec.md.
 //
 //   node tests/browser/contract.mjs
 //
