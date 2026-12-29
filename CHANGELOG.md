@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1](https://github.com/codekiln/sitesync/compare/v0.2.0...v0.3.1) - 2026-12-29
+
+### Added
+
+- Reconcile deployments that keep their rows in a separate data repository. [#216 Deploy sites with a data repository](https://github.com/codekiln/sitesync/pull/216)
+
+### Fixed
+
+- Ignore reserved underscore-prefixed metadata when pulling Claude artifact rows. [#221 Host rows with offline-sync versions](https://github.com/codekiln/sitesync/pull/221)
+- Build Apple silicon archives on an Intel macOS runner after GitHub ran out of native runner capacity. The v0.3.0 tag never produced a release. [#234 Cross-build Apple silicon archives](https://github.com/codekiln/sitesync/pull/234)
+
 ## [0.3.0](https://github.com/codekiln/sitesync/compare/v0.2.0...v0.3.0) - 2026-12-28
 
 ### Added
