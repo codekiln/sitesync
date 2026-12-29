@@ -1061,7 +1061,14 @@ class LocalStore {
     this._timer = null;
     this.closed = false;
     // Another tab deleting or upgrading this database must not wait on this one.
-    db.onversionchange = () => this.close();
+    // A deletion is a sign-out in another tab. Its `signed-out` message may
+    // arrive after this event, when the channel is already closed, so say so
+    // here; a closed connection hears neither again, so listeners hear it once.
+    db.onversionchange = (ev) => {
+      if (this.closed) return;
+      this.close();
+      if (ev && ev.newVersion === null) this._tell({ type: "signed-out", from: "other" });
+    };
   }
 
   _tx(stores, mode = "readonly") {
@@ -1087,7 +1094,10 @@ class LocalStore {
       this._channel = new e.BroadcastChannel(`${this.name}:outbox`);
       this._channel.onmessage = (m) => {
         // Another tab signed this account out and is deleting its database.
-        if (m.data && m.data.type === "signed-out") this.close();
+        if (m.data && m.data.type === "signed-out") {
+          if (this.closed) return;
+          this.close();
+        }
         this._tell({ ...m.data, from: "other" });
       };
     }
