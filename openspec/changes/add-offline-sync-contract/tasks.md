@@ -52,7 +52,8 @@
 
 ## 5. Host contracts
 
-- [ ] 5.1 Write the ChatGPT Site Worker's part of the contract in `docs/adapters.md`, with a sample Worker route. Verify: the fixture passes against a local copy of the route.
+- [x] 5.1 Write the ChatGPT Site Worker's part of the contract in `docs/adapters.md`, with a sample Worker route. Verify: the fixture passes against a local copy of the route.
+  - Result: `docs/adapters.md`, "The offline write and read routes", says what the route receives and answers in the contract's terms, and that the writer comes only from the host's `oai-authenticated-user-id` header, never from the body or another value the reader controls. `tests/browser/sample-worker/sync.mjs` is the sample route; `serve.mjs` runs it on `127.0.0.1` with a D1 stand-in on `node:sqlite` and a synthetic sign-in header, and takes the fake host's switches. `mise run browser:contract` now runs its four cases against both hosts, 16 runs in about 18 seconds; against a copy of `sync.mjs` with a case's rule broken in the route's code, such as storing a repeated mutation id as a second row, each case fails on that rule. "Duplicate delivery" now also checks that the second delivery leaves the row unchanged. `node --test tests/js/sample-worker-sync.test.mjs` runs 25 tests, one named for each refusal. It adds no package. design.md, "The ChatGPT Site Worker route", records what this proves, only on this machine.
 - [ ] 5.2 Document the Claude artifact's partial support and its limits in `docs/offline.md`. Verify: the guide names each fixture case the artifact cannot pass.
 
 ## Workflow follow-up

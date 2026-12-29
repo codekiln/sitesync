@@ -463,11 +463,48 @@ CREATE TABLE rows (
 ```
 
 - The Worker must take `member_id` only from the header Sites adds for a signed-in visitor, never from the request's body. A row's author is whatever `member_id` holds, so this rule is what keeps a reader from writing as another reader. The adapter cannot check the Worker's code.
-- The Worker should change a row with `INSERT … ON CONFLICT DO UPDATE`, which keeps the row in its place, and limit the length of each field, since the Sites plugin shortens a long value and sitesync then stops the pull.
+- The Worker should change a row with `INSERT … ON CONFLICT DO UPDATE`, which keeps the row in its place, and limit the length of each field, since the Sites plugin shortens a long value and sitesync then stops the pull. A page that keeps writes offline needs the conditional write in [The offline write and read routes](#the-offline-write-and-read-routes) instead.
 
 `pull --from chatgpt` reads the table 25 rows at a time with `read_database_table_rows` and keeps the rows of each collection. A row's id is the table's `id`, its author is `member_id` and `member_name`, and its time is `created_at`. A `member_name` that breaks the rule in [Author names](rows.md#author-names) is dropped and the row kept. A positive integer in the `schema` column becomes the pull row's `schema`; a table without the column, a null or any other value sends none. A row whose `data` is not an object of text, numbers, true, false or null is skipped and makes the read incomplete.
 
 The pages are read one after another, and a row deleted between two pages moves later rows back one place. An `append` collection picks up a missed row at the next pull. A `state` collection is replaced from a complete read, so it is updated only when the whole table fits in one page; with more rows, the pull leaves it unchanged and says so. The Sites plugin reads at most 10,025 rows of a table.
+
+### The offline write and read routes
+
+A page that keeps a reader's writes while offline, with `site.openLocal()`, needs the Site's Worker to keep the host's part of the [offline-sync contract](../openspec/changes/add-offline-sync-contract/specs/offline-sync/spec.md): apply each write once, check a changed row against the version its writer saw, and answer reads after a cursor. This section says what such a route receives and answers.
+
+`tests/browser/sample-worker/sync.mjs` is a sample route. The conformance fixture runs it on this machine only, with made-up accounts and a stand-in for D1 built on Node's own SQLite. Passing the fixture shows the route keeps the contract. It does not show how a live ChatGPT Site runs the route: that has not been tried.
+
+**The writer comes from the host.** The route takes the writer only from the `oai-authenticated-user-id` header, which a ChatGPT Site adds for a signed-in visitor, and refuses a write without it. It never takes a writer from the request body, a query or any other value the reader controls, and it refuses a body that names one. In the fixture this header is synthetic: the local runner, `tests/browser/sample-worker/serve.mjs`, drops any `oai-` header the browser sent and sets it from the test page's made-up account. In production the identity must come from the host's own sign-in.
+
+**The table.** The route adds four columns to the [rows table](#the-rows-table): `mutation`, the id of the write that last set the row; `version`, which starts at 1 and grows by one with each change; `seq`, the row's place in the store's sequence; and `schema`. The Worker sets all four, never the page. It also keeps two tables of its own: `sitesync_mutations`, each applied mutation id with the row as that write left it, and `sitesync_store`, the store's identity, chosen once when the database is first used. `sitesync-chatgpt` pulls a table with these columns the same as one without them. The sample creates its tables when first called; a Site whose `rows` table already exists adds the columns with a migration.
+
+**`POST /api/write`** takes one write as a JSON object:
+
+| Key | Holds |
+| --- | --- |
+| `collection` | A collection the site's manifest lets readers write. |
+| `kind` | `append` or `state`, and it must match the collection's kind. |
+| `mutation` | The id the page chose when the reader wrote, sent the same on every attempt: letters, digits, `_` and `-`, at most 64 characters. |
+| `id` | For a `state` row, its key, such as a channel. An `append` row's id is its mutation id, so `id` is left out or equal to it. |
+| `base` | For a `state` row, the `version` the reader last saw, or null for a new row. An `append` write carries none. |
+| `at` | The page's time for the write. The route does not store it: `created_at` and `updated_at` are the Worker's own times, as the rows table says. |
+| `fields` | The row's fields: text, numbers, true, false or null. A `_schema` key goes to the `schema` column. |
+
+The route answers:
+
+- `200` with `{"ok": true, "applied": true, "row": …}` when it stored the write.
+- `200` with `{"ok": true, "applied": false, "row": …}` when it had already applied that mutation id. The stored row is left as the first delivery left it, and the answer carries that row, so the page can remove the write from its outbox.
+- `409` with `{"ok": false, "conflict": true, "row": …}` when a `state` row no longer has the version `base` names, or a new `state` row's id is taken. `row` is the current row, or null.
+- `401` without a signed-in writer; `403` for a request from another origin or a body that is not `application/json`; `413` for a body over 64 KiB; `400` for any other malformed write, such as an unknown key or a text value over 4,000 characters.
+
+Each write is one statement in a D1 batch with the record of its mutation id, so a write and its record are stored together or not at all. An `append` row is added with `ON CONFLICT DO NOTHING` on its id, and a `state` row is changed with `UPDATE … WHERE version = ?`, never with `ON CONFLICT DO UPDATE`, which would overwrite a version its writer never saw.
+
+**`GET /api/changes?collection=C&after=CURSOR&limit=N`** answers `{"ok": true, "rows": [...], "cursor": …, "more": true|false}`: the rows of C whose `seq` is after the cursor, in `seq` order, at most N of them (1 to 1,000, default 100). With no `after` it reads from the start. A cursor is `<store>:<seq>`, from the host's own sequence and never from the reader's clock. A cursor from another store, or past this store's last row, gets `409` with `{"ok": false, "stale_cursor": true, "store": …}`, and the page reads the collection again from the start.
+
+Each row in an answer has `collection`, `id`, `mutation`, `author` (`id`, and `name` when the row has one), `at` (the row's `created_at`), `fields`, `version` and `seq`.
+
+**What the fixture checks.** `mise run browser:contract` runs the four host-contract cases, "Duplicate delivery", "Catching up after a flight", "The store was replaced" and "Two devices change one setting", against `sitesync-fake-sync-host` and against the sample route. For each case it also runs a copy of `sync.mjs` with the rule that case checks broken in the route's own code, such as storing a repeated mutation id as a second row, and the case must fail on that rule. `mise run js:test` runs `tests/js/sample-worker-sync.test.mjs`, one test for each request the route refuses. The sample takes no uploads: whether a ChatGPT Site can take one from a page is not known.
 
 ## Requests and answers
 

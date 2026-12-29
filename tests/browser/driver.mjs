@@ -22,6 +22,8 @@
 // - `Tab.close()` closes the tab; `Profile.tab(url)` reopens the page.
 // - `Tab.signIn(account)` signs the tab in as another made-up account.
 // - `Host.control(switches)` sets the fake host's switches between steps.
+// - `Host.start(dir, args, "sample-worker")` runs the sample ChatGPT Site
+//   Worker route in place of the fake host, with the same switches.
 // - `Tab.sentWrites()` lists every write the tab sent to the host, with its
 //   answer or network error; `Tab.sentUploads()` does the same for files.
 // - `Profile.tab(url, { offline: true })` opens a page with the network
@@ -178,12 +180,24 @@ export function pullThroughFakeAdapter(dir, git, rowsDir, collection) {
 export const lines = (file) => readFileSync(file, "utf8").split("\n").filter(Boolean);
 
 
-/** sitesync-fake-sync-host serving `siteDir`; `args` adds options such as `--rows`. */
+/**
+ * A host serving `siteDir`; `args` adds options such as `--rows`. `kind` is
+ * "fake", sitesync-fake-sync-host, or "sample-worker", the sample ChatGPT
+ * Site Worker route run by tests/browser/sample-worker/serve.mjs. Both take
+ * the same options and switches.
+ */
 export class Host {
-  static async start(siteDir, args = []) {
-    const bin = process.env.SITESYNC_FAKE_SYNC_HOST || join(repo, "target/programs/sitesync-fake-sync-host");
-    if (!existsSync(bin)) fail(`no fake host at ${bin}: run mise run build:programs`);
-    const h = startAndRead(bin, ["--site", siteDir, ...args], "stdout", /^\{"listening":"http:\/\/127\.0\.0\.1:(\d+)"\}$/);
+  static async start(siteDir, args = [], kind = "fake") {
+    let cmd;
+    let pre = [];
+    if (kind === "sample-worker") {
+      cmd = process.execPath;
+      pre = [join(here, "sample-worker/serve.mjs")];
+    } else if (kind === "fake") {
+      cmd = process.env.SITESYNC_FAKE_SYNC_HOST || join(repo, "target/programs/sitesync-fake-sync-host");
+      if (!existsSync(cmd)) fail(`no fake host at ${cmd}: run mise run build:programs`);
+    } else fail(`no host kind ${kind}`);
+    const h = startAndRead(cmd, [...pre, "--site", siteDir, ...args], "stdout", /^\{"listening":"http:\/\/127\.0\.0\.1:(\d+)"\}$/);
     const port = (await h.line)[1];
     return new Host(h.child, port);
   }
