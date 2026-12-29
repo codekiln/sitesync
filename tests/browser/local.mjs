@@ -63,7 +63,17 @@ async function download(dir, ms = 5_000) {
   const end = Date.now() + ms;
   for (;;) {
     const done = existsSync(dir) ? readdirSync(dir).filter((f) => !f.endsWith(".crdownload")) : [];
-    if (done.length) return readFileSync(join(dir, done[0]), "utf8");
+    // Chrome on Linux can create the final name empty before it has written
+    // the file, so wait until the file holds the whole JSON the page saves.
+    if (done.length) {
+      const text = readFileSync(join(dir, done[0]), "utf8");
+      try {
+        JSON.parse(text);
+        return text;
+      } catch {
+        // Not written yet.
+      }
+    }
     if (Date.now() > end) return null;
     await new Promise((r) => setTimeout(r, 50));
   }
