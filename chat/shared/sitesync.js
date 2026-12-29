@@ -307,6 +307,14 @@ export function createSitesync(env) {
     }
 
     /**
+     * Keep this build in the browser so the page opens offline. See
+     * openShell; `site` comes from the manifest and `base` is the site's folder.
+     */
+    openShell(options = {}) {
+      return openShell({ ...options, site: this.manifest.site, base: this._base });
+    }
+
+    /**
      * The row a page stores on its host for `collection`: the fields of
      * `values` the manifest declares, and `_schema`, the manifest's schema
      * number, so a pull can tell a row an older page wrote from one in the
@@ -798,6 +806,60 @@ export function buildLine(site) {
 }
 
 export const modeWords = MODE_WORDS;
+
+// ---------- The app shell, for a page that opens offline ----------
+
+/**
+ * Register the app shell service worker, sitesync-sw.js in the site's folder,
+ * which keeps the build the page came from in Cache Storage. A page opts in
+ * by calling this; a page that does not registers no worker. The site's
+ * build needs sitesync-sw.js, sitesync-shell.json and sitesync-build.json;
+ * shared/sitesync-sw.js says what each holds.
+ *
+ * Resolves to {ok: true, registration, update} once a worker holds a
+ * complete build, or {ok: false, reason} when this browser or host cannot
+ * keep one, such as a frame with no storage or a build with no stamp. The
+ * page still runs online either way. The worker looks for a newer build on
+ * each page open; update() asks it to look now and resolves to {ok, version}
+ * or {ok: false, error}.
+ */
+export async function openShell({ site, base = "./", env = {} } = {}) {
+  if (typeof site !== "string" || !/^[a-z0-9_-]{1,64}$/.test(site)) throw new Error("sitesync: openShell needs the site's name");
+  const e = {
+    serviceWorker: globalThis.navigator && globalThis.navigator.serviceWorker,
+    secure: globalThis.isSecureContext === true,
+    location: () => globalThis.location.href,
+    ...env,
+  };
+  if (!e.secure || !e.serviceWorker) return { ok: false, reason: "this page cannot register a service worker here" };
+  const scope = new URL(base, e.location());
+  const script = new URL(`sitesync-sw.js?site=${encodeURIComponent(site)}`, scope);
+  try {
+    const registration = await e.serviceWorker.register(script.href, { scope: scope.href, updateViaCache: "none" });
+    const worker = registration.active || registration.waiting || registration.installing;
+    if (!registration.active) await shellSettled(worker);
+    if (!registration.active) return { ok: false, reason: "the build could not be cached" };
+    const update = () =>
+      new Promise((ok) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = (m) => ok(m.data);
+        registration.active.postMessage("sitesync:update", [channel.port2]);
+      });
+    return { ok: true, registration, update };
+  } catch (err) {
+    return { ok: false, reason: `the service worker did not register: ${err && err.message ? err.message : err}` };
+  }
+}
+
+/** Wait until an installing worker is activated or redundant. */
+function shellSettled(worker) {
+  return new Promise((ok) => {
+    if (!worker) return ok();
+    const done = () => ["activated", "redundant"].includes(worker.state) && ok();
+    worker.addEventListener("statechange", done);
+    done();
+  });
+}
 
 // ---------- The local store and outbox, for a page that works offline ----------
 //
