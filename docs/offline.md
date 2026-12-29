@@ -7,12 +7,43 @@ sitesync is building offline support in steps. Today a page can open with no net
 | | GitHub Pages | ChatGPT Site | Claude artifact |
 | --- | --- | --- | --- |
 | Open the app with no network | Yes, by the service worker specification, and the app shell passes the local test; not yet tried on a live Pages site. | Unknown. | Unknown, and unlikely: the artifact runs inside claude.ai, so it cannot be installed as an app. |
-| Queue a reader's writes offline | Only as an issue form to open later, because Pages stores no rows. | Yes, once the Site's own server code keeps the write contract below. [The offline write and read routes](adapters.md#the-offline-write-and-read-routes) describes that code and a sample, checked only on this machine. | Partly: a repeated write is harmless, but two devices of one reader can overwrite each other's changed rows. |
+| Queue a reader's writes offline | Only as an issue form to open later, because Pages stores no rows. | Yes, once the Site's own server code keeps the write contract below. [The offline write and read routes](adapters.md#the-offline-write-and-read-routes) describes that code and a sample, checked only on this machine. | Partly: a repeated write is harmless, but two devices of one reader can overwrite each other's changed rows. See [Offline on a Claude artifact](#offline-on-a-claude-artifact). |
 | Install as an app | Yes. | Unknown. | No. |
 
 "Unknown" means no public document or test in this repository settles it. The design lists the check that would settle each one.
 
 A self-hosted Cloudflare deployment, where the owner controls the server code and response headers, can meet every part of the contract. sitesync has no adapter for it yet.
+
+## Offline on a Claude artifact
+
+A Claude artifact can keep only part of the offline contract. Of the 16 cases in the conformance fixture in `tests/browser/`, the repository's code shows one holds on an artifact, ten depend on facts no one has checked on a live artifact, and five cannot pass on an artifact today. No case has run against an artifact: every case runs against the local stand-in host or the sample ChatGPT Site route, and `tests/browser/` has no stand-in for an artifact's database. So the table below rests on the adapter's code, its spec and the design, not on a run.
+
+Three facts decide most cases:
+
+- **Whether the artifact's frame has storage is unverified.** An artifact runs in a frame on claude.ai, from a sandboxed origin. A frame sandboxed without `allow-same-origin` gets no IndexedDB, Cache Storage, service worker or Web Locks; the design's [local probe](../openspec/changes/add-offline-sync-contract/design.md#a-local-probe) showed this in headless Chrome. Which sandbox flags an artifact's frame has is not known, so every case that keeps writes in the browser depends on it.
+- **The database offers no conditional write or change sequence that sitesync knows of.** The page saves a row by reading the reader's document, changing it and writing it back ([Where readers' rows live](adapters.md#where-readers-rows-live)). A recorded listing shows a `version` per document (`crates/sitesync-claude/tests/fixtures/builtin-db-list.txt`), but whether a write can be made conditional on that version, or rows read after a position the host gives, is unverified.
+- **The page writes to the database itself.** The browser module gives `site.openLocal()` no `send` for an artifact's database (`site/shared/sitesync.js`), so a page on an artifact supplies its own, and nothing in this repository tests one.
+
+| Fixture case | On a Claude artifact | Source |
+| --- | --- | --- |
+| A write that never reached the host | Holds. `pull --from claude` reads only rows stored in the artifact's `readers` documents, so a write still in a browser's outbox cannot reach git. | `crates/sitesync-claude/src/rows.rs`; the `claude-adapter` spec, "Rows come from one document per reader" |
+| A message written offline | Unverified: needs IndexedDB in the artifact's frame. | Design, "What each host allows", "Can a service worker register?" |
+| A retry keeps the id | Unverified: needs IndexedDB in the artifact's frame. | Same |
+| Reload while offline | Unverified: needs IndexedDB in the artifact's frame. | Same |
+| Two tabs reconnect together | Unverified: needs IndexedDB and Web Locks in the artifact's frame. If several tabs do send, a repeated row id is harmless, as the next row says. | Design, D4 |
+| Duplicate delivery | Unverified on a live artifact. A page that replaces a row with the same id in the reader's document stores each write once. A page that adds a second row with that id costs the pull: the adapter keeps the first and skips the second, which makes the read incomplete. | `rows.rs` test `a_repeated_row_id_in_one_document_keeps_the_first`; design, D5 |
+| A lost answer | Unverified: the page re-reads the reader's document and sends again any write it does not find, as D5 plans. No such page is tested. | Design, D5 |
+| Sign-out with unsent writes | Unverified: needs IndexedDB in the artifact's frame. The account is the reader's claude.ai account, and how a page learns that a reader signed out of claude.ai is not known. | Design, D8 |
+| Another account signs in | Unverified, for the same reasons. | Design, D8 |
+| Two sites on one origin | Unverified: whether two artifacts share an origin is not known. The browser module names each database and cache after its site, so two sites stay apart either way, if the frame has storage. | Design, "What each host allows", "Is storage kept?" |
+| A photo sent offline | Unverified, and at risk. The case needs the host to store a photo once even when an upload's answer is lost and the page sends it again. The browser module's upload handle on an artifact gives the artifact's `assets` capability only the file, not its SHA-256, and whether the artifact stores the same file twice is not known. It also needs IndexedDB in the artifact's frame. `pull` reads uploads only through the claude-artifacts connector. | `claudeHandle` in `site/shared/sitesync.js`; [Uploads from a Claude artifact](adapters.md#uploads-from-a-claude-artifact) |
+| Catching up after a flight | Cannot pass. The case needs a cursor taken from the host's own sequence, and the artifact's database offers none that sitesync knows of. D6 plans a list of the documents read and a hash of each instead; it is not built. | Design, D6 |
+| The store was replaced | Cannot pass, for the same reason: the cursor must name the store, and nothing does yet. | Design, D6 |
+| Two devices change one setting | Cannot pass. Two devices of one reader write the same document, and with no conditional write the later write replaces the earlier one. | Design, D5 and "Risks / Trade-offs" |
+| Conflict recovery | Cannot pass. The artifact never refuses a write, so the page has no conflict to show. | Design, D7 |
+| Opening the app offline after an update | Cannot pass. A reader opens claude.ai, not the artifact, so the artifact cannot be installed, and opening it offline depends on claude.ai's own page. Whether a service worker can register in the frame at all is unverified. | Design, "What each host allows", "Can the app be installed?" |
+
+The live checks that would settle each "Unverified" are listed in the design's "What each host allows" table. They run outside this repository.
 
 ## Make a page open offline
 
