@@ -1,6 +1,6 @@
 # Offline use
 
-sitesync is building offline support in steps. Today a page can open with no network and keep a reader's writes until the network returns; signing out and offline uploads come later. This guide says what each host allows, what is still unknown, how to make a page open offline, and the contract sitesync follows for pages that keep working without a network. The plan and its sources are in the [offline sync design](../openspec/changes/add-offline-sync-contract/design.md), and the requirements in the [offline-sync spec](../openspec/changes/add-offline-sync-contract/specs/offline-sync/spec.md).
+sitesync is building offline support in steps. Today a page can open with no network, keep a reader's writes until the network returns, and sign a reader out without losing them; offline uploads come later. This guide says what each host allows, what is still unknown, how to make a page open offline, and the contract sitesync follows for pages that keep working without a network. The plan and its sources are in the [offline sync design](../openspec/changes/add-offline-sync-contract/design.md), and the requirements in the [offline-sync spec](../openspec/changes/add-offline-sync-contract/specs/offline-sync/spec.md).
 
 ## What each host allows
 
@@ -25,6 +25,24 @@ A page opens offline when a service worker keeps its build. To opt in, put three
 Then call `site.openShell()` after `openSite()`. It resolves to `{ ok: true }` once the browser holds the build, or to `{ ok: false, reason }` when it cannot, such as on a page with no stamp or a host that allows no service worker; the page still works online. A page that does not call it gets no service worker.
 
 The service worker serves the page from its cache first, then checks for a newer build in the background. A newer build is used from the next time the page opens, and only after all of its files are stored. The design's "The app shell" section has the details.
+
+## Sign a reader out
+
+A page that keeps writes with `site.openLocal()` signs a reader out with the local store's `signOut()`. Writes the host has not confirmed are only in this browser, so the page asks the reader what to do with them first:
+
+```js
+const r = await local.signOut();
+if (!r.signedOut) {
+  // r.unsent lists the writes still waiting. Ask the reader, then:
+  await local.signOut({ unsent: "send" }); // or "save", or "discard"
+}
+```
+
+- `"send"` sends them first. When some cannot be sent, such as while offline, nothing is deleted and `signOut` resolves to `{ signedOut: false, unsent }` again.
+- `"save"` gives the reader a JSON file naming each write and its id, then signs out. Pass `save(file)` to handle the file another way.
+- `"discard"` drops them.
+
+Signing out deletes that account's database and the caches named for it, and the account's other open tabs close their copies. Other accounts, other sites on the same address, and the app's cached files are left alone. The design's "Signing out" section has the details.
 
 ## How an offline page works
 

@@ -108,6 +108,28 @@ async function main() {
     }
     console.log("ok  discarding a refused setting sent nothing more and showed the host's value");
 
+    // 8. Signing out with an unsent message, choosing to send it: offline the
+    // page keeps the offer open, and online it sends the message, deletes
+    // the account's database, and the account's other tab signs out too.
+    await away.offline();
+    const last = "A made-up message sent at sign-out.";
+    if ((await away.post(last, ["sent", "unsent"])) !== "unsent") fail("the message before sign-out was not kept to send later");
+    await away.eval(`document.getElementById("signout").click()`);
+    await away.until(`document.body.dataset.state === "sign-out-offer"`, "the page to offer to send or save the unsent message");
+    await away.eval(`document.querySelector('#unsent-offer button[data-offer="send"]').click()`);
+    await away.until(`document.body.dataset.state === "sign-out-offer"`, "the page to say the message could not be sent offline");
+    const offline = await away.eval(`(async () => (await indexedDB.databases()).filter((d) => d.name.startsWith("sitesync:smoke:")).length)()`);
+    if (offline !== 1) fail(`sending at sign-out while offline left ${offline} databases; the account's must stay until its writes are sent`);
+    await away.online();
+    await away.eval(`document.querySelector('#unsent-offer button[data-offer="send"]').click()`);
+    await away.until(`document.body.dataset.state === "signed-out"`, "the page to send the message and sign out");
+    const sentLast = (await host.all("messages")).rows.filter((r) => r.fields.text === last);
+    if (sentLast.length !== 1) fail(`the host holds ${sentLast.length} copies of the message sent at sign-out`);
+    const dbs = await away.eval(`(async () => (await indexedDB.databases()).map((d) => d.name).filter((n) => n.startsWith("sitesync:smoke:")))()`);
+    if (dbs.length !== 0) fail(`after sign-out the browser still holds ${JSON.stringify(dbs)}`);
+    await page.until(`document.body.dataset.state === "signed-out"`, "the account's other tab to sign out");
+    console.log("ok  signing out sent the unsent message once online, deleted the account's database, and signed out its other tab");
+
     console.log("browser smoke: ok");
   } finally {
     // Wait for each program to exit, so Chrome has stopped writing its profile.

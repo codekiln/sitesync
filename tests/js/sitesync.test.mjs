@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CODES, ROW_ID, SitesyncError, accountKey, el, featureFallback, liveFallback, modelTable, mutationId, openLocal, safeUrl, timeElement, untrustedBlock } from "../../site/shared/sitesync.js";
+import { CODES, ROW_ID, SitesyncError, accountKey, el, featureFallback, liveFallback, modelTable, mutationId, openLocal, safeUrl, timeElement, unsentFile, untrustedBlock } from "../../site/shared/sitesync.js";
 import { COACH, documentWith, fakeClaude, find, open, tags } from "./stand-ins.mjs";
 
 const hello = [{ role: "user", content: "Would you take $350?" }];
@@ -635,4 +635,26 @@ test("openLocal refuses to open without a site, an account or a send function", 
 test("openLocal in a browser without IndexedDB says the page cannot keep writes offline", async () => {
   const send = async () => ({ ok: true });
   await assert.rejects(openLocal({ site: "smoke", account: "reader-fake-1", send, env: { indexedDB: undefined } }), /IndexedDB/);
+});
+
+test("the file a sign-out saves names each unsent write's mutation id and no account", () => {
+  const writes = [
+    { order: 1, mutation: "a".repeat(32), collection: "messages", kind: "append", id: "a".repeat(32), base: null, at: "2026-01-02T10:00:00Z", fields: { channel: "git:lobby", text: "A made-up message." } },
+    { order: 2, mutation: "b".repeat(32), collection: "settings", kind: "state", id: "settings-git-lobby", base: 3, at: "2026-01-02T10:01:00Z", fields: { notify: "none" }, refused: { ok: false } },
+  ];
+  const file = unsentFile("smoke", writes, "2026-01-02T10:02:00Z");
+  assert.equal(file.name, "smoke-unsent-2026-01-02.json");
+  assert.equal(file.type, "application/json");
+  const body = JSON.parse(file.text);
+  assert.equal(body.site, "smoke");
+  assert.deepEqual(body.writes.map((w) => w.mutation), ["a".repeat(32), "b".repeat(32)]);
+  assert.deepEqual(body.writes.map((w) => w.refused), [false, true]);
+  assert.equal(body.writes[1].base, 3);
+  assert.ok(!("order" in body.writes[0]), "the file holds what a reader needs, not the outbox's own keys");
+  assert.ok(!/account|reader-fake/.test(file.text));
+});
+
+test("a sign-out file's name keeps only the date's digits, whatever the clock said", () => {
+  assert.equal(unsentFile("smoke", [], "../../etc/passwd").name, "smoke-unsent-writes.json");
+  assert.equal(unsentFile("smoke", [], "2026-01-02/../x").name, "smoke-unsent-2026-01-02.json");
 });

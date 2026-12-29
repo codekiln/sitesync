@@ -1,8 +1,5 @@
 {
   "local.mjs": {
-    "Sign-out with unsent writes": "Local data belongs to one account",
-    "Another account signs in": "Local data belongs to one account",
-    "Two sites on one origin": "Local data belongs to one account",
     "A photo sent offline": "An upload is sent before the row that names it"
   }
 }

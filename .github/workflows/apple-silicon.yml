@@ -37,13 +37,20 @@ jobs:
       # The installer the generated release workflow runs for cargo-dist 0.32.0.
       - name: Install dist
         run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.32.0/cargo-dist-installer.sh | sh
+      # Plan the release for the workspace version's tag, which need not exist
+      # yet. With --output-format=json, dist prints a failure as one line of
+      # JSON on stdout and the details on stderr, so keep both and show them:
+      # a failed plan must not look like a missing runner.
       - name: Check that dist plans this runner for the target
         run: |
-          planned="$(dist plan --output-format=json 2>/dev/null |
-            jq -r --arg t "$TARGET" '.ci.github.artifacts_matrix.include[] | select(.targets == [$t]) | "\(.runner) \(.host)"')"
-          echo "dist plans: $planned"
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '[.packages[].version] | unique | if length == 1 then .[0] else error("workspace packages have different versions: \(.)") end')"
+          plan="$RUNNER_TEMP/dist-plan.json"
+          dist plan --output-format=json --tag="v$version" > "$plan" 2> "$RUNNER_TEMP/dist-plan.err" ||
+            { cat "$RUNNER_TEMP/dist-plan.err" "$plan" >&2; echo "dist plan --tag=v$version failed" >&2; exit 1; }
+          planned="$(jq -r --arg t "$TARGET" '.ci.github.artifacts_matrix.include // [] | .[] | select(.targets == [$t]) | "\(.runner) \(.host)"' "$plan")"
+          echo "dist plans for v$version: $planned"
           [[ $planned == "${{ matrix.runner }} x86_64-apple-darwin" ]] ||
-            { echo "dist-workspace.toml and this workflow name different runners for $TARGET" >&2; exit 1; }
+            { cat "$RUNNER_TEMP/dist-plan.err" >&2; echo "dist-workspace.toml and this workflow name different runners for $TARGET" >&2; exit 1; }
           [[ $(uname -m) == x86_64 ]] || { echo "expected an Intel runner, got $(uname -m)" >&2; exit 1; }
       # The step .github/build-setup.yml adds to each release build.
       - name: Set flags for identical builds
