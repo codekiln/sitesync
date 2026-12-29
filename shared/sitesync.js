@@ -1015,9 +1015,17 @@ class LocalStore {
     return all.find((w) => !w.refused) || null;
   }
 
-  async _remove(order) {
-    const tx = this._tx(["outbox"], "readwrite");
-    tx.objectStore("outbox").delete(order);
+  /**
+   * Remove a confirmed write from the outbox and keep the host's row for it
+   * among the rows read, in one transaction, so the page never finds the
+   * write in neither place.
+   */
+  async _confirm(entry, row) {
+    const tx = this._tx(["outbox", "rows"], "readwrite");
+    tx.objectStore("outbox").delete(entry.order);
+    if (row && typeof row === "object" && ROW_ID.test(String(row.id))) {
+      tx.objectStore("rows").put({ collection: entry.collection, id: String(row.id), row: plain(row) });
+    }
     await idbDone(tx);
   }
 
@@ -1099,7 +1107,7 @@ class LocalStore {
       // Closed meanwhile: the write stays, and the next sender's repeat is answered as applied.
       if (this.closed) return;
       if (answer && answer.ok === true) {
-        await this._remove(entry.order);
+        await this._confirm(entry, answer.row);
         this._announce({ type: "sent", mutation: entry.mutation, collection: entry.collection, row: plain(answer.row) });
       } else {
         await this._refuse(entry, answer);
@@ -1119,10 +1127,69 @@ class LocalStore {
     }, ms);
   }
 
+  /**
+   * Read `collection`'s rows that changed after the stored cursor into the
+   * local store, page by page, and resolve to what was read: `from`, the
+   * cursor the first read presented; `ids`, the ids read, in the host's
+   * order; `cursor`, the cursor after them; and `reread`, the refused cursor
+   * when the host no longer knew it, or null.
+   *
+   * `read({ collection, after, limit })` asks the host for one page; `after`
+   * is null for the first read. It resolves to `{ rows, cursor, more }`, or
+   * to `{ stale: true }` when the host refused the cursor because it names
+   * another store. The module never reads or makes a cursor; it keeps the
+   * host's. A refused cursor starts the collection again from the start: the
+   * first page from the start replaces the collection's rows, in the same
+   * transaction as its cursor, so a read cut short leaves rows and cursor
+   * that agree, and the next catch-up goes on from there. `read` throws when
+   * the host did not answer; the rows and cursor stay as the last complete
+   * page left them.
+   */
+  async catchUp(collection, read, { limit = 100 } = {}) {
+    if (typeof collection !== "string" || collection === "") throw new Error("sitesync: catchUp needs a collection");
+    if (typeof read !== "function") throw new Error("sitesync: catchUp needs a read function");
+    const from = await this.cursor(collection);
+    let after = from;
+    let reread = null;
+    let replace = false;
+    const ids = [];
+    for (;;) {
+      const page = await read({ collection, after, limit });
+      if (page && page.stale === true) {
+        // A cursor from another store: read again from the start, once.
+        if (after === null || reread !== null) throw new Error(`sitesync: the host refused every cursor for ${collection}`);
+        reread = after;
+        after = null;
+        replace = true;
+        ids.length = 0;
+        continue;
+      }
+      if (!page || !Array.isArray(page.rows) || typeof page.cursor !== "string" || page.cursor === "") {
+        throw new Error(`sitesync: the host's answer for ${collection} has no rows and cursor`);
+      }
+      const rows = page.rows.filter((r) => r && typeof r === "object" && ROW_ID.test(String(r.id)));
+      await this._putPage(collection, rows, page.cursor, replace);
+      replace = false;
+      for (const r of rows) ids.push(String(r.id));
+      after = page.cursor;
+      if (!page.more) break;
+    }
+    return { from, ids, cursor: after, reread };
+  }
+
+  async _putPage(collection, rows, cursor, replace) {
+    const tx = this._tx(["rows", "cursors"], "readwrite");
+    const store = tx.objectStore("rows");
+    if (replace) store.delete(IDBKeyRange.bound([collection], [collection, []]));
+    for (const row of rows) store.put({ collection, id: String(row.id), row: plain(row) });
+    tx.objectStore("cursors").put({ collection, cursor });
+    await idbDone(tx);
+  }
+
   /** The rows this account last read of `collection`, as the page stored them. */
   async rows(collection) {
-    const all = await idbAsk(this._tx(["rows"]).objectStore("rows").getAll());
-    return all.filter((r) => r.collection === collection).map((r) => r.row);
+    const all = await idbAsk(this._tx(["rows"]).objectStore("rows").getAll(IDBKeyRange.bound([collection], [collection, []])));
+    return all.map((r) => r.row);
   }
 
   /** Store rows read from the host and the cursor after them, in one transaction. */
