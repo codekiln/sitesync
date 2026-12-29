@@ -11,7 +11,8 @@
 // view, where the reader keeps their own or the host's. The page keeps the
 // signed-in account per tab. It opts in to the app shell service worker
 // with site.openShell(), so it opens offline from the build it last loaded.
-// Sign-out comes with task 4.4 of openspec/changes/add-offline-sync-contract.
+// Signing out deletes the account's local store with the store's signOut,
+// after offering to send or save the account's unsent writes.
 //
 // What the outbox cases (tests/browser/outbox.mjs) read from the page: after
 // a write, `data-state` on the body is "sent" when the host confirmed it, or
@@ -24,6 +25,11 @@
 // value in `data-host` and the reader's in `data-mine`, and offers
 // `button[data-choose="mine"]` and `button[data-choose="discard"]`; choosing
 // ends in "saved" once the host holds the result.
+//
+// What the account cases (tests/browser/local.mjs) read: `#signout` signs
+// out. With unsent writes the page sets "sign-out-offer" and shows
+// `#unsent-offer` with `button[data-offer="send"]` and
+// `button[data-offer="save"]`; it ends in "signed-out".
 import { openSite, el } from "./shared/sitesync.js";
 
 const $ = (id) => document.getElementById(id);
@@ -35,8 +41,11 @@ const status = (s) => {
 // The signed-in account, kept per tab. The fake host takes the writer from
 // the x-fake-author header, as a real host takes it from its own sign-in;
 // every account here is made up.
+// After a sign-out the tab is signed in as nobody until the reader signs in
+// again, so a reload opens no account's store.
 const DEFAULT_ACCOUNT = "reader-fake-1";
 function account() {
+  if (sessionStorage.getItem("smoke-signed-out")) return "";
   return sessionStorage.getItem("smoke-account") || DEFAULT_ACCOUNT;
 }
 
@@ -63,7 +72,9 @@ async function readChanges({ collection, after, limit }) {
 
 /** Read a collection's changes after the stored cursor into the local store. */
 async function catchUp(collection) {
+  if (!local) return; // signed out meanwhile
   const r = await local.catchUp(collection, readChanges);
+  if (r.closed) return;
   if (r.reread !== null) smoke.reread.push({ collection, cursor: r.reread });
   smoke.reads.push({ collection, from: r.from || "", ids: r.ids, cursor: r.cursor });
 }
@@ -137,6 +148,13 @@ function renderConflict() {
 
 /** Read the outbox and the host rows again from the local store, and show them. */
 async function show() {
+  if (!local || local.closed) {
+    unsent = [];
+    settingsOut = [];
+    fromHost = { messages: [], settings: [] };
+    render();
+    return;
+  }
   const out = await local.list();
   unsent = out.filter((w) => w.collection === "messages");
   settingsOut = out.filter((w) => w.collection === "settings");
@@ -149,7 +167,51 @@ async function openOutbox() {
   if (local) local.close();
   local = await site.openLocal({ account: account(), send: sendWrite });
   // A confirmed write's host row is already in the local store.
-  local.subscribe(() => show());
+  local.subscribe((ev) => {
+    if (ev.type !== "signed-out") return show();
+    // Another tab signed this account out; its store is already closed here.
+    if (ev.from === "other") signedOut();
+  });
+}
+
+/** Show the tab signed in as nobody. */
+function signedOut() {
+  local = null;
+  sessionStorage.removeItem("smoke-account");
+  sessionStorage.setItem("smoke-signed-out", "1");
+  $("unsent-offer").hidden = true;
+  $("unsent-offer").replaceChildren();
+  show();
+  status("signed-out");
+}
+
+/** Sign out; with unsent writes, offer to send them or save them to a file. */
+async function signOut(unsentChoice) {
+  if (!local) return status("signed-out");
+  status("signing-out");
+  const r = await local.signOut({ unsent: unsentChoice });
+  if (r.signedOut) return signedOut();
+  const box = $("unsent-offer");
+  const n = r.unsent.length;
+  box.replaceChildren(
+    unsentChoice === "send" ? `${n} unsent writes could not be sent. ` : `You have ${n} unsent writes. `,
+    el("button", { type: "button", "data-offer": "send" }, "Send them, then sign out"),
+    " ",
+    el("button", { type: "button", "data-offer": "save" }, "Save them to a file, then sign out"),
+  );
+  box.hidden = false;
+  status("sign-out-offer");
+}
+
+/** Catch up, unless the network is off; then show what the local store holds. */
+async function refreshIfOnline() {
+  try {
+    await refresh();
+  } catch (err) {
+    // Offline: show what this account read last time.
+    if (navigator.onLine || !(err instanceof TypeError)) throw err;
+  }
+  await show();
 }
 
 async function refresh() {
@@ -164,8 +226,10 @@ async function refresh() {
  * and "saved" when the host holds them all.
  */
 async function settle(mutations) {
-  await local.flush();
-  const left = (await local.list()).filter((w) => mutations.includes(w.mutation));
+  const store = local;
+  await store.flush();
+  if (store.closed) return "signed-out";
+  const left = (await store.list()).filter((w) => mutations.includes(w.mutation));
   if (left.length === 0 || left.some((w) => w.refused)) await refresh();
   else await show();
   if (left.some((w) => w.refused)) return "conflict";
@@ -178,26 +242,29 @@ async function main() {
   smoke.shell = site.openShell();
   smoke.shell.then((r) => (smoke.shellResult = { ok: r.ok, reason: r.reason || "" }));
   $("channel").replaceChildren(...site.rows("channels").map((c) => el("option", { value: c.id }, c.name)));
-  await openOutbox();
-  try {
-    await refresh();
-  } catch (err) {
-    // Opened offline: show what this account read last time.
-    if (navigator.onLine || !(err instanceof TypeError)) throw err;
-  }
-  await show();
+  if (account()) {
+    await openOutbox();
+    await refreshIfOnline();
+  } else await show();
 
   $("signin").addEventListener("submit", async (e) => {
     e.preventDefault();
+    sessionStorage.removeItem("smoke-signed-out");
     sessionStorage.setItem("smoke-account", $("account").value);
     await openOutbox();
-    await refresh();
-    await show();
+    await refreshIfOnline();
     status("signed-in");
+  });
+
+  $("signout").addEventListener("click", () => signOut());
+  $("unsent-offer").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-offer]");
+    if (b) signOut(b.dataset.offer);
   });
 
   $("post").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!local) return status("signed-out");
     status("sending");
     const entry = await local.add({
       collection: "messages",
@@ -215,6 +282,7 @@ async function main() {
   });
 
   $("notify").addEventListener("change", async () => {
+    if (!local) return status("signed-out");
     const channel = $("channel").value;
     const seen = fromHost.settings.find((r) => r.id === settingsId(channel));
     const entry = await local.add({
@@ -237,7 +305,7 @@ async function main() {
   $("conflict").addEventListener("click", async (e) => {
     const b = e.target.closest("button[data-choose]");
     const mutation = $("conflict").dataset.mutation;
-    if (!b || !mutation) return;
+    if (!b || !mutation || !local) return;
     status("saving");
     const again = await local.resolve(mutation, b.dataset.choose);
     if (!again) {
@@ -252,15 +320,21 @@ async function main() {
 
   window.addEventListener("offline", () => status("offline"));
   window.addEventListener("online", async () => {
+    if (!local) return;
+    // A sign-out may end while this runs; then the tab stays signed out.
+    const store = local;
+    const still = () => local === store;
     status("reconnecting");
     const waiting = settingsOut.filter((w) => !w.refused).map((w) => w.mutation);
     if (waiting.length) {
-      status(await settle(waiting));
+      const s = await settle(waiting);
+      if (still()) status(s);
       return;
     }
     await local.flush();
+    if (!still()) return;
     await refresh();
-    status("caught-up");
+    if (still()) status("caught-up");
   });
 
   $("channel").addEventListener("change", render);

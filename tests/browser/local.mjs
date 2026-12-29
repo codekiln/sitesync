@@ -11,8 +11,9 @@
 // against a new fake host that keeps the contract and a new browser profile.
 // A check that fails names the spec requirement it checks.
 //
-// Task 4.4 adds what the account and upload cases need, so they fail today;
-// task 4.3 made "Conflict recovery" pass and task 4.1 the app-shell case.
+// Task 4.4b adds what the photo case needs, so it fails today; task 4.4a
+// made the account cases pass, task 4.3 "Conflict recovery" and task 4.1
+// the app-shell case.
 // xfail.mjs runs them and holds each to expected-failures.json: every
 // listed case must fail on the requirement its entry names, and every other
 // case must pass. The task that makes a case pass deletes its entry.
