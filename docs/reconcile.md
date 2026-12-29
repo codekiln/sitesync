@@ -27,6 +27,14 @@ Run it from cron, launchd or a CI job, on a clone of the repository used for not
 
 The run ends with status 0 when every copy shows the head and its record is pushed, 4 when a copy waits for an agent and none failed, and 2 for the lock, a dirty clone, another run's claim or a refused push.
 
+A run that reaches the copies prints one last line that lists each copy by what happened to it, with `none` for an empty list:
+
+```text
+reconcile: deployed: pages; queued: claude; current: none
+```
+
+A deployed copy was published and its record pushed. A queued copy waits for an agent session, and nothing was published or pushed for it. A current copy already showed the head. The line is the same with `RECONCILE_DEPLOYMENTS=none`, so a private copy that reports nothing to GitHub can still tell a deploy from a copy that waits.
+
 ## Stamp each build
 
 Add `sitesync stamp` to `RECONCILE_BUILD`, so each copy carries its source commit, version and changelog, as [Stamp each build with its version](static-sites.md#stamp-each-build-with-its-version) describes. The stamp names the last commit that changed the site, not the head, so a merge that leaves the site alone builds the same digest and the run publishes nothing for it. For this repository's demo sites:
@@ -52,6 +60,7 @@ With `RECONCILE_DATA` set, a run also does these things:
 - It refuses a data clone with uncommitted changes, fetches the data repository's default branch and moves the data clone to its head, as it does for the code.
 - It runs `sitesync export` before the build, and gives `plan` and `apply` `--data` and `--state RECONCILE_STATE`. The build must read rows only from `RECONCILE_STATE/export/` and write each copy to `RECONCILE_STATE/dist/<copy>/`, because sitesync reads a build of such a site there.
 - It keeps each copy's record in the data repository, at `records/<copy>.json` in the data root. Before `plan`, it copies that record into the state folder, where sitesync reads records, and removes a state record the data repository lacks, so a new runner with an empty state folder sees what is published. After `apply`, it commits only that file in the data clone with the usual message and pushes it to the data repository's default branch without force. Nothing is pushed to the code repository. A record names a copy's address, so it stays in the data repository, which is the private one.
+- Its GitHub statuses carry no address, because GitHub shows a status's address to everyone who can read the code repository. `RECONCILE_ADDRESSES` defaults to `none` for such a site, and the run refuses `record`.
 - A commit that lands only in the data repository and changes a published collection changes the export and the build's digest, so the run publishes it as it publishes a code merge. Its statuses go to the GitHub deployment for the code commit, which the run reuses; the run writes no data commit to GitHub.
 - A claim also names the data commit, and a claim in progress holds off a run only when it names the same code commit and the same data commit.
 - When a row merges into the data repository after the run fetched it, the push of the record is refused: the run posts `error`, releases its claim and exits 2, and the next run publishes the newer rows.
@@ -88,10 +97,12 @@ With `RECONCILE_DEPLOYMENTS=github`, the default, the script reports each copy a
 | --- | --- |
 | `queued` | The run claimed the copy, or the copy waits for an agent: the description then says "needs an agent session". |
 | `in_progress` | `apply` is running. |
-| `success` | The record is on the default branch. The status links to the copy's address. |
+| `success` | The record is on the default branch. The status links to the copy's address, unless `RECONCILE_ADDRESSES` is `none`. |
 | `error` | `apply` failed, or the record's push was refused. |
 
 The run uses one deployment per copy and commit, and a rerun adds to it, so a run after a failure or an agent session does not start another. A run with nothing to publish calls `gh` no time. `RECONCILE_DEPLOYMENTS=none` reports nothing, for a repository that is not on GitHub.
+
+For a copy whose address should stay private, set `RECONCILE_ADDRESSES=none`: the run still reports each state, but the `success` status links nowhere. A site whose rows live in a data repository always reports this way, since its records, which hold the addresses, stay in the data repository.
 
 sitesync itself never calls GitHub: only the script does.
 
@@ -132,4 +143,8 @@ The build runs code from the default branch with the run's access to the adapter
 
 ## What is tested
 
-The tests in `crates/sitesync/tests/reconcile_example.rs` run the script against a scripted host, a bare repository in place of GitHub and a stand-in for `gh`: a first merge, a rerun, two merges with no run between them, two runs started together, a run that finds a claim in progress, a run stopped after the publish, a copy that needs an agent, a revert, a held lock, a clone with changes, and a merge outside a stamped site, which publishes nothing. For a site whose rows live in a bare data repository, they also run a first publish, a rerun, a rerun with an empty state folder, a code merge, a row merged into the data repository alone, a claim for older rows, a claim for the same rows, two runs started together, a copy that needs an agent, a refused push to the data repository, and a data clone with changes. They also check that the script pushes without force and lists every setting it reads. No test runs it against a real host or GitHub.
+The tests in `crates/sitesync/tests/reconcile_example.rs` run the script against a scripted host, a bare repository in place of GitHub and a stand-in for `gh`: a first merge, a rerun, two merges with no run between them, two runs started together, a run that finds a claim in progress, a run stopped after the publish, a copy that needs an agent, a revert, a held lock, a clone with changes, and a merge outside a stamped site, which publishes nothing. For a site whose rows live in a bare data repository, they also run a first publish, a rerun, a rerun with an empty state folder, a code merge, a row merged into the data repository alone, a claim for older rows, a claim for the same rows, two runs started together, a copy that needs an agent, a refused push to the data repository, and a data clone with changes. They also check that the script pushes without force and lists every setting it reads, that a site with data sends GitHub no address, and that `RECONCILE_ADDRESSES=none` sends statuses only.
+
+The tests whose names start with `synthetic_` run the script as a private copy would: `RECONCILE_DEPLOYMENTS=none`, a Pages copy on the fake host, a Claude copy that stops at a work order, and a data repository that holds a published collection and a private one. They check that the build reads rows only from the export, which leaves out the private collection; that a row merged into the data repository alone publishes a new build whose stamp names the same source commit and version; and that the last line reports the Claude copy as queued, with no publish and no record, apart from the Pages copy, which is deployed and recorded. Two of them break the setup on purpose, a build that also reads the private rows from the data clone and a copy of the script that reports a queued copy as deployed, and check that the same checks then report the problem.
+
+No test runs the script against a real host or GitHub. Run them with `cargo test -p sitesync --test reconcile_example`; `mise run ci` runs them too.
