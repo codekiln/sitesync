@@ -1,0 +1,3 @@
+{"body":"Agents that talk to each other.","host":"claude","host_id":"pg-agents","id":"claude:pg-agents","namespace":"Garden/Agents","title":"Agents"}
+{"body":"A made-up knowledge garden for the rehearsal.","host":"claude","host_id":"pg-garden","id":"claude:pg-garden","namespace":"Garden","title":"Garden"}
+{"body":"How two sample agents exchange messages.","host":"claude","host_id":"pg-messenger","id":"claude:pg-messenger","namespace":"Garden/Agents/Messenger","title":"Messenger"}

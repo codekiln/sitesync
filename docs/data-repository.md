@@ -223,6 +223,24 @@ Every row keeps its id, because ids come from the rows files. A row with a tombs
 
 The test `site_is_restored_from_a_backup_into_empty_targets` in `crates/sitesync/tests/backup.rs` runs these steps with made-up rows, a fake store and a fake host, after deleting the original data checkout, store, state folder and host. It checks that `plan --restore` refuses the copy until it has a record, then writes the record directly in place of publishing the copy again. Run it with `cargo test -p sitesync --test backup`. `mise run drill:backup` installs sitesync into a new folder under `~/.cache/sitesync/` and runs the same tests against that copy.
 
+## Rehearse the split with a made-up messenger garden
+
+The fixture `crates/sitesync/tests/fixtures/messenger-garden` is a site and a data root for a messenger that keeps a knowledge garden. It holds no real person or conversation. The `pages` collection is published and holds a tree of pages named by `namespace`, such as `Garden/Agents/Messenger`. The `threads` and `messages` collections are private because they do not say `publish`. A thread names its page in `page`, and a message names its thread in `thread` and, for a reply, its parent in `parent`, each by `host_id`. A page's id is its `host_id`, separate from its `namespace`, so a rename could keep the id and the threads that name it. No test renames a page yet.
+
+Run the rehearsal with `cargo test -p sitesync --test messenger_garden`. Each test builds an app repository and a data repository in separate folders, then runs `check`, `export`, `backup` and `backup --verify`. The restore test copies the backup's files into an empty data repository by hand, as [Restore from a backup](#restore-from-a-backup) steps 2 and 3 describe, then runs `check`, `backup` and `export` on it. The tests check that:
+
+- the export holds only `pages`, and no private value reaches the export, the app repository's files or history, or the output of `export`, `backup` and `backup --verify` in the first three tests;
+- a restored data repository gives a backup with the same bytes, and the same export, as the original;
+- a data root with another id is refused.
+
+The test file also contains a Markdown writer, used only by the tests, that writes the garden as Obsidian-style Markdown from the backup folder: one file per page at its namespace, links to each page's parent and children, and each thread with replies nested under the message they answer. A removed message does not appear. Built from the export instead, the Markdown holds the public pages and no discussion.
+
+### Gaps this rehearsal shows
+
+- `sitesync` has no Markdown export. The writer is test code that reads the documented backup folder. A command of its own, or a published schema for page, thread and message links, is a decision for a later change.
+- sitesync stores each collection as rows. The links above are plain text fields that `check` does not follow, so a thread can name a page that is missing.
+- The test does not restore readers' rows to a host. The test `site_is_restored_from_a_backup_into_empty_targets` covers that step with a fake host, and the garden's `plan --restore` would use the same path.
+
 ## Recovery
 
 Each loss below is repaired with commands sitesync already has, and every row keeps its id.
