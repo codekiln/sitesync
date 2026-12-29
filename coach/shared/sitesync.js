@@ -853,13 +853,15 @@ function idbDone(tx) {
  * `send(write)` delivers one write to the host and resolves to the host's
  * answer: `{ok: true, applied, row}` when the host holds the write, or an
  * answer with `ok` false, such as a refused `state` write, which stays in
- * the outbox marked `refused` and is not sent again. `send` throws when the
+ * the outbox marked `refused` and is not sent again until the reader
+ * settles it with resolve(). A refusal's `row` is the host's current row,
+ * and its `version` is what a new write names as its base. `send` throws when the
  * write may not have arrived, such as a network failure or an answer that
  * never came; the sender then tries again with the same mutation id.
  *
  * Only one tab per account sends at a time, under the Web Lock
  * `sitesync:<site>:<account key>:outbox`, and every tab hears of added,
- * confirmed and refused writes on a BroadcastChannel of the same name. The
+ * confirmed, refused and settled writes on a BroadcastChannel of the same name. The
  * outbox sends when it opens, when the browser comes online, when the tab
  * becomes visible, and when the page calls flush().
  */
@@ -900,6 +902,11 @@ export async function openLocal({ site, schema = 1, account, send, env = {} }) {
   local._watch();
   local.flush();
   return local;
+}
+
+/** A host row from an answer, as plain values, or null when it has no id a host accepts. */
+function hostRow(row) {
+  return row && typeof row === "object" && ROW_ID.test(String(row.id)) ? plain(row) : null;
 }
 
 /** One account's local store and outbox; made by openLocal. */
@@ -950,7 +957,7 @@ class LocalStore {
     if (e.document && e.document.addEventListener) e.document.addEventListener("visibilitychange", this._onVisible);
   }
 
-  /** Call `listener(event)` when a write is added, confirmed or refused, here or in another tab. Returns a function that stops it. */
+  /** Call `listener(event)` when a write is added, confirmed, refused or settled, here or in another tab. Returns a function that stops it. */
   subscribe(listener) {
     this._listeners.add(listener);
     return () => this._listeners.delete(listener);
@@ -1018,21 +1025,81 @@ class LocalStore {
   /**
    * Remove a confirmed write from the outbox and keep the host's row for it
    * among the rows read, in one transaction, so the page never finds the
-   * write in neither place.
+   * write in neither place. A later change to the same `state` row, made
+   * before this one was confirmed, named the version this one replaced; it
+   * now names the version this one made, so the host does not refuse the
+   * reader's own change as a conflict.
    */
-  async _confirm(entry, row) {
+  async _confirm(entry, answerRow) {
     const tx = this._tx(["outbox", "rows"], "readwrite");
-    tx.objectStore("outbox").delete(entry.order);
-    if (row && typeof row === "object" && ROW_ID.test(String(row.id))) {
-      tx.objectStore("rows").put({ collection: entry.collection, id: String(row.id), row: plain(row) });
+    const outbox = tx.objectStore("outbox");
+    outbox.delete(entry.order);
+    const row = hostRow(answerRow);
+    if (row) {
+      tx.objectStore("rows").put({ collection: entry.collection, id: String(row.id), row });
+      if (entry.kind === "state" && Number.isInteger(row.version)) {
+        for (const w of await idbAsk(outbox.getAll())) {
+          if (w.order > entry.order && !w.refused && w.kind === "state" && w.collection === entry.collection && w.id === entry.id && w.base === entry.base) {
+            outbox.put({ ...w, base: row.version });
+          }
+        }
+      }
     }
     await idbDone(tx);
   }
 
+  /** Mark a write refused and keep the host's current row, which the answer carries, among the rows read. */
   async _refuse(entry, answer) {
-    const tx = this._tx(["outbox"], "readwrite");
+    const tx = this._tx(["outbox", "rows"], "readwrite");
     tx.objectStore("outbox").put({ ...entry, refused: plain(answer) || {} });
+    const row = hostRow(answer && answer.row);
+    if (row) tx.objectStore("rows").put({ collection: entry.collection, id: String(row.id), row });
     await idbDone(tx);
+  }
+
+  /** The writes the host refused, oldest first: each keeps the reader's `fields` and the host's answer in `refused`. */
+  async conflicts() {
+    return (await this.list()).filter((w) => w.refused);
+  }
+
+  /**
+   * Settle a refused write. "mine" sends the reader's fields again as a new
+   * write, with a new mutation id, against the version of the host's row the
+   * refusal returned (`refused.row.version`, or none when it returned no
+   * row). "discard" drops the reader's version; the host's row is already
+   * among the rows read. Both remove the refused write in the same
+   * transaction. Resolves to the new write for "mine", or null; null too
+   * when no refused write has that mutation id, as when another tab settled
+   * it first. Call flush() to send the new write.
+   */
+  async resolve(mutation, choice) {
+    if (choice !== "mine" && choice !== "discard") throw new Error('sitesync: a refused write is settled with "mine" or "discard"');
+    const tx = this._tx(["outbox"], "readwrite");
+    const outbox = tx.objectStore("outbox");
+    const entry = (await idbAsk(outbox.getAll())).find((w) => w.refused && w.mutation === mutation);
+    let again = null;
+    if (entry) {
+      outbox.delete(entry.order);
+      if (choice === "mine") {
+        const row = hostRow(entry.refused.row);
+        const next = mutationId(this._env.random);
+        again = {
+          mutation: next,
+          collection: entry.collection,
+          kind: entry.kind,
+          id: entry.kind === "append" ? next : entry.id,
+          base: entry.kind === "state" && row && Number.isInteger(row.version) ? row.version : null,
+          at: this._env.now(),
+          fields: entry.fields,
+        };
+        again.order = await idbAsk(outbox.add(again));
+      }
+    }
+    await idbDone(tx);
+    if (!entry) return null;
+    this._announce({ type: "resolved", mutation, choice, collection: entry.collection });
+    if (again) this._announce({ type: "added", mutation: again.mutation, collection: again.collection });
+    return again;
   }
 
   /**
@@ -1167,7 +1234,7 @@ class LocalStore {
       if (!page || !Array.isArray(page.rows) || typeof page.cursor !== "string" || page.cursor === "") {
         throw new Error(`sitesync: the host's answer for ${collection} has no rows and cursor`);
       }
-      const rows = page.rows.filter((r) => r && typeof r === "object" && ROW_ID.test(String(r.id)));
+      const rows = page.rows.map(hostRow).filter(Boolean);
       await this._putPage(collection, rows, page.cursor, replace);
       replace = false;
       for (const r of rows) ids.push(String(r.id));
@@ -1181,7 +1248,7 @@ class LocalStore {
     const tx = this._tx(["rows", "cursors"], "readwrite");
     const store = tx.objectStore("rows");
     if (replace) store.delete(IDBKeyRange.bound([collection], [collection, []]));
-    for (const row of rows) store.put({ collection, id: String(row.id), row: plain(row) });
+    for (const row of rows) store.put({ collection, id: String(row.id), row });
     tx.objectStore("cursors").put({ collection, cursor });
     await idbDone(tx);
   }
