@@ -156,6 +156,47 @@ fn tombstone(hid: &str) -> String {
     format!(r#"{{"host":"claude","host_id":"{hid}","id":"claude:{hid}","removed":true}}"#)
 }
 
+/// The id of the tombstone `T::new` and the privacy fixture both write.
+const TOMBSTONED: &str = "claude:r2";
+
+/// The tombstones in a tree's published data: each line of every `.jsonl`
+/// rows file under `dir` that parses to a row saying `"removed": true` or
+/// carrying the tombstoned row's id. Other files, such as the site's shared
+/// scripts, may use the word "removed" freely.
+fn tombstones_in(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "jsonl") {
+                let text = fs::read_to_string(&p).unwrap();
+                found.extend(tombstone_lines(&text).map(|l| format!("{}: {l}", p.display())));
+            }
+        }
+    }
+    found
+}
+
+/// The lines of a rows file that are a tombstone or the tombstoned row.
+fn tombstone_lines(rows: &str) -> impl Iterator<Item = &str> {
+    rows.lines().filter(|l| match json::parse(l, json::LIMITS) {
+        Ok(Value::Obj(row)) => {
+            row.get("removed") == Some(&Value::Bool(true))
+                || row.get("id") == Some(&Value::Str(TOMBSTONED.into()))
+        }
+        _ => false,
+    })
+}
+
+/// Whether text that is not a rows file, such as the plan or the command
+/// output, holds a tombstone's marker or names the tombstoned row.
+fn names_a_tombstone(text: &str) -> bool {
+    text.contains(r#""removed":true"#) || text.contains(TOMBSTONED)
+}
+
 struct T {
     app: PathBuf,
     site: PathBuf,
@@ -426,8 +467,7 @@ fn export_leaves_out_tombstones() {
     let o = t.run(&["export"]);
     assert_eq!(code(&o), 0, "{}", out(&o));
     let rows = t.exported("data/recipes.jsonl").unwrap();
-    assert!(!rows.contains("removed"), "{rows}");
-    assert!(!rows.contains("claude:r2"), "{rows}");
+    assert_eq!(tombstone_lines(&rows).count(), 0, "{rows}");
     assert_eq!(rows.lines().count(), 1, "{rows}");
 }
 
@@ -724,9 +764,54 @@ fn build_with_data_root_present_holds_no_private_row() {
         !all.contains(&t.secret.0),
         "the build names a private photo"
     );
-    assert!(!all.contains("removed"), "the build holds a tombstone");
+    let found = tombstones_in(&built);
+    assert!(found.is_empty(), "the build holds a tombstone: {found:?}");
     let secret = String::from_utf8_lossy(&t.secret.1).into_owned();
     assert!(!all.contains(&secret), "the build holds a private photo");
+}
+
+#[test]
+fn tombstone_checks_catch_a_tombstone_and_ignore_the_word_removed() {
+    let t = T::new("tombstone-checks");
+    t.page();
+    assert_eq!(code(&t.run(&["export"])), 0);
+    let dist = t.state.join("dist");
+    let o = site_build(&[
+        "--site",
+        t.site.to_str().unwrap(),
+        "--copy",
+        "claude",
+        "--out",
+        dist.to_str().unwrap(),
+        "--export",
+        t.export().to_str().unwrap(),
+    ]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    let built = dist.join("claude");
+    // A shared script whose comment says "removed" is not a tombstone.
+    fs::write(
+        built.join("app.js"),
+        "// The old cache is removed when a new build starts.\n",
+    )
+    .unwrap();
+    assert_eq!(tombstones_in(&built), Vec::<String>::new());
+    assert!(!names_a_tombstone("a removed file is set to null"));
+    // Each check catches a tombstone, and the row it removed, once present.
+    for (row, why) in [
+        (tombstone("r2"), "a tombstone"),
+        (recipe("r2", "Soup", &t.shared.0), "the tombstoned row"),
+    ] {
+        for dir in [t.export(), built.clone()] {
+            let file = dir.join("data/recipes.jsonl");
+            let rows = fs::read_to_string(&file).unwrap();
+            fs::write(&file, format!("{rows}{row}\n")).unwrap();
+            assert_eq!(tombstones_in(&dir).len(), 1, "{why} in {}", dir.display());
+            let held = fs::read_to_string(&file).unwrap();
+            assert_eq!(tombstone_lines(&held).count(), 1, "{why}");
+            fs::write(&file, rows).unwrap();
+        }
+        assert!(names_a_tombstone(&row), "{why}");
+    }
 }
 
 #[test]
@@ -937,6 +1022,13 @@ fn privacy_fixture_reaches_no_export_build_or_output() {
     let exported = T::all_text(&t.export());
     let built = T::all_text(&dist.join("claude"));
     let planned = fs::read_to_string(t.state.join("plan.json")).unwrap();
+    for (what, dir) in [("export", t.export()), ("build", dist.join("claude"))] {
+        let found = tombstones_in(&dir);
+        assert!(found.is_empty(), "the {what} holds a tombstone: {found:?}");
+    }
+    for (what, text) in [("plan", &planned), ("output", &said)] {
+        assert!(!names_a_tombstone(text), "the {what} holds a tombstone");
+    }
     for (what, text) in [
         ("export", &exported),
         ("build", &built),
@@ -951,7 +1043,6 @@ fn privacy_fixture_reaches_no_export_build_or_output() {
             !text.contains(&t.secret.0),
             "the {what} names a private photo"
         );
-        assert!(!text.contains("removed"), "the {what} holds a tombstone");
     }
     // A published row keeps its author metadata, which the build shows.
     for text in [&exported, &built] {
