@@ -1,5 +1,5 @@
 // The expected-failure runner the offline-sync cases share, for cases the
-// browser module cannot pass yet: local.mjs (tasks 4.1, 4.3 and 4.4), and
+// browser module cannot pass yet: local.mjs (tasks 4.1 and 4.4), and
 // outbox.mjs, whose cases task 4.2 made required.
 //
 // Every check in a case names the spec requirement it checks.

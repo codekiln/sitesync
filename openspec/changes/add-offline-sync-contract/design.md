@@ -263,7 +263,7 @@ Before task 4.2 every case stopped at its first check that needs the outbox: the
 - **The sender reads the outbox again under the lock** before each write, so a tab that waited for the lock finds the writes another tab already sent gone.
 - **A mutation id is 32 hexadecimal digits**, the 128 random bits of D5, which every adapter accepts as a row id.
 - **The database is created whole.** `sitesync:<site>:<account key>` gets its `rows`, `cursors`, `outbox`, `uploads` and `meta` object stores at version 1, so tasks 4.3 and 4.4 add no upgrade. The account key is the SHA-256 of the account id. When the manifest's `schema` differs from the one `meta` recorded, the rows and cursors are dropped and the outbox stays. Task 4.3 moved the test page's host rows and cursors into this database.
-- **The test page sends its `state` setting outside the outbox**, as before, so "Two devices change one setting" keeps its steps. Task 4.3 moves it into the outbox along with the conflict view.
+- **The test page sent its `state` setting outside the outbox** until task 4.3 moved it in, along with the conflict view (see "The conflict view" below).
 
 **Reading after a cursor.** Task 4.3 added `catchUp(collection, read)` to the local store. Building it settled these points:
 
@@ -274,6 +274,14 @@ Before task 4.2 every case stopped at its first check that needs the outbox: the
 - **`catchUp` resolves to what it read**: the cursor it presented, the ids in the host's order, the cursor after them, and the refused cursor or null. The test page records each in `window.smoke`, and the host-contract cases read the stored cursor with `window.smoke.cursor(collection)`.
 
 "Catching up after a flight" and "The store was replaced" in `contract.mjs` run through `catchUp`, and still fail against a host that breaks `read_from_start` or `accept_any_store`.
+
+**The conflict view.** Task 4.3 added `conflicts()` and `resolve(mutation, choice)` to the local store, and moved the test page's channel setting into the outbox. Building them settled these points:
+
+- **A refusal carries the host's row.** An answer with `ok` false keeps the write in the outbox marked `refused`, and the host's current row, the answer's `row`, joins the rows read in the same transaction. The page shows both from the local store, so the choice survives a reload, as "Conflict recovery" checks.
+- **"mine" is a new write.** It gets a new mutation id and names, as its base, the `version` of the row the refusal returned. The refused write leaves the outbox in the same transaction the new one joins it. If the row changed again meanwhile, the host refuses the new write too, and the reader chooses again; nothing replaces a version its writer never saw.
+- **"discard" sends nothing.** It removes the refused write; the host's row is already among the rows read.
+- **Two changes to one row before either is confirmed are not a conflict.** Both name the version the page read. When the first is confirmed, the outbox moves the base of every later unsent change to the same row to the version the first made, in the transaction that removes the first. Without this the host would refuse the reader's second change as a conflict with their own first one. `browser:smoke` checks it, and fails when the base is left alone.
+- **Another tab may settle a conflict first.** `resolve` reads the outbox under its transaction and does nothing when the refused write is gone; every tab hears `resolved` on the BroadcastChannel.
 
 **What the cases read from the driver.** `Tab.sentWrites()` lists every `POST /api/write` the tab sent, with its body and its answer or network error, so a case counts delivery attempts even when the host's answer was dropped. It sees requests a tab makes. If the browser module sends from a worker, the driver must attach to that worker too.
 
@@ -291,9 +299,9 @@ The run stays on the machine: Chrome's background services are off, and its host
 
 #### The local cases
 
-`local.mjs` (tasks 3.7 to 3.9) holds the cases that the browser module's conflict view, account storage, uploads and app shell decide. Each is listed in `expected-failures.json` under `local.mjs` until the task named below makes it pass. The six take about 5 seconds.
+`local.mjs` (tasks 3.7 to 3.9) holds the cases that the browser module's conflict view, account storage, uploads and app shell decide. Each is listed in `expected-failures.json` under `local.mjs` until the task named below makes it pass; task 4.3 made "Conflict recovery" pass and deleted its entry. The six take about 6 seconds.
 
-| Case | What it checks | Requirement it fails on today | Task that makes it pass |
+| Case | What it checks | Requirement it fails on before its task | Task that makes it pass |
 | --- | --- | --- | --- |
 | Conflict recovery | After "Two devices change one setting", the laptop shows both topics and offers to send its own again or discard it; its version is still offered after the tab is reopened; choosing it sends a write against the phone's version, which the host applies | A refused write is shown, never dropped | 4.3 |
 | Sign-out with unsent writes | A reader with one sent and two unsent messages signs out; the page offers to send or save them, and saving gives a file holding both mutation ids; afterwards no database, cache or `localStorage` key names the account or its key, and nothing more reached the host | Local data belongs to one account | 4.4 |
@@ -302,7 +310,7 @@ The run stays on the machine: Chrome's background services are off, and its host
 | A photo sent offline | A message with a photo of made-up bytes, written offline; after reconnecting the host stores one file under the bytes' SHA-256, the row names the host's reference, and no row naming a file was sent before the host confirmed that file | An upload is sent before the row that names it | 4.4 |
 | Opening the app offline after an update | The page opens online as build `fake-build-1` and a service worker holds it; build `fake-build-2`, with a new row, replaces the files on the host; the page opened with the network off loads, and its HTML, script and `sitesync-build.json` all say `fake-build-1` and it shows no row of the new build | The app shell matches one build | 4.1 |
 
-Today the conflict case stops because the page offers no choice, the three account cases because the page has no sign-out, the photo case because the page has no way to attach a file, and the app-shell case because no service worker holds the page.
+Before task 4.3 the conflict case stopped because the page offered no choice; it now runs to its end, and fails on its requirement when "mine" keeps the refused write's old base. Today the three account cases because the page has no sign-out, the photo case because the page has no way to attach a file, and the app-shell case because no service worker holds the page.
 
 **What the cases read from the page.** Tasks 4.1, 4.3 and 4.4 wire the test page to the browser module so it keeps this markup:
 
