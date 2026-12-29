@@ -1,6 +1,6 @@
 # Offline use
 
-sitesync is building offline support in steps. Today a page can open with no network, keep a reader's writes until the network returns, and sign a reader out without losing them; offline uploads come later. This guide says what each host allows, what is still unknown, how to make a page open offline, and the contract sitesync follows for pages that keep working without a network. The plan and its sources are in the [offline sync design](../openspec/changes/add-offline-sync-contract/design.md), and the requirements in the [offline-sync spec](../openspec/changes/add-offline-sync-contract/specs/offline-sync/spec.md).
+sitesync is building offline support in steps. Today a page can open with no network, keep a reader's writes and attached files until the network returns, and sign a reader out without losing them. This guide says what each host allows, what is still unknown, how to make a page open offline, and the contract sitesync follows for pages that keep working without a network. The plan and its sources are in the [offline sync design](../openspec/changes/add-offline-sync-contract/design.md), and the requirements in the [offline-sync spec](../openspec/changes/add-offline-sync-contract/specs/offline-sync/spec.md).
 
 ## What each host allows
 
@@ -44,14 +44,31 @@ if (!r.signedOut) {
 
 Signing out deletes that account's database and the caches named for it, and the account's other open tabs close their copies. Other accounts, other sites on the same address, and the app's cached files are left alone. The design's "Signing out" section has the details.
 
+## Attach a file to an offline write
+
+A page whose rows name a file, such as a message with a photo, passes an upload handle to `site.openLocal()` and gives each file with its write. The handle has the shape `site.use("upload")` returns, so a page on a copy with the `upload` feature passes that handle as it is:
+
+```js
+const { handle } = await site.use("upload");
+const local = await site.openLocal({ account, send, upload: handle });
+await local.add({ collection: "photos", kind: "append", fields: { caption }, files: { photo: file } });
+```
+
+The outbox keeps the file in the browser under its SHA-256 and sends it before the row. The row is sent only once the host has answered with its reference for the file, and its `photo` field holds that reference. A failed upload is tried again, and the row waits. A file larger than 32 MiB, or one the browser says it has no room for, is refused when the reader adds it. The browser deletes its copy once no unsent write names the file.
+
+A file saved at sign-out is named by its SHA-256 in the saved JSON, but the JSON does not hold the file's bytes.
+
+This is checked only against the local stand-in host in `tests/browser/`. Whether a Claude artifact or a ChatGPT Site takes an upload from a page that was offline, and keeps it under the same reference, has not been checked on a live host.
+
 ## How an offline page works
 
 1. **The app opens from a cache.** A service worker keeps every file of one build. A new build replaces the cache only after all of its files are stored, so a page never mixes two builds.
 2. **Writes wait in an outbox.** Each write gets an id when the reader makes it. The outbox survives a reload, and the page sends its writes in order when the network returns. With several tabs open, only one sends.
 3. **The host stores each write once.** A write that arrives twice, because an answer was lost, is stored once. This is why the id is chosen in the browser and never changes.
 4. **The page catches up after a cursor.** It asks the host for rows changed since the last position it read. Positions come from the host, never from the reader's clock.
-5. **A conflict is shown, not lost.** When a reader changes a row, such as a channel's topic, that someone else changed in the meantime, the host refuses the change and the page shows both versions so the reader can choose.
-6. **Rows reach git as before.** `sitesync pull` reads an offline write only after its host stored it, and merges it like any other row. A write still in a reader's outbox is not in git yet.
+5. **A file goes before the row that names it.** The host stores each file once, and no row reaches the host naming a file the host does not hold.
+6. **A conflict is shown, not lost.** When a reader changes a row, such as a channel's topic, that someone else changed in the meantime, the host refuses the change and the page shows both versions so the reader can choose.
+7. **Rows reach git as before.** `sitesync pull` reads an offline write only after its host stored it, and merges it like any other row. A write still in a reader's outbox is not in git yet.
 
 ## Things a site owner should know
 
