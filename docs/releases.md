@@ -133,7 +133,7 @@ Because the host and the target differ, cargo-dist runs `rustup target add aarch
 macos-15-intel  x86_64-apple-darwin  --artifacts=local --target=aarch64-apple-darwin
 ```
 
-The `Apple silicon cross-build` workflow, `.github/workflows/apple-silicon.yml`, checks this on every pull request that changes a `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `dist-workspace.toml`, the build flags or `release.yml`. It fails when `dist plan` names a different runner, runs the release build's `dist build` command for `aarch64-apple-darwin` on `macos-15-intel`, and fails unless `lipo -archs` reports `arm64` alone for every program in the six archives. It publishes nothing; it keeps the archives as a workflow artifact for three days. Checksums, attestations and the identical-build check are the same as for every other target.
+The `Apple silicon cross-build` workflow, `.github/workflows/apple-silicon.yml`, checks this on every pull request that changes a `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `dist-workspace.toml`, the build flags or `release.yml`. It plans the release for the tag `v<version>` of the workspace version, so the check gives the same answer before and after that tag exists, and fails when `dist plan` names a different runner or fails itself, printing dist's own error. It then runs the release build's `dist build` command for `aarch64-apple-darwin` on `macos-15-intel`, and fails unless `lipo -archs` reports `arm64` alone for every program in the six archives. It publishes nothing; it keeps the archives as a workflow artifact for three days. Checksums, attestations and the identical-build check are the same as for every other target.
 
 ## Identical builds
 

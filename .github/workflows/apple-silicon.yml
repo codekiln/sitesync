@@ -46,10 +46,10 @@ jobs:
           cat "$RUNNER_TEMP/untagged.err"
           head -c 3000 "$RUNNER_TEMP/untagged.json"; echo
           jq -c '{announcement_tag, ci}' "$RUNNER_TEMP/untagged.json"
-      # dist plans a release for the tag it is given. Without --tag it infers
-      # one from the workspace version, so name that tag here: the plan then
-      # does not depend on whether the version is tagged yet.
-      # docs/releases.md#runners explains this check.
+      # Plan the release for the workspace version's tag, which need not exist
+      # yet. With --output-format=json, dist prints a failure as one line of
+      # JSON on stdout and the details on stderr, so keep both and show them:
+      # a failed plan must not look like a missing runner.
       - name: Check that dist plans this runner for the target
         run: |
           version="$(cargo metadata --no-deps --format-version 1 | jq -r '[.packages[].version] | unique | if length == 1 then .[0] else error("workspace packages have different versions: \(.)") end')"
