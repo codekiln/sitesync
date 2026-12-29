@@ -8,7 +8,9 @@
 #                     https://github.com/OWNER/REPO/issues/new [default: the tag as committed]
 #   --out DIR         An absolute folder that receives <copy>/ [default: SITE/dist]; needs --site
 #   --project-id ID   The ChatGPT Site's project id; required for --copy chatgpt, whose
-#                     build is a static Sites project: .openai/hosting.json and dist/
+#                     build is a Sites project: .openai/hosting.json and dist/. A site
+#                     with worker/ai.js gets a Worker, dist/server/index.js, that
+#                     serves its pages and its ai route; any other site, static pages
 #   --export DIR      For a site whose manifest says data: the absolute folder
 #                     `sitesync export` wrote, STATE/export. The build reads rows
 #                     and uploads from it alone, never from a data checkout, and
@@ -114,7 +116,7 @@ set_meta() {
 # Each build is self-contained: the shared files are copied in and the
 # ../shared/ links point at the copy. records/, dist/ and .sitesync/ are
 # left out, so committing a record never changes a build, and so is
-# worker/, the server code a ChatGPT Site's build uses.
+# worker/, the server code a ChatGPT Site's build bundles into its Worker.
 #
 # Every page gets <meta name="sitesync-host">, which tells the browser
 # module which host's backend to use. A GitHub Pages build is "static".
@@ -184,6 +186,7 @@ stamp_build() {
     inputs=(--input "$site" --input site/shared)
   fi
   inputs+=(--input .mise/tasks/site/build)
+  [[ $name == chatgpt && -f $site/worker/ai.js ]] && inputs+=(--input .mise/lib/chatgpt-worker.mjs)
   [[ -n $forms ]] && repo=(--repository "${forms%/issues/new}")
   "$stamp" stamp "$site" --out "$out" "${inputs[@]}" ${repo[@]+"${repo[@]}"} >/dev/null
   # stamp allows only letters, digits, spaces and ._:+()/- in a label and
@@ -213,11 +216,20 @@ build() {
   fi
   out=$root/$name
   rm -rf "$out"
+  local worker=''
   if [[ $name == chatgpt ]]; then
-    # A static Sites project: the pages under dist/, the Site's id beside them.
     mkdir -p "$out/.openai"
-    printf '{"project_id": "%s", "static": {"directory": "dist"}}\n' "$project_id" >"$out/.openai/hosting.json"
-    out=$out/dist
+    if [[ -f $site/worker/ai.js ]]; then
+      # A Worker Sites project: dist/server/index.js, written below, serves
+      # the pages and the ai route, which keeps its spend limits in D1.
+      worker=$out
+      printf '{"project_id": "%s", "d1": "DB", "r2": null}\n' "$project_id" >"$out/.openai/hosting.json"
+      out=$out/pages
+    else
+      # A static Sites project: the pages under dist/, the Site's id beside them.
+      printf '{"project_id": "%s", "static": {"directory": "dist"}}\n' "$project_id" >"$out/.openai/hosting.json"
+      out=$out/dist
+    fi
   fi
   mkdir -p "$out"
   if [[ "$site" == site ]]; then
@@ -266,6 +278,13 @@ build() {
     node examples/garden/build.mjs "$out/garden/notes"
   fi
   [[ -n $stamp ]] && stamp_build "$site" "$out"
+  if [[ -n $worker ]]; then
+    # The Sites plugin's Worker starter ships no file beside the module, so
+    # the finished pages go inside it, and the pages folder goes away.
+    mkdir -p "$worker/dist/server"
+    node "$(dirname "${BASH_SOURCE[0]}")/../../lib/chatgpt-worker.mjs" --site "$site" --pages "$out" --copy "$name" --out "$worker/dist/server/index.js"
+    rm -rf "$out"
+  fi
   echo "built $root/$name"
 }
 shopt -s nullglob

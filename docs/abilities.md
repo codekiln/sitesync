@@ -87,7 +87,7 @@ On a Claude artifact, `context` is added after the instructions. The ChatGPT bac
 
 ## The ChatGPT route
 
-A ChatGPT Site has no model of its own. The page sends `POST /sitesync/ai/<feature>` with `{"messages": [...]}` to the Site's own server code. `site/coach/worker/ai.js` is a reference route; wire it into the Site's Worker. The route:
+A ChatGPT Site has no model of its own. The page sends `POST /sitesync/ai/<feature>` with `{"messages": [...]}` to the Site's own server code. `site/coach/worker/ai.js` is a reference route, and `site:build` puts it in the Site's Worker for you (see [The ChatGPT build](#the-chatgpt-build)). The route:
 
 - serves only the `ai` features the copy uses, from a list fixed at build time, and answers 404 for any other name, so a `link` entry never spends money;
 - answers 401 without a signed-in reader, and 403 for another origin or a body that is not JSON;
@@ -97,6 +97,31 @@ A ChatGPT Site has no model of its own. The page sends `POST /sitesync/ai/<featu
 - stores and logs no message text.
 
 The page maps 401 to `sign_in_required`, 404 and 503 to `unavailable`, 413 to `too_large`, 429 to `rate_limited`, and any other answer to `failed`.
+
+### The ChatGPT build
+
+For a site that holds `worker/ai.js`, `mise run site:build --site <site> --copy chatgpt --project-id <id>` writes a Worker Sites project, the form the Sites plugin takes for a Site with server code:
+
+- `.openai/hosting.json` names the Site and the D1 binding `DB`, where the route counts calls against its limits.
+- `dist/server/index.js` is one ES module that serves the built pages and sends `/sitesync/ai/<feature>` to the route. It holds every page file, because the plugin's Worker starter keeps no file beside the module.
+
+The route's build holds only the `ai` features whose entry on the copy is `use`. For each, it takes the instructions from `ai/<feature>.md`, and the model and limits from `worker/ai.json`, which you write, since these decide what each message costs:
+
+```json
+{
+  "coach": {
+    "model": "<model name>",
+    "maxOutputTokens": 400,
+    "hourlyPerReader": 20,
+    "dailyPerFeature": 200,
+    "tips": {"collection": "tips", "field": "text", "newest": 3, "max": 280}
+  }
+}
+```
+
+`maxOutputTokens`, `hourlyPerReader` and `dailyPerFeature` are whole numbers above 0. `tips` is optional: it names the collection whose newest rows in git go to the model as readers' advice, through `untrustedBlock`. The build stops when a feature the copy uses has no entry. The coach demo has no `worker/ai.json`, because its ChatGPT copy links to the Claude copy, so its route answers 404.
+
+`mise run js:test` builds the coach's ChatGPT copy and runs its Worker on this machine with a stand-in D1 database and no key, through `tests/browser/sample-worker/serve-build.mjs`. It checks that the coach answers 404 while the copy links to Claude, and that a copy that uses the coach answers 503. This shows the build carries the route; it does not show how a live Site runs it.
 
 ### The key
 
