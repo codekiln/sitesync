@@ -55,10 +55,11 @@ async function main() {
     if (notify !== "mentions") fail(`the setting after reload: ${notify}`);
     console.log("ok  after a reload the page showed the message and the setting again");
 
-    // 5. The page opens with the network off, its files answered by the
-    // driver as an app shell would, shows what it saved, and catches up
-    // when the network returns.
-    const away = await browser.defaultProfile().tab(`${host.origin}/`, { offlineFrom: site });
+    // 5. The page opens with the network off, its files answered by its
+    // app shell service worker, shows what it saved, and catches up when
+    // the network returns.
+    await page.shellHeld();
+    const away = await browser.defaultProfile().tab(`${host.origin}/`, { offline: true });
     if (await away.eval(`navigator.onLine`)) fail("the tab opened online");
     const kept = await away.eval(`document.querySelector('#messages li[data-from="host"]')?.textContent`);
     if (kept !== `git:lobby ${text}`) fail(`the message after opening offline: ${kept}`);

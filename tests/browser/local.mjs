@@ -11,8 +11,8 @@
 // against a new fake host that keeps the contract and a new browser profile.
 // A check that fails names the spec requirement it checks.
 //
-// Tasks 4.1 and 4.4 add what the account, upload and app-shell cases need,
-// so they fail today; task 4.3 made "Conflict recovery" pass.
+// Task 4.4 adds what the account and upload cases need, so they fail today;
+// task 4.3 made "Conflict recovery" pass and task 4.1 the app-shell case.
 // xfail.mjs runs them and holds each to expected-failures.json: every
 // listed case must fail on the requirement its entry names, and every other
 // case must pass. The task that makes a case pass deletes its entry.
@@ -100,7 +100,7 @@ async function writeOffline(tab, n, words) {
 
 /** Give a copy of the synthetic site a build label in each of its files. */
 function stamp(site, label) {
-  writeFileSync(join(site, "sitesync-build.json"), `${JSON.stringify({ label })}\n`);
+  writeFileSync(join(site, "sitesync-build.json"), `${JSON.stringify({ v: 1, site: "smoke", version: label, label })}\n`);
   const html = readFileSync(join(site, "index.html"), "utf8").replace(
     /(<meta charset="utf-8">)(\n  <meta name="sitesync-label" content="[^"]*">)?/,
     `$1\n  <meta name="sitesync-label" content="${label}">`,
@@ -206,11 +206,12 @@ const CASES = [
       writeFileSync(manifest, readFileSync(manifest, "utf8").replace(`"site": "smoke"`, `"site": "smoke-b"`));
       return pages;
     },
-    async run({ host, profile, dir, site }) {
+    async run({ host, profile, dir }) {
       const a = await profile.tab(`${host.origin}/a/`);
       const b = await profile.tab(`${host.origin}/b/`);
       await a.post("A made-up message on the first site.");
       await b.post("A made-up message on the second site.");
+      await b.shellHeld();
       const aStates = await writeOffline(a, 1, "left unsent on the first site");
       const bStates = await writeOffline(b, 1, "left unsent on the second site");
       await offersSignOut(a);
@@ -227,7 +228,7 @@ const CASES = [
       const after = { names: ofB(await localData(b)), files: await cachedFiles(b, prefix) };
       needs(ONE_ACCOUNT, JSON.stringify(after) === JSON.stringify(before), `signing out of the first site changed the second's data: ${JSON.stringify(before)} became ${JSON.stringify(after)}`);
       await b.close();
-      const reopened = await profile.tab(`${host.origin}/b/`, { offlineFrom: site });
+      const reopened = await profile.tab(`${host.origin}/b/`, { offline: true });
       const still = (await within(reopened, showsUnsent(1))) && (await shown(reopened, "outbox"))[0] === bId;
       needs(ONE_ACCOUNT, still, "the second site lost its unsent message when the reader signed out of the first");
       return "signing out of the first site left the second site's databases, cached files and unsent message unchanged";
@@ -302,7 +303,53 @@ const CASES = [
       needs(ONE_BUILD, mixed.length === 0, `the page mixed builds: ${JSON.stringify(labels)}`);
       const rows = await shown(tab, "git");
       needs(ONE_BUILD, !rows.includes(row.id), "the page shows a row only the new build holds");
-      return "the page opened offline entirely from the old build";
+
+      // Back online, the worker caches the new build beside the open page's
+      // old one. Another site's caches on this origin must survive it.
+      const others = ["sitesync:smoke-b:fake-build-1", "sitesync:smoker:fake-build-1"];
+      await tab.eval(`Promise.all(${JSON.stringify(others)}.map(async (n) => (await caches.open(n)).put("/b/index.html", new Response("another site"))))`);
+      await tab.online();
+      await tab.reload();
+      const cached = `caches.has("sitesync:smoke:fake-build-2")`;
+      needs(ONE_BUILD, await within(tab, cached, 5_000), "the worker did not cache the new build once the network returned");
+      await tab.close();
+      const updated = await profile.tab(`${host.origin}/`);
+      const now = await updated.eval(`(async () => ({
+        html: document.querySelector('meta[name="sitesync-label"]')?.content,
+        js: window.smokeBuild,
+        stamp: (await (await fetch("sitesync-build.json")).json()).label,
+      }))()`);
+      needs(ONE_BUILD, Object.values(now).every((l) => l === "fake-build-2"), `the next open did not use the new build: ${JSON.stringify(now)}`);
+      needs(ONE_BUILD, (await shown(updated, "git")).includes(row.id), "the new build's row is missing");
+
+      // A build whose list names a file the host lacks is never used.
+      const broken = join(site, "..", "broken");
+      cpSync(site, broken, { recursive: true });
+      stamp(broken, "fake-build-3");
+      const list = JSON.parse(readFileSync(join(broken, "sitesync-shell.json"), "utf8"));
+      list.files.push("missing.js");
+      writeFileSync(join(broken, "sitesync-shell.json"), JSON.stringify(list));
+      cpSync(broken, site, { recursive: true });
+      const tried = await updated.eval(`smoke.shell.then((s) => s.update())`);
+      needs(ONE_BUILD, !tried.ok && /missing\.js/.test(tried.error), `the worker did not refuse a build with a missing file: ${JSON.stringify(tried)}`);
+      await updated.reload();
+      // The reload looks again; wait for that look to end too.
+      await updated.eval(`smoke.shell.then((s) => s.update())`);
+      const names = (await localData(updated)).caches;
+      needs(ONE_BUILD, !names.includes("sitesync:smoke:fake-build-3"), `a build with a missing file was kept: ${names}`);
+      needs(ONE_BUILD, (await updated.eval(`window.smokeBuild`)) === "fake-build-2", "a reload left the last complete build");
+      needs(ONE_BUILD, !names.includes("sitesync:smoke:fake-build-1"), `the old build's cache outlived every page that used it: ${names}`);
+      const lost = others.filter((n) => !names.includes(n));
+      needs(ONE_BUILD, lost.length === 0, `replacing a build removed another site's cache: ${lost}`);
+
+      // A worker the browser stopped reads the current build from its caches.
+      await updated.stopWorkers();
+      await updated.close();
+      const restarted = await profile.tab(`${host.origin}/`, { offline: true, ready: false });
+      needs(ONE_BUILD, !restarted.navError, `after the worker stopped, the page did not open offline: ${restarted.navError}`);
+      await restarted.ready();
+      needs(ONE_BUILD, (await restarted.eval(`window.smokeBuild`)) === "fake-build-2", "after the worker stopped, the page opened another build");
+      return "the page opened offline entirely from the old build, the next open used the new one once it was complete, a build with a missing file was never used, other sites' caches survived, and a restarted worker kept the last complete build";
     },
   },
 ];

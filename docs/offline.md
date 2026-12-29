@@ -1,12 +1,12 @@
 # Offline use
 
-sitesync does not yet make a page work offline. This guide says what each host allows today, what is still unknown, and the contract sitesync plans for pages that keep working without a network. The plan and its sources are in the [offline sync design](../openspec/changes/add-offline-sync-contract/design.md), and the requirements in the [offline-sync spec](../openspec/changes/add-offline-sync-contract/specs/offline-sync/spec.md).
+sitesync is building offline support in steps. Today a page can open with no network and keep a reader's writes until the network returns; signing out and offline uploads come later. This guide says what each host allows, what is still unknown, how to make a page open offline, and the contract sitesync follows for pages that keep working without a network. The plan and its sources are in the [offline sync design](../openspec/changes/add-offline-sync-contract/design.md), and the requirements in the [offline-sync spec](../openspec/changes/add-offline-sync-contract/specs/offline-sync/spec.md).
 
 ## What each host allows
 
 | | GitHub Pages | ChatGPT Site | Claude artifact |
 | --- | --- | --- | --- |
-| Open the app with no network | Yes, by the service worker specification; not yet tried on a live Pages site. | Unknown. | Unknown, and unlikely: the artifact runs inside claude.ai, so it cannot be installed as an app. |
+| Open the app with no network | Yes, by the service worker specification, and the app shell passes the local test; not yet tried on a live Pages site. | Unknown. | Unknown, and unlikely: the artifact runs inside claude.ai, so it cannot be installed as an app. |
 | Queue a reader's writes offline | Only as an issue form to open later, because Pages stores no rows. | Yes, once the Site's own server code keeps the write contract below. | Partly: a repeated write is harmless, but two devices of one reader can overwrite each other's changed rows. |
 | Install as an app | Yes. | Unknown. | No. |
 
@@ -14,7 +14,19 @@ sitesync does not yet make a page work offline. This guide says what each host a
 
 A self-hosted Cloudflare deployment, where the owner controls the server code and response headers, can meet every part of the contract. sitesync has no adapter for it yet.
 
-## How an offline page will work
+## Make a page open offline
+
+A page opens offline when a service worker keeps its build. To opt in, put three files in the build's root folder, beside `index.html`:
+
+- `sitesync-sw.js`, holding the one line `importScripts("shared/sitesync-sw.js");`. It must be in the site's own folder, because a service worker only controls pages in its own folder and below.
+- `sitesync-shell.json`, listing every file the page needs to open, relative to that folder: `{"files": ["index.html", "app.js", "shared/sitesync.js", "sitesync.json", "data/messages.jsonl"]}`. A file missing from the list fails offline; a listed file the host lacks stops the build from being kept at all.
+- `sitesync-build.json`, the stamp `sitesync stamp` writes (see [Static site builds](static-sites.md)). Its `version` names the build.
+
+Then call `site.openShell()` after `openSite()`. It resolves to `{ ok: true }` once the browser holds the build, or to `{ ok: false, reason }` when it cannot, such as on a page with no stamp or a host that allows no service worker; the page still works online. A page that does not call it gets no service worker.
+
+The service worker serves the page from its cache first, then checks for a newer build in the background. A newer build is used from the next time the page opens, and only after all of its files are stored. The design's "The app shell" section has the details.
+
+## How an offline page works
 
 1. **The app opens from a cache.** A service worker keeps every file of one build. A new build replaces the cache only after all of its files are stored, so a page never mixes two builds.
 2. **Writes wait in an outbox.** Each write gets an id when the reader makes it. The outbox survives a reload, and the page sends its writes in order when the network returns. With several tabs open, only one sends.

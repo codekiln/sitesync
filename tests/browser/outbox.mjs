@@ -93,8 +93,9 @@ const CASES = [
   },
   {
     name: "Reload while offline",
-    async run({ host, profile, site }) {
+    async run({ host, profile }) {
       const tab = await profile.tab(`${host.origin}/`);
+      await tab.shellHeld();
       await tab.offline();
       const states = [];
       states.push(await tab.post("The first made-up message written offline.", SETTLED));
@@ -103,7 +104,7 @@ const CASES = [
       await tab.close();
 
       // The reader reopens the page with the network still off.
-      const reopened = await profile.tab(`${host.origin}/`, { offlineFrom: site });
+      const reopened = await profile.tab(`${host.origin}/`, { offline: true });
       await within(reopened, showsUnsent(2));
       const again = await shown(reopened, "outbox");
       needs(SURVIVES_RELOAD, JSON.stringify(again) === JSON.stringify(ids), `after the reopen the page shows ${JSON.stringify(again)} as not yet sent, not ${JSON.stringify(ids)}`);
