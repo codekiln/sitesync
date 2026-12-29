@@ -22,15 +22,15 @@
 // - `Tab.close()` closes the tab; `Profile.tab(url)` reopens the page.
 // - `Tab.signIn(account)` signs the tab in as another made-up account.
 // - `Host.control(switches)` sets the fake host's switches between steps.
-// - `Profile.tab(url, { offlineFrom })` opens a page with the network already
-//   off, answering its files from a site folder, as an app shell would.
 // - `Tab.sentWrites()` lists every write the tab sent to the host, with its
 //   answer or network error; `Tab.sentUploads()` does the same for files.
-// - `Profile.tab(url, { offline: true, ready: false })` opens a page with
-//   the network off and no stand-in, as a cached app shell must, and
-//   returns even when the page could not open.
+// - `Profile.tab(url, { offline: true })` opens a page with the network
+//   already off, so only its app shell service worker can answer it; with
+//   `ready: false` it returns even when the page could not open.
+// - `Tab.shellHeld()` waits until the app shell holds the page's build.
 // - `Tab.attach(selector, file)` picks a file in a file input.
 // - `Profile.saveDownloadsTo(dir)` keeps the files a page gives the reader.
+// - `Tab.stopWorkers()` stops the service workers, as an idle browser does.
 //
 // A tab that asks for anything off this machine, other than a `data:` or
 // `blob:` URL, records a page error, so the case fails: the fixture runs
@@ -38,7 +38,7 @@
 import { spawn, execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -109,11 +109,12 @@ export function removeScratch(dir) {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 }
 
-/** Copy the synthetic site and the browser module into `dir`. */
+/** Copy the synthetic site, the browser module and the app shell worker into `dir`. */
 export function copySite(dir) {
   cpSync(join(here, "smoke-site"), dir, { recursive: true });
   mkdirSync(join(dir, "shared"));
   cpSync(join(repo, "site/shared/sitesync.js"), join(dir, "shared/sitesync.js"));
+  cpSync(join(repo, "site/shared/sitesync-sw.js"), join(dir, "shared/sitesync-sw.js"));
   return dir;
 }
 
@@ -225,13 +226,6 @@ export class Host {
     return stop(this.child);
   }
 }
-
-const TYPES = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".json": "application/json",
-  ".jsonl": "application/x-ndjson",
-};
 
 /** The parsed JSON body of a request Chrome reports. */
 function postBody(request) {
@@ -356,13 +350,11 @@ export class Profile {
 
   /**
    * Open `url` in a new tab of this profile and wait for the page to be
-   * ready. With `offlineFrom`, a site folder, the tab opens with its network
-   * already off, and the driver answers the page's own files from that
-   * folder, as a cached app shell would, and fails every `/api/` call as an
-   * offline browser does. The app shell is task 4.1's; until then this
-   * stands in for it, and `Tab.online()` ends it.
+   * ready. With `offline`, the tab opens with its network already off, so
+   * only the page's app shell service worker can answer it; with `ready`
+   * false, it returns once the page loaded, or failed to.
    */
-  async tab(url, { offlineFrom, offline = false, ready = true } = {}) {
+  async tab(url, { offline = false, ready = true } = {}) {
     const params = { url: "about:blank" };
     if (this.contextId) params.browserContextId = this.contextId;
     const { targetId } = await this.cdp.send("Target.createTarget", params);
@@ -371,8 +363,7 @@ export class Profile {
     await tab.send("Runtime.enable");
     await tab.send("Page.enable");
     await tab.send("Network.enable");
-    if (offlineFrom) await tab.shell(new URL(url).origin, offlineFrom);
-    else if (offline) await tab.network(true);
+    if (offline) await tab.network(true);
     const { errorText } = await tab.send("Page.navigate", { url });
     // A page that could not open, such as one opened offline with nothing
     // cached, shows Chrome's error page instead.
@@ -418,7 +409,6 @@ export class Tab {
       if (m.sessionId !== sessionId) return;
       if (m.method === "Runtime.exceptionThrown") this.errors.push(m.params.exceptionDetails);
       if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") this.errors.push(m.params.args);
-      if (m.method === "Fetch.requestPaused" && this.shellDir) this.answerOffline(m.params);
       if (m.method === "Network.requestWillBeSent") {
         const { request, requestId, timestamp } = m.params;
         if (!onMachine(request.url)) this.errors.push({ offMachine: request.url });
@@ -471,32 +461,14 @@ export class Tab {
     await this.send("DOM.setFileInputFiles", { nodeId, files: [file] });
   }
 
-  /** Answer the page's files from `dir` and fail its host calls, with the network off. */
-  async shell(origin, dir) {
-    this.shellDir = dir;
-    await this.network(true);
-    await this.send("Fetch.enable", { patterns: [{ urlPattern: `${origin}/*` }] });
-  }
-
-  answerOffline({ requestId, request }) {
-    const path = new URL(request.url).pathname;
-    if (path.startsWith("/api/")) {
-      this.send("Fetch.failRequest", { requestId, errorReason: "InternetDisconnected" }).catch(() => {});
-      return;
-    }
-    const file = resolve(this.shellDir, `.${path === "/" ? "/index.html" : path}`);
-    let body;
-    if (file.startsWith(`${this.shellDir}/`)) {
-      try {
-        body = readFileSync(file);
-      } catch {
-        // not in the site folder: answer 404 below
-      }
-    }
-    const answer = body
-      ? { responseCode: 200, responseHeaders: [{ name: "content-type", value: TYPES[extname(file)] || "application/octet-stream" }], body: body.toString("base64") }
-      : { responseCode: 404, body: "" };
-    this.send("Fetch.fulfillRequest", { requestId, ...answer }).catch(() => {});
+  /**
+   * Wait until the test page's app shell service worker holds the build it
+   * opened, so the page can open again with the network off.
+   */
+  async shellHeld() {
+    await this.until(`!!window.smoke.shellResult`, "the app shell to settle");
+    const r = await this.eval(`window.smoke.shellResult`);
+    if (!r.ok) fail(`the app shell holds no build: ${r.reason}`);
   }
 
   send(method, params) {
@@ -575,14 +547,20 @@ export class Tab {
     await this.until(`navigator.onLine === false`, "the tab to be offline");
   }
 
-  /** Switch the tab's network back on, ending any stand-in app shell. */
+  /** Switch the tab's network back on. */
   async online() {
-    if (this.shellDir) {
-      await this.send("Fetch.disable");
-      this.shellDir = undefined;
-    }
     await this.network(false);
     await this.until(`navigator.onLine === true`, "the tab to be online");
+  }
+
+  /**
+   * Stop every service worker of the browser, as the browser does to an
+   * idle one; the next request starts it again with nothing in memory.
+   */
+  async stopWorkers() {
+    await this.send("ServiceWorker.enable");
+    await this.send("ServiceWorker.stopAllWorkers");
+    await this.send("ServiceWorker.disable");
   }
 
   /** Close the tab, as a reader closing it would. */

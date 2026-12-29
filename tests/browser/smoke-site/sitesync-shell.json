@@ -1,0 +1,10 @@
+{
+  "files": [
+    "index.html",
+    "smoke.js",
+    "shared/sitesync.js",
+    "sitesync.json",
+    "data/channels.jsonl",
+    "data/messages.jsonl"
+  ]
+}

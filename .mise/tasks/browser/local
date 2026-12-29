@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-#MISE description="Run the offline-sync conflict, account, upload and app-shell cases in headless Chrome against sitesync-fake-sync-host, each listed in tests/browser/expected-failures.json failing on its requirement"
+#MISE description="Run the offline-sync conflict, account, upload and app-shell cases in headless Chrome against sitesync-fake-sync-host; each case listed in tests/browser/expected-failures.json must fail on its requirement, and every other case must pass"
 #MISE depends=["build:programs"]
 set -euo pipefail
-# The browser module gains its conflict view, account storage, uploads and
-# app shell in tasks 4.1, 4.3 and 4.4, so each case listed under local.mjs
-# in tests/browser/expected-failures.json must fail on the spec requirement
-# the list names; the run fails if one passes or fails for another reason.
+# The browser module gains its account storage and uploads in task 4.4, so
+# each case listed under local.mjs in tests/browser/expected-failures.json
+# must fail on the spec requirement the list names; the run fails if one
+# passes or fails for another reason. The conflict and app-shell cases must
+# pass.
 # Like browser:smoke, it needs an installed Chrome or Chromium
 # (SITESYNC_CHROME names another) and no JavaScript package, and fails a
 # case that asks for anything beyond localhost.

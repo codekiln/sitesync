@@ -9,8 +9,9 @@
 // through the same outbox, against the host version the page last read; a
 // setting the host refuses stays in the outbox and shows in the conflict
 // view, where the reader keeps their own or the host's. The page keeps the
-// signed-in account per tab. Sign-out and the app shell come with tasks 4.1
-// and 4.4 of openspec/changes/add-offline-sync-contract.
+// signed-in account per tab. It opts in to the app shell service worker
+// with site.openShell(), so it opens offline from the build it last loaded.
+// Sign-out comes with task 4.4 of openspec/changes/add-offline-sync-contract.
 //
 // What the outbox cases (tests/browser/outbox.mjs) read from the page: after
 // a write, `data-state` on the body is "sent" when the host confirmed it, or
@@ -173,6 +174,9 @@ async function settle(mutations) {
 
 async function main() {
   site = await openSite("./");
+  // Keep this build so the page opens offline; the cases read the result.
+  smoke.shell = site.openShell();
+  smoke.shell.then((r) => (smoke.shellResult = { ok: r.ok, reason: r.reason || "" }));
   $("channel").replaceChildren(...site.rows("channels").map((c) => el("option", { value: c.id }, c.name)));
   await openOutbox();
   try {
