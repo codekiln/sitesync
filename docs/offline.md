@@ -1,6 +1,6 @@
 # Offline use
 
-sitesync is building offline support in steps. Today a page can open with no network, keep a reader's writes and attached files until the network returns, and sign a reader out without losing them. This guide says what each host allows, what is still unknown, how to make a page open offline, and the contract sitesync follows for pages that keep working without a network. The plan and its sources are in the [offline sync design](../openspec/changes/add-offline-sync-contract/design.md), and the requirements in the [offline-sync spec](../openspec/changes/add-offline-sync-contract/specs/offline-sync/spec.md).
+sitesync is building offline support in steps. Today a page can open with no network, keep a reader's writes and attached files until the network returns, and sign a reader out without losing them. This guide says what each host allows, what is still unknown, how to make a page open offline, and the contract sitesync follows for pages that keep working without a network. The plan and its sources are in the [offline sync design](../openspec/changes/archive/2026-12-29-add-offline-sync-contract/design.md), and the requirements in the [offline-sync spec](../openspec/specs/offline-sync/spec.md).
 
 ## What each host allows
 
@@ -20,7 +20,7 @@ A Claude artifact can keep only part of the offline contract. Of the 16 cases in
 
 Three facts decide most cases:
 
-- **Whether the artifact's frame has storage is unverified.** An artifact runs in a frame on claude.ai, from a sandboxed origin. A frame sandboxed without `allow-same-origin` gets no IndexedDB, Cache Storage, service worker or Web Locks; the design's [local probe](../openspec/changes/add-offline-sync-contract/design.md#a-local-probe) showed this in headless Chrome. Which sandbox flags an artifact's frame has is not known, so every case that keeps writes in the browser depends on it.
+- **Whether the artifact's frame has storage is unverified.** An artifact runs in a frame on claude.ai, from a sandboxed origin. A frame sandboxed without `allow-same-origin` gets no IndexedDB, Cache Storage, service worker or Web Locks; the design's [local probe](../openspec/changes/archive/2026-12-29-add-offline-sync-contract/design.md#a-local-probe) showed this in headless Chrome. Which sandbox flags an artifact's frame has is not known, so every case that keeps writes in the browser depends on it.
 - **The database offers no conditional write or change sequence that sitesync knows of.** The page saves a row by reading the reader's document, changing it and writing it back ([Where readers' rows live](adapters.md#where-readers-rows-live)). A recorded listing shows a `version` per document (`crates/sitesync-claude/tests/fixtures/builtin-db-list.txt`), but whether a write can be made conditional on that version, or rows read after a position the host gives, is unverified.
 - **The page writes to the database itself.** The browser module gives `site.openLocal()` no `send` for an artifact's database (`site/shared/sitesync.js`), so a page on an artifact supplies its own, and nothing in this repository tests one.
 
