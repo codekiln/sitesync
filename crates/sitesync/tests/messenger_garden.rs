@@ -297,6 +297,7 @@ fn backup_makes_a_garden_with_hierarchy_and_discussion() {
     assert!(!out(&o).contains(SENTINEL), "{}", out(&o));
     let o = g.verify(&to);
     assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(!out(&o).contains(SENTINEL), "{}", out(&o));
     let md = markdown(&to, true);
     let names: Vec<&String> = md.keys().collect();
     assert_eq!(

@@ -225,15 +225,15 @@ The test `site_is_restored_from_a_backup_into_empty_targets` in `crates/sitesync
 
 ## Rehearse the split with a made-up messenger garden
 
-The fixture `crates/sitesync/tests/fixtures/messenger-garden` is a site and a data root for a messenger that keeps a knowledge garden. It holds no real person or conversation. The `pages` collection is published and holds a tree of pages named by `namespace`, such as `Garden/Agents/Messenger`. The `threads` and `messages` collections are private because they do not say `publish`. A thread names its page in `page`, and a message names its thread in `thread` and, for a reply, its parent in `parent`, each by `host_id`. A page keeps its id when its namespace changes, so a rename does not break the threads under it.
+The fixture `crates/sitesync/tests/fixtures/messenger-garden` is a site and a data root for a messenger that keeps a knowledge garden. It holds no real person or conversation. The `pages` collection is published and holds a tree of pages named by `namespace`, such as `Garden/Agents/Messenger`. The `threads` and `messages` collections are private because they do not say `publish`. A thread names its page in `page`, and a message names its thread in `thread` and, for a reply, its parent in `parent`, each by `host_id`. A page's id is its `host_id`, separate from its `namespace`, so a rename could keep the id and the threads that name it. No test renames a page yet.
 
-Run the rehearsal with `cargo test -p sitesync --test messenger_garden`. Each test builds an app repository and a data repository in separate folders, then runs `check`, `export`, `backup`, `backup --verify`, and a restore into an empty data repository, as the sections above describe. The tests check that:
+Run the rehearsal with `cargo test -p sitesync --test messenger_garden`. Each test builds an app repository and a data repository in separate folders, then runs `check`, `export`, `backup` and `backup --verify`. The restore test copies the backup's files into an empty data repository by hand, as [Restore from a backup](#restore-from-a-backup) steps 2 and 3 describe, then runs `check`, `backup` and `export` on it. The tests check that:
 
-- the export holds only `pages`, and no private value reaches the export, the app repository's files or history, or any command's output;
+- the export holds only `pages`, and no private value reaches the export, the app repository's files or history, or the output of `export`, `backup` and `backup --verify` in the first three tests;
 - a restored data repository gives a backup with the same bytes, and the same export, as the original;
 - a data root with another id is refused.
 
-The test file also writes the garden as Obsidian-style Markdown from the backup folder: one file per page at its namespace, links to each page's parent and children, and each thread with replies nested under the message they answer. A removed message does not appear. Built from the export instead, the Markdown holds the public pages and no discussion.
+The test file also contains a Markdown writer, used only by the tests, that writes the garden as Obsidian-style Markdown from the backup folder: one file per page at its namespace, links to each page's parent and children, and each thread with replies nested under the message they answer. A removed message does not appear. Built from the export instead, the Markdown holds the public pages and no discussion.
 
 ### Gaps this rehearsal shows
 
