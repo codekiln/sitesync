@@ -37,15 +37,6 @@ jobs:
       # The installer the generated release workflow runs for cargo-dist 0.32.0.
       - name: Install dist
         run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.32.0/cargo-dist-installer.sh | sh
-      - name: "TEMPORARY: untagged dist plan, for #239"
-        continue-on-error: true
-        run: |
-          set +e
-          dist plan --output-format=json > "$RUNNER_TEMP/untagged.json" 2> "$RUNNER_TEMP/untagged.err"
-          echo "exit status: $?"
-          cat "$RUNNER_TEMP/untagged.err"
-          head -c 3000 "$RUNNER_TEMP/untagged.json"; echo
-          jq -c '{announcement_tag, ci}' "$RUNNER_TEMP/untagged.json"
       # Plan the release for the workspace version's tag, which need not exist
       # yet. With --output-format=json, dist prints a failure as one line of
       # JSON on stdout and the details on stderr, so keep both and show them:
