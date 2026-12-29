@@ -890,6 +890,47 @@ export async function accountKey(account, subtle = globalThis.crypto.subtle) {
 /** The prefix of every database and cache name `site` uses on this origin. */
 export const localPrefix = (site) => `sitesync:${site}:`;
 
+/** What a sign-out may do with the account's unsent writes; see signOut. */
+export const SIGN_OUT_CHOICES = ["send", "save", "discard"];
+
+/**
+ * The file a sign-out saves: JSON naming the site, when it was saved, and
+ * each unsent write with its mutation id, collection, row id, base and
+ * fields. It names no account.
+ */
+export function unsentFile(site, writes, at) {
+  const list = writes.map((w) => ({
+    mutation: w.mutation,
+    collection: w.collection,
+    kind: w.kind,
+    id: w.id,
+    base: w.base ?? null,
+    at: w.at,
+    fields: plain(w.fields),
+    refused: Boolean(w.refused),
+  }));
+  const day = String(at).slice(0, 10).replace(/[^0-9-]/g, "");
+  return {
+    name: `${site}-unsent-${day || "writes"}.json`,
+    type: "application/json",
+    text: `${JSON.stringify({ v: 1, site, saved_at: at, writes: list }, null, 2)}\n`,
+  };
+}
+
+/** Give the reader `file` ({name, type, text}) as a download. */
+export function saveFile(file, doc = globalThis.document) {
+  if (!doc) throw new Error("sitesync: there is no page to save the file from");
+  const url = URL.createObjectURL(new Blob([file.text], { type: file.type }));
+  const a = doc.createElement("a");
+  a.href = url;
+  a.download = file.name;
+  a.hidden = true;
+  doc.body.append(a);
+  a.click();
+  a.remove();
+  globalThis.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 function idbAsk(r) {
   return new Promise((ok, no) => {
     r.onsuccess = () => ok(r.result);
@@ -944,6 +985,8 @@ export async function openLocal({ site, schema = 1, account, send, env = {} }) {
     clearTimeout: (t) => globalThis.clearTimeout(t),
     target: globalThis.window,
     document: globalThis.document,
+    caches: globalThis.caches,
+    save: (file) => saveFile(file, globalThis.document),
     ...env,
   };
   if (!e.indexedDB) throw new Error("sitesync: this browser has no IndexedDB, so the page cannot keep writes offline");
@@ -959,7 +1002,7 @@ export async function openLocal({ site, schema = 1, account, send, env = {} }) {
     if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
   };
   const db = await idbAsk(open);
-  const local = new LocalStore(db, name, key, send, e);
+  const local = new LocalStore(db, site, name, key, send, e);
   await local._checkSchema(schema);
   local._watch();
   local.flush();
@@ -973,8 +1016,9 @@ function hostRow(row) {
 
 /** One account's local store and outbox; made by openLocal. */
 class LocalStore {
-  constructor(db, name, key, send, env) {
+  constructor(db, site, name, key, send, env) {
     this.db = db;
+    this.site = site;
     this.name = name;
     this.accountKey = key;
     this._send = send;
@@ -990,6 +1034,7 @@ class LocalStore {
   }
 
   _tx(stores, mode = "readonly") {
+    if (this.closed) throw new Error("sitesync: this account's local store is closed");
     return this.db.transaction(stores, mode);
   }
 
@@ -1009,7 +1054,11 @@ class LocalStore {
     const e = this._env;
     if (e.BroadcastChannel) {
       this._channel = new e.BroadcastChannel(`${this.name}:outbox`);
-      this._channel.onmessage = (m) => this._tell({ ...m.data, from: "other" });
+      this._channel.onmessage = (m) => {
+        // Another tab signed this account out and is deleting its database.
+        if (m.data && m.data.type === "signed-out") this.close();
+        this._tell({ ...m.data, from: "other" });
+      };
     }
     this._onOnline = () => this.flush();
     this._onVisible = () => {
@@ -1192,13 +1241,71 @@ class LocalStore {
   }
 
   async _sendUnderLock() {
-    const e = this._env;
-    if (!e.online()) return;
-    const run = () => this._sendAll();
+    if (!this._env.online()) return;
     // Where Web Locks are missing, two tabs may both send; the host applies
     // each mutation id once, so a repeat is harmless.
-    if (e.locks && typeof e.locks.request === "function") await e.locks.request(`${this.name}:outbox`, run);
-    else await run();
+    await this._underLock(() => this._sendAll());
+  }
+
+  /** Run `f` while holding this account's outbox lock, so no tab of the account sends meanwhile. */
+  async _underLock(f) {
+    const e = this._env;
+    if (e.locks && typeof e.locks.request === "function") return e.locks.request(`${this.name}:outbox`, f);
+    return f();
+  }
+
+  /**
+   * Sign this account out on this device. The outbox's writes, refused ones
+   * included, are dealt with as `unsent` says: "send" sends them first,
+   * "save" hands them to `save(file)` first, and "discard" drops them. Then
+   * the account's database and every cache named for its key are deleted,
+   * and the account's other tabs close their stores. Other accounts' and
+   * other sites' databases and caches on the origin are left alone, and so
+   * are the app shell's caches, which hold no account data.
+   *
+   * With writes left and no `unsent`, or after "send" when some could not
+   * be sent, nothing is deleted: it resolves to `{signedOut: false, unsent}`
+   * with the writes left, so the page can offer the reader the choice.
+   * Otherwise it resolves to `{signedOut: true, saved}`, where `saved` is
+   * the file given to `save`, or null. `file` is `{name, type, text}`: JSON
+   * naming the site and each write with its mutation id. `save` defaults to
+   * giving the reader the file as a download. The outbox is read and the
+   * database deleted under the outbox lock, so no tab sends a write while it
+   * is being saved or dropped.
+   */
+  async signOut({ unsent, save } = {}) {
+    if (this.closed) throw new Error("sitesync: this account's local store is closed");
+    if (unsent !== undefined && !SIGN_OUT_CHOICES.includes(unsent)) throw new Error('sitesync: unsent writes are dealt with by "send", "save" or "discard"');
+    if (save !== undefined && typeof save !== "function") throw new Error("sitesync: save must be a function");
+    if (unsent === "send") await this.flush();
+    return this._underLock(async () => {
+      if (this.closed) throw new Error("sitesync: this account's local store was closed while signing out");
+      const left = await this.list();
+      if (left.length && (unsent === undefined || unsent === "send")) return { signedOut: false, unsent: left };
+      let saved = null;
+      if (left.length && unsent === "save") {
+        saved = unsentFile(this.site, left, this._env.now());
+        await (save || this._env.save)(saved);
+      }
+      this._announce({ type: "signed-out" });
+      this.close();
+      await this._deleteLocal();
+      return { signedOut: true, saved };
+    });
+  }
+
+  /** Delete this account's database and the caches named for it: `sitesync:<site>:<key>` and names under it. */
+  async _deleteLocal() {
+    const e = this._env;
+    await new Promise((ok, no) => {
+      const r = e.indexedDB.deleteDatabase(this.name);
+      r.onsuccess = () => ok();
+      r.onerror = () => no(r.error);
+    });
+    if (!e.caches) return;
+    for (const n of await e.caches.keys()) {
+      if (n === this.name || n.startsWith(`${this.name}:`)) await e.caches.delete(n);
+    }
   }
 
   async _sendAll() {
@@ -1261,7 +1368,9 @@ class LocalStore {
    * local store, page by page, and resolve to what was read: `from`, the
    * cursor the first read presented; `ids`, the ids read, in the host's
    * order; `cursor`, the cursor after them; and `reread`, the refused cursor
-   * when the host no longer knew it, or null.
+   * when the host no longer knew it, or null. When the store closes during
+   * the read, as at sign-out, it stops after the last page it stored and
+   * resolves with `closed: true`.
    *
    * `read({ collection, after, limit })` asks the host for one page; `after`
    * is null for the first read. It resolves to `{ rows, cursor, more }`, or
@@ -1277,6 +1386,7 @@ class LocalStore {
   async catchUp(collection, read, { limit = 100 } = {}) {
     if (typeof collection !== "string" || collection === "") throw new Error("sitesync: catchUp needs a collection");
     if (typeof read !== "function") throw new Error("sitesync: catchUp needs a read function");
+    if (this.closed) return { from: null, ids: [], cursor: null, reread: null, closed: true };
     const from = await this.cursor(collection);
     let after = from;
     let reread = null;
@@ -1284,6 +1394,7 @@ class LocalStore {
     const ids = [];
     for (;;) {
       const page = await read({ collection, after, limit });
+      if (this.closed) return { from, ids, cursor: after, reread, closed: true };
       if (page && page.stale === true) {
         // A cursor from another store: read again from the start, once.
         if (after === null || reread !== null) throw new Error(`sitesync: the host refused every cursor for ${collection}`);
