@@ -867,7 +867,7 @@ function shellSettled(worker) {
 // not call it open no database and send nothing. A page whose rows name
 // files also passes `upload`, and the outbox sends each file before the row
 // that names it. The design is
-// openspec/changes/add-offline-sync-contract/design.md, D3 to D5 and D9.
+// openspec/changes/archive/2026-12-29-add-offline-sync-contract/design.md, D3 to D5 and D9.
 
 /** An id a host accepts for a row: letters, digits, `_` and `-`, at most 64. */
 export const ROW_ID = /^[A-Za-z0-9_-]{1,64}$/;
