@@ -1,0 +1,75 @@
+name: Apple silicon cross-build
+
+# Build the aarch64-apple-darwin release archives the way the release workflow
+# does, on the Intel runner dist-workspace.toml names for that target, and fail
+# unless every program in them is arm64 alone. It publishes nothing: the
+# archives are kept as a workflow artifact for three days so a person on an
+# Apple silicon Mac can run one. docs/releases.md#runners explains the choice.
+on:
+  pull_request:
+    paths:
+      - "**/Cargo.toml"
+      - Cargo.lock
+      - rust-toolchain.toml
+      - dist-workspace.toml
+      - .github/build-flags.sh
+      - .github/build-setup.yml
+      - .github/workflows/apple-silicon.yml
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  cross-build:
+    strategy:
+      matrix:
+        # Must match runner for aarch64-apple-darwin in dist-workspace.toml;
+        # the first check below fails when the two differ.
+        runner: [macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # The installer the generated release workflow runs for cargo-dist 0.32.0.
+      - name: Install dist
+        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.32.0/cargo-dist-installer.sh | sh
+      - name: Check that dist plans this runner for the target
+        run: |
+          planned="$(dist plan --output-format=json 2>/dev/null |
+            jq -r --arg t "$TARGET" '.ci.github.artifacts_matrix.include[] | select(.targets == [$t]) | "\(.runner) \(.host)"')"
+          echo "dist plans: $planned"
+          [[ $planned == "${{ matrix.runner }} x86_64-apple-darwin" ]] ||
+            { echo "dist-workspace.toml and this workflow name different runners for $TARGET" >&2; exit 1; }
+          [[ $(uname -m) == x86_64 ]] || { echo "expected an Intel runner, got $(uname -m)" >&2; exit 1; }
+      # The step .github/build-setup.yml adds to each release build.
+      - name: Set flags for identical builds
+        run: bash .github/build-flags.sh "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+      # The release build's command, without a tag.
+      - name: Build
+        run: dist build --print=linkage --output-format=json --artifacts=local --target="$TARGET" > dist-manifest.json
+      - name: Check every program is arm64 alone
+        run: |
+          shopt -s nullglob
+          archives=(target/distrib/*-"$TARGET".tar.xz)
+          (( ${#archives[@]} == 6 )) || { echo "expected 6 archives, found ${#archives[@]}: ${archives[*]}" >&2; exit 1; }
+          out="$RUNNER_TEMP/unpacked"
+          mkdir -p "$out"
+          for archive in "${archives[@]}"; do
+            name="$(basename "$archive" .tar.xz)"
+            program="${name%-"$TARGET"}"
+            tar -xJf "$archive" -C "$out"
+            bin="$out/$name/$program"
+            file "$bin"
+            archs="$(lipo -archs "$bin")"
+            echo "lipo -archs $program: $archs"
+            [[ $archs == arm64 ]] || { echo "$program is $archs, not arm64" >&2; exit 1; }
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aarch64-apple-darwin-archives
+          path: target/distrib/*-aarch64-apple-darwin.tar.xz
+          retention-days: 3
