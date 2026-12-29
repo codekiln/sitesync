@@ -334,3 +334,34 @@ fn files_folder_symlink_is_reported() {
     assert_eq!(o.status.code(), Some(1), "{}", out(&o));
     assert!(out(&o).contains("is a symbolic link"), "{}", out(&o));
 }
+
+/// The `photos` collection that `docs/manifest.md` gives under "An image
+/// field", as the page prints it.
+fn manifest_doc_image_example() -> String {
+    let doc =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/manifest.md"))
+            .unwrap();
+    let section = doc
+        .split_once("### An image field")
+        .expect("docs/manifest.md has no section \"An image field\"")
+        .1;
+    let block = section.split_once("```json\n").unwrap().1;
+    block.split_once("```").unwrap().0.trim().to_string()
+}
+
+#[test]
+fn manifest_doc_image_example_passes_check() {
+    let dir = site("doc-image-example");
+    let collection = manifest_doc_image_example();
+    assert!(collection.starts_with("\"photos\":"), "{collection}");
+    fs::write(
+        dir.join("sitesync.json"),
+        format!(
+            "{{\"site\": \"doc-example\", \"copies\": [\"claude\", \"chatgpt\", \"pages\"], \"collections\": {{{collection}}}}}"
+        ),
+    )
+    .unwrap();
+    let photo = put(&dir, &clean_png());
+    let o = check(&dir, &photo);
+    assert_eq!(o.status.code(), Some(0), "{}", out(&o));
+}

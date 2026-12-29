@@ -7,7 +7,7 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 - [x] 1.1 Add `Type::Image { max_bytes }` to `manifest.rs`, with the 2 MiB default and 4 MiB cap, and refuse an `image` field in a `reach: host` collection or on a copy with `form` access; verify with `image_max_bytes_above_cap_is_refused`, `image_field_through_a_form_is_refused` and `image_field_kept_on_host_is_refused`.
 - [x] 1.2 Check an `image` value in a git row as `<64 hex>.<png|jpg|gif|webp>` naming a regular file in `data/files/` in `site.rs`; verify with `image_value_shaped_like_a_path_is_reported` and `image_value_holding_an_address_is_reported`.
 - [x] 1.3 Keep `author_id` only when it matches `[A-Za-z0-9_-]{1,128}` in `pull`, and report one that breaks it in `check`; verify with `author_id_shaped_like_a_path_is_dropped` and `hand_written_author_id_with_slash_is_reported`.
-- [x] 1.4 Document the `image` type, `max_bytes` and the author-id rule in `docs/manifest.md` and `docs/rows.md`; verify the example manifest passes `sitesync check`.
+- [x] 1.4 Document the `image` type, `max_bytes` and the author-id rule in `docs/manifest.md` and `docs/rows.md`; verify with `manifest_doc_image_example_passes_check`, which runs `sitesync check` on the image-field example in `docs/manifest.md`.
 
 ## 2. Checking and rebuilding uploaded bytes
 
@@ -53,5 +53,9 @@ Each refusal gets a test named for the attack, as AGENTS.md asks; the names belo
 
 ## 7. Integration
 
-- [ ] 7.1 Run `mise run ci` and confirm every test named above passes and `deps:check` lists no new package.
+- [x] 7.1 Run `mise run ci` and confirm every test named above passes and `deps:check` lists no new package.
+  - `mise run ci` passed. Every test named in tasks 1 to 6 ran and passed: Rust tests in `crates/sitesync-sdk/tests/` (`image_field.rs`, `files.rs`, `image_walk.rs`, `image_rebuild.rs`, `file_write.rs`, `merge.rs`, `protocol.rs`, `restore.rs`) and `crates/sitesync-sdk/src/agent.rs`; `crates/sitesync/tests/` (`image_rows.rs`, `author_id_rows.rs`, `adapters.rs`); `crates/sitesync-claude/tests/e2e.rs`, `crates/sitesync-claude/src/rows.rs` and `src/restore.rs`; and the JS tests in `tests/js/sitesync.test.mjs`.
+  - Checks the tasks give without a test name are covered by `base64_matches_the_rfc_4648_vectors` and `sha256_hex_matches_the_published_vectors` (2.1), the `rebuilt` helper in `image_rebuild.rs`, which rebuilds each result again (2.4), `pull_request_for_image_collection_names_images_and_have` (3.2), `restore_then_plan_and_pull_change_nothing` (4.6), and `site:check` plus `site:build-test`, which builds the photos demo with its sample photo (6.2).
+  - 1.4 had no test; `manifest_doc_image_example_passes_check` now covers it and fails when the example's `max_bytes` is raised past the cap.
+  - `deps:check` lists only the workspace's eight crates.
 - [ ] 7.2 In a live run on a test artifact, upload a phone photo, `pull` it into git on a branch, and confirm the file's name, type, orientation and missing location; record the content type and `nosniff` header each host serves the published file with; then clear the artifact's database, `plan --restore claude` and `apply`, and confirm a second plan and a pull change nothing.
