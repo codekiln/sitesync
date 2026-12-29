@@ -218,7 +218,7 @@ The steps the cases share, each one protocol command or a form on the page:
 - **Keep what the page saves.** `Profile.saveDownloadsTo(dir)` keeps every file a page gives the reader, with `Browser.setDownloadBehavior`.
 - **Stay on this machine.** A tab that asks for any URL off `localhost` and `127.0.0.1`, other than `data:` and `blob:`, records a page error, so its case fails. This keeps the whole fixture offline: it needs no network beyond the loopback.
 
-The test page keeps only what these cases need: each account's last cursor and the host rows read so far in `localStorage`, and one setting written offline, in memory, sent when the network returns. The outbox, the local database and the service worker stay in group 4.
+The test page keeps the signed-in account per tab in `sessionStorage`, and since task 4.3 the host rows and cursors it reads in the account's local database (see "Reading after a cursor" below). The service worker stays in group 4.
 
 #### The host-contract cases
 
@@ -262,8 +262,18 @@ Before task 4.2 every case stopped at its first check that needs the outbox: the
 - **Retries.** While the browser reports it is online, the sender tries again after 250 ms, 1 s and 4 s, holding the lock, then waits on a timer that doubles up to 30 s. It also sends when the outbox opens, on the `online` event, when the tab becomes visible, and when the page calls `flush()`.
 - **The sender reads the outbox again under the lock** before each write, so a tab that waited for the lock finds the writes another tab already sent gone.
 - **A mutation id is 32 hexadecimal digits**, the 128 random bits of D5, which every adapter accepts as a row id.
-- **The database is created whole.** `sitesync:<site>:<account key>` gets its `rows`, `cursors`, `outbox`, `uploads` and `meta` object stores at version 1, so tasks 4.3 and 4.4 add no upgrade. The account key is the SHA-256 of the account id. When the manifest's `schema` differs from the one `meta` recorded, the rows and cursors are dropped and the outbox stays. The test page still keeps the host rows and cursors it reads in `localStorage`; reading after a cursor into the local store is task 4.3.
+- **The database is created whole.** `sitesync:<site>:<account key>` gets its `rows`, `cursors`, `outbox`, `uploads` and `meta` object stores at version 1, so tasks 4.3 and 4.4 add no upgrade. The account key is the SHA-256 of the account id. When the manifest's `schema` differs from the one `meta` recorded, the rows and cursors are dropped and the outbox stays. Task 4.3 moved the test page's host rows and cursors into this database.
 - **The test page sends its `state` setting outside the outbox**, as before, so "Two devices change one setting" keeps its steps. Task 4.3 moves it into the outbox along with the conflict view.
+
+**Reading after a cursor.** Task 4.3 added `catchUp(collection, read)` to the local store. Building it settled these points:
+
+- **The page supplies `read`**, as it supplies `send`. `read({ collection, after, limit })` asks the host for one page and resolves to `{ rows, cursor, more }`, or to `{ stale: true }` when the host refused the cursor because it names another store. `after` is null for the first read. The module never makes or reads inside a cursor; it stores the host's.
+- **Each page is stored with its cursor in one transaction**, so a read cut short by the network leaves rows and a cursor that agree, and the next `catchUp` goes on from that page.
+- **A refused cursor starts the collection again from the start, once.** The first page from the start replaces the collection's rows in the same transaction as its cursor, so an offline tab never shows an empty collection between the refusal and the first new page. A second refusal in one call, or a refusal of a read from the start, is an error, so a broken host cannot keep the page reading forever. The outbox is untouched, and its writes go to the new store, as D10 says.
+- **A confirmed write's row joins the rows read** in the transaction that removes it from the outbox, so a page that reads both never finds the write in neither place.
+- **`catchUp` resolves to what it read**: the cursor it presented, the ids in the host's order, the cursor after them, and the refused cursor or null. The test page records each in `window.smoke`, and the host-contract cases read the stored cursor with `window.smoke.cursor(collection)`.
+
+"Catching up after a flight" and "The store was replaced" in `contract.mjs` run through `catchUp`, and still fail against a host that breaks `read_from_start` or `accept_any_store`.
 
 **What the cases read from the driver.** `Tab.sentWrites()` lists every `POST /api/write` the tab sent, with its body and its answer or network error, so a case counts delivery attempts even when the host's answer was dropped. It sees requests a tab makes. If the browser module sends from a worker, the driver must attach to that worker too.
 

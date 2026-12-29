@@ -28,8 +28,8 @@ function keeps(rule, ok, msg) {
   if (!ok) throw new RuleBroken(rule, msg);
 }
 
-const savedCursor = (tab, account, collection) =>
-  tab.eval(`JSON.parse(localStorage.getItem("smoke:${account}") || "{}").cursors?.${collection} || ""`);
+/** The cursor the tab's local store holds for `collection`, for its signed-in account. */
+const savedCursor = (tab, collection) => tab.eval(`window.smoke.cursor(${JSON.stringify(collection)})`);
 const hostMessagesShown = (tab) =>
   tab.eval(`[...document.querySelectorAll('#messages li[data-from="host"]')].map((l) => l.dataset.id)`);
 
@@ -76,7 +76,7 @@ const CASES = [
       // The laptop reads `messages`, then goes offline.
       const laptop = await profile.tab(`${host.origin}/`);
       await laptop.post("A made-up message written before the flight.");
-      const c = await savedCursor(laptop, "reader-fake-1", "messages");
+      const c = await savedCursor(laptop, "messages");
       await laptop.offline();
       await laptop.until(`document.body.dataset.state === "offline"`, "the laptop to see it is offline");
 
@@ -111,7 +111,7 @@ const CASES = [
       const tab = await profile.tab(`${host.origin}/`);
       await tab.post("A made-up message in the old store.");
       await tab.post("A second made-up message in the old store.");
-      const old = await savedCursor(tab, "reader-fake-1", "messages");
+      const old = await savedCursor(tab, "messages");
       if (!old.startsWith("fake-store-1:")) fail(`the saved cursor ${old}`);
       await tab.close();
 
@@ -122,7 +122,7 @@ const CASES = [
       const reopened = await profile.tab(`${host.origin}/`);
       const reread = await reopened.eval(`window.smoke.reread.filter((r) => r.collection === "messages")`);
       keeps("accept_any_store", reread.length === 1 && reread[0].cursor === old, `the host did not refuse the cursor ${old}`);
-      const now = await savedCursor(reopened, "reader-fake-1", "messages");
+      const now = await savedCursor(reopened, "messages");
       keeps("accept_any_store", now.startsWith("fake-store-2:"), `the cursor after reopening is ${now}`);
       const shown = await hostMessagesShown(reopened);
       const held = (await host.all("messages")).rows.map((r) => r.id);
