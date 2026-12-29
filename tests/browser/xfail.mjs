@@ -1,6 +1,6 @@
 // The expected-failure runner the offline-sync cases share, for cases the
-// browser module cannot pass yet: local.mjs, whose photo case waits for
-// task 4.4b, and outbox.mjs, whose cases task 4.2 made required.
+// browser module cannot pass yet. It runs outbox.mjs and local.mjs, whose
+// cases tasks 4.1 to 4.4b made required, so today the list is empty.
 //
 // Every check in a case names the spec requirement it checks.
 // expected-failures.json lists, under each case file's name, each case that

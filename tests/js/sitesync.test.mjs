@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CODES, ROW_ID, SitesyncError, accountKey, el, featureFallback, liveFallback, modelTable, mutationId, openLocal, safeUrl, timeElement, unsentFile, untrustedBlock } from "../../site/shared/sitesync.js";
+import { CODES, ROW_ID, SitesyncError, accountKey, el, featureFallback, liveFallback, modelTable, mutationId, openLocal, safeUrl, timeElement, unsentFile, untrustedBlock, uploadRef } from "../../site/shared/sitesync.js";
 import { COACH, documentWith, fakeClaude, find, open, tags } from "./stand-ins.mjs";
 
 const hello = [{ role: "user", content: "Would you take $350?" }];
@@ -652,6 +652,29 @@ test("the file a sign-out saves names each unsent write's mutation id and no acc
   assert.equal(body.writes[1].base, 3);
   assert.ok(!("order" in body.writes[0]), "the file holds what a reader needs, not the outbox's own keys");
   assert.ok(!/account|reader-fake/.test(file.text));
+});
+
+test("openLocal refuses an upload that is not an upload handle", async () => {
+  const send = async () => ({ ok: true });
+  for (const upload of [async () => ({ id: "x" }), {}, { upload: "x" }, "x"]) {
+    await assert.rejects(openLocal({ site: "smoke", account: "reader-fake-1", send, upload }), /upload handle/);
+  }
+});
+
+test("an upload reference with a control character, or empty, or too long, is no reference", () => {
+  assert.equal(uploadRef("fake-upload-0123"), "fake-upload-0123");
+  assert.equal(uploadRef(42), "42");
+  for (const bad of ["", "fake\nref", "fake\u0000ref", "fake\u007fref", "x".repeat(257), null, undefined, {}, NaN]) {
+    assert.equal(uploadRef(bad), null, JSON.stringify(bad));
+  }
+});
+
+test("a sign-out file names each unsent file by its SHA-256 and holds none of its bytes", () => {
+  const sha = "c".repeat(64);
+  const writes = [{ order: 1, mutation: "a".repeat(32), collection: "messages", kind: "append", id: "a".repeat(32), base: null, at: "2026-01-02T10:00:00Z", fields: { text: "A made-up message." }, files: { photo: sha } }];
+  const body = JSON.parse(unsentFile("smoke", writes, "2026-01-02T10:02:00Z").text);
+  assert.deepEqual(body.writes[0].files, { photo: sha });
+  assert.deepEqual(JSON.parse(unsentFile("smoke", [{ ...writes[0], files: undefined }], "2026-01-02").text).writes[0].files, {});
 });
 
 test("a sign-out file's name keeps only the date's digits, whatever the clock said", () => {

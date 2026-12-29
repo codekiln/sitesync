@@ -11,9 +11,8 @@
 // against a new fake host that keeps the contract and a new browser profile.
 // A check that fails names the spec requirement it checks.
 //
-// Task 4.4b adds what the photo case needs, so it fails today; task 4.4a
-// made the account cases pass, task 4.3 "Conflict recovery" and task 4.1
-// the app-shell case.
+// Task 4.4b made the photo case pass, task 4.4a the account cases, task
+// 4.3 "Conflict recovery" and task 4.1 the app-shell case.
 // xfail.mjs runs them and holds each to expected-failures.json: every
 // listed case must fail on the requirement its entry names, and every other
 // case must pass. The task that makes a case pass deletes its entry.
@@ -251,6 +250,10 @@ const CASES = [
       const state = await tab.post("A made-up message with a photo, written offline.", SETTLED);
       const [id] = await keptOffline(tab, UPLOAD_FIRST, [state]);
 
+      // The host fails the first upload outright and loses the answer to
+      // the second, after storing the file, so the outbox must try again
+      // with the row still waiting.
+      await host.control({ fail_uploads: 1, drop_upload_answers: 1 });
       await tab.online();
       await tab.until(`document.body.dataset.state === "caught-up"`, "the page to catch up");
       const stored = await host.uploads();
@@ -260,15 +263,41 @@ const CASES = [
       const row = (await host.all("messages")).rows.find((r) => r.id === id);
       needs(UPLOAD_FIRST, row?.fields.photo === file.ref, `the message row names ${row?.fields.photo}, not the host's reference ${file.ref}`);
 
-      // No row naming a file was sent before the host confirmed that file.
-      const uploads = (await tab.sentUploads()).filter((u) => u.answer?.ok);
+      // The failed upload was tried again: a 503, a lost answer, then the
+      // host's answer naming the file it already held.
+      const sent = await tab.sentUploads();
+      const failed = sent.filter((u) => !u.answer?.ok);
+      const uploads = sent.filter((u) => u.answer?.ok);
+      needs(UPLOAD_FIRST, failed.length >= 2 && uploads.length >= 1, `after a failed upload and a lost answer the page sent ${sent.length} uploads, ${uploads.length} confirmed`);
+      needs(UPLOAD_FIRST, file.deliveries === 2, `the host received the stored photo ${file.deliveries} times, not twice (once lost, once confirmed)`);
+
+      // No row for the message, and no row naming a file, was sent before
+      // the host confirmed that file.
+      const confirmedAt = Math.min(...uploads.map((u) => u.endedAt));
       for (const w of await tab.sentWrites()) {
+        if (w.body.mutation === id) {
+          needs(UPLOAD_FIRST, w.sentAt >= confirmedAt, "the message row was sent before the host confirmed its photo");
+          needs(UPLOAD_FIRST, w.body.fields?.photo === file.ref, `the message row was sent naming ${w.body.fields?.photo}, not the host's reference`);
+        }
         const ref = w.body.fields?.photo;
         if (!ref) continue;
         const first = uploads.find((u) => u.answer.ref === ref);
         needs(UPLOAD_FIRST, first && first.endedAt <= w.sentAt, `a row naming ${ref} was sent before the host confirmed that file`);
       }
-      return `the host stored the photo once as ${file.ref}, and the row naming it came after`;
+      // No row on the host names a file the host lacks.
+      const refs = new Set(stored.map((u) => u.ref));
+      for (const r of (await host.all("messages")).rows) {
+        if (r.fields.photo !== undefined) needs(UPLOAD_FIRST, refs.has(r.fields.photo), `the host holds a row naming ${r.fields.photo}, a file it lacks`);
+      }
+      // Once the host holds the file, the browser keeps no copy of it.
+      const held = await tab.eval(`(async () => {
+        const db = await new Promise((ok, no) => { const r = indexedDB.open(${JSON.stringify("sitesync:smoke:" + sha256(ACCOUNT))}); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+        const n = await new Promise((ok) => { const r = db.transaction("uploads").objectStore("uploads").count(); r.onsuccess = () => ok(r.result); });
+        db.close();
+        return n;
+      })()`);
+      needs(UPLOAD_FIRST, held === 0, `the browser still holds ${held} files after the host confirmed them`);
+      return `the host stored the photo once as ${file.ref} after a failed upload and a lost answer, and the row naming it came after`;
     },
   },
   {

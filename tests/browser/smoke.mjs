@@ -130,6 +130,91 @@ async function main() {
     await page.until(`document.body.dataset.state === "signed-out"`, "the account's other tab to sign out");
     console.log("ok  signing out sent the unsent message once online, deleted the account's database, and signed out its other tab");
 
+    // 7. The outbox's upload refusals, against Chrome's own IndexedDB with
+    //    a made-up send and upload handle, so no request leaves the page.
+    const refusals = await page.eval(`(async () => {
+      const m = await import("./shared/sitesync.js");
+      const out = {};
+      const env = { wait: async () => {}, online: () => true, setTimeout: () => 0, clearTimeout() {}, target: null, document: null, BroadcastChannel: undefined, locks: undefined };
+      const bytes = (t) => new Blob([new TextEncoder().encode(t)], { type: "text/plain" });
+      const open = (account, extra = {}) => m.openLocal({ site: "smoke-uploads", account, send: extra.send || (async (w) => ({ ok: true, row: { id: w.id, fields: w.fields, version: 1 } })), upload: extra.upload === undefined ? { upload: async () => ({ id: "fake-ref-1" }) } : extra.upload, env: { ...env, ...(extra.env || {}) } });
+      const why = async (p) => { try { await p; return "accepted"; } catch (e) { return e.code || e.message; } };
+      const msg = (files, fields = { text: "A made-up message." }) => ({ collection: "messages", kind: "append", fields, files });
+
+      let s = await open("reader-fake-u1", { upload: null });
+      out.noHandle = await why(s.add(msg({ photo: bytes("made-up") })));
+      s.close();
+      s = await open("reader-fake-u2");
+      out.tooLarge = await why(s.add(msg({ photo: new Blob([new Uint8Array(m.MAX_UPLOAD_BYTES + 1)]) })));
+      out.both = await why(s.add(msg({ photo: bytes("made-up") }, { photo: "x" })));
+      out.badField = await why(s.add(msg({ "../photo": bytes("made-up") })));
+      out.empty = await why(s.add(msg({ photo: new Blob([]) })));
+      out.notFile = await why(s.add(msg({ photo: "made-up" })));
+      s.close();
+      s = await open("reader-fake-u3", { env: { storage: { estimate: async () => ({ quota: 100, usage: 99 }) } } });
+      out.noRoom = await why(s.add(msg({ photo: bytes("made-up bytes") })));
+      s.close();
+
+      // A reference with a control character is no answer: the row waits and the upload is tried again.
+      let sent = [];
+      let answers = ["fake-ref\\n1", "fake-ref-2"];
+      s = await open("reader-fake-u4", { send: async (w) => (sent.push(w.fields.photo), { ok: true }), upload: { upload: async () => ({ id: answers.shift() }) } });
+      await s.add(msg({ photo: bytes("made-up 4") }));
+      await s.flush();
+      out.badRef = { sent, left: (await s.list()).length };
+      s.close();
+
+      // An upload refused for good marks the write refused; the row is never sent.
+      sent = [];
+      s = await open("reader-fake-u5", { send: async (w) => (sent.push(w), { ok: true }), upload: { upload: async () => { throw new m.SitesyncError("not_granted"); } } });
+      await s.add(msg({ photo: bytes("made-up 5") }));
+      await s.flush();
+      out.final = { sent: sent.length, refused: (await s.conflicts()).map((w) => w.refused.upload) };
+      s.close();
+
+      // A write naming a file the outbox no longer holds is refused, never sent.
+      sent = [];
+      s = await open("reader-fake-u6", { send: async (w) => (sent.push(w), { ok: true }), env: { online: () => false } });
+      await s.add(msg({ photo: bytes("made-up 6") }));
+      await new Promise((ok) => { const tx = s.db.transaction("uploads", "readwrite"); tx.objectStore("uploads").clear(); tx.oncomplete = ok; });
+      s.close();
+      s = await open("reader-fake-u6", { send: async (w) => (sent.push(w), { ok: true }) });
+      await s.flush();
+      out.missing = { sent: sent.length, refused: (await s.conflicts()).map((w) => w.refused.upload) };
+      s.close();
+
+      // Two writes naming one file: one upload, and the file is kept until neither waits.
+      sent = [];
+      let calls = 0;
+      s = await open("reader-fake-u7", { send: async (w) => (sent.push(w.fields.photo), { ok: true }), upload: { upload: async () => (calls++, { id: "fake-ref-7" }) }, env: { online: () => false } });
+      await s.add(msg({ photo: bytes("made-up 7") }));
+      await s.add(msg({ photo: bytes("made-up 7") }));
+      const count = () => new Promise((ok) => { const r = s.db.transaction("uploads").objectStore("uploads").count(); r.onsuccess = () => ok(r.result); });
+      out.shared = { heldBefore: await count() };
+      s._env.online = () => true;
+      await s.flush();
+      Object.assign(out.shared, { calls, sent, heldAfter: await count() });
+      s.close();
+
+      for (const d of await indexedDB.databases()) if (d.name.startsWith("sitesync:smoke-uploads:")) indexedDB.deleteDatabase(d.name);
+      return out;
+    })()`);
+    const want = {
+      noHandle: "sitesync: a write that names a file needs openLocal's upload handle",
+      tooLarge: "too_large",
+      both: "sitesync: photo is both a field and a file",
+      badField: "sitesync: ../photo is not a field name",
+      empty: "sitesync: the file for photo is empty",
+      notFile: "sitesync: the file for photo is not a file",
+      noRoom: "too_large",
+      badRef: { sent: ["fake-ref-2"], left: 0 },
+      final: { sent: 0, refused: ["not_granted"] },
+      missing: { sent: 0, refused: ["missing"] },
+      shared: { heldBefore: 1, calls: 1, sent: ["fake-ref-7", "fake-ref-7"], heldAfter: 0 },
+    };
+    if (JSON.stringify(refusals) !== JSON.stringify(want)) fail(`the outbox's upload refusals: ${JSON.stringify(refusals)}`);
+    console.log("ok  the outbox refused bad files, retried an upload whose answer named no file, and never sent a row whose file was refused or missing");
+
     console.log("browser smoke: ok");
   } finally {
     // Wait for each program to exit, so Chrome has stopped writing its profile.
