@@ -34,9 +34,20 @@
 #                             with gh. none: report nothing. Default github.
 #   RECONCILE_REPOSITORY      The GitHub repository, owner/name. Required with
 #                             RECONCILE_DEPLOYMENTS=github.
+#   RECONCILE_ADDRESSES       record: a success status links to the copy's
+#                             address, read from its record. none: statuses
+#                             only, with no address. Default record. A site
+#                             with data allows only none, because its records
+#                             stay in the private data repository.
 #   RECONCILE_CLAIM_SECONDS   How long another run's unreleased claim on the
 #                             same commit holds this run off. Default 3600.
 #   SITESYNC                  The sitesync program. Default sitesync.
+#
+# Output: a run that reaches the copies ends with one line on standard
+# output, "reconcile: deployed: A; queued: B; current: C", each list the
+# copies in that state or "none": deployed copies were published and their
+# records pushed, queued copies wait for an agent session and nothing was
+# pushed for them, and current copies already showed the head.
 #
 # Exit status: 0 every copy shows the head and its record is pushed; 4 a copy
 # needs an agent session and none failed; 2 the lock, a dirty clone, another
@@ -63,6 +74,7 @@ data=${RECONCILE_DATA:-}
 data_default=${RECONCILE_DATA_DEFAULT_BRANCH:-main}
 data_remote=${RECONCILE_DATA_REMOTE:-origin}
 sitesync=${SITESYNC:-sitesync}
+if [ -n "$data" ]; then addresses=${RECONCILE_ADDRESSES:-none}; else addresses=${RECONCILE_ADDRESSES:-record}; fi
 
 case "$deployments" in github | none) ;; *) die "RECONCILE_DEPLOYMENTS must be github or none" ;; esac
 if [ "$deployments" = github ]; then
@@ -70,6 +82,10 @@ if [ "$deployments" = github ]; then
     */*) ;;
     *) die "RECONCILE_REPOSITORY must be owner/name with RECONCILE_DEPLOYMENTS=github" ;;
   esac
+fi
+case "$addresses" in record | none) ;; *) die "RECONCILE_ADDRESSES must be record or none" ;; esac
+if [ -n "$data" ] && [ "$addresses" = record ]; then
+  die "RECONCILE_ADDRESSES=record with RECONCILE_DATA would send a copy's address from the private data repository to GitHub"
 fi
 case "$claim_seconds" in '' | *[!0-9]*) die "RECONCILE_CLAIM_SECONDS must be a number of seconds" ;; esac
 for p in "$site" "$state" "$adapters" ${data:+"$data"}; do
@@ -192,6 +208,9 @@ release() {
 }
 
 waiting=false
+deployed=""
+queued=""
+current=""
 for copy in $copies; do
   env="$name/$copy"
   if [ -n "$data" ]; then
@@ -215,6 +234,7 @@ for copy in $copies; do
   case "$status" in
     0)
       echo "reconcile: $copy shows $head's build"
+      current="${current:+$current }$copy"
       continue
       ;;
     3) ;;
@@ -224,6 +244,7 @@ for copy in $copies; do
         post_status "$id" queued "needs an agent session"
       fi
       echo "reconcile: $copy needs an agent session; carry out the work order above with the sitesync-agent-step skill. Nothing was pushed for $copy." >&2
+      queued="${queued:+$queued }$copy"
       waiting=true
       continue
       ;;
@@ -261,6 +282,7 @@ for copy in $copies; do
     # The claim stays, so no other run publishes while an agent works.
     post_status "$id" queued "needs an agent session"
     echo "reconcile: $copy needs an agent session to publish; carry out the work order above with the sitesync-agent-step skill. Nothing was pushed for $copy." >&2
+    queued="${queued:+$queued }$copy"
     waiting=true
     continue
   fi
@@ -296,8 +318,12 @@ for copy in $copies; do
     release "$claim" "$copy"
     die "$copy: the push of the record was refused; a newer commit landed, and the next run deploys it"
   fi
-  address=$(sed -n 's/.*"address":"\([^"]*\)".*/\1/p' "$record")
+  address=""
+  # GitHub shows a status's address to every reader of the repository, so
+  # with RECONCILE_ADDRESSES=none, as for a site with data, it sends none.
+  [ "$addresses" = none ] || address=$(sed -n 's/.*"address":"\([^"]*\)".*/\1/p' "$record")
   post_status "$id" success "sitesync deployed $head" "$address"
+  deployed="${deployed:+$deployed }$copy"
   release "$claim" "$copy"
   if [ -n "$data" ]; then
     echo "reconcile: $copy shows $head's build; its record is on $data_default in the data repository"
@@ -306,6 +332,8 @@ for copy in $copies; do
   fi
 done
 
+# The run's last line tells a deployed copy from a queued one.
+echo "reconcile: deployed: ${deployed:-none}; queued: ${queued:-none}; current: ${current:-none}"
 if [ "$waiting" = true ]; then
   exit 4
 fi

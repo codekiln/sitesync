@@ -392,13 +392,18 @@ impl R {
     }
 
     fn command(&self, m: &Machine, copies: &str) -> Command {
+        self.command_with(m, copies, &script())
+    }
+
+    /// Run `sh` in place of the example script, as for a broken copy of it.
+    fn command_with(&self, m: &Machine, copies: &str, sh: &Path) -> Command {
         let path = format!(
             "{}:{}",
             self.root.join("bin").display(),
             std::env::var("PATH").unwrap_or_default()
         );
         let mut c = Command::new("bash");
-        c.arg(script())
+        c.arg(sh)
             .current_dir(&self.root)
             .env("PATH", path)
             .env("GIT_CONFIG_GLOBAL", self.root.join("gitconfig"))
@@ -1279,4 +1284,379 @@ fn a_data_clone_with_uncommitted_changes_changes_nothing() {
     assert!(out(&o).contains("uncommitted changes"), "{}", out(&o));
     assert!(r.published().is_empty());
     assert!(r.gh_calls().is_empty());
+}
+
+// ---------- the synthetic check ----------
+//
+// The documented wrapper, run with `RECONCILE_DEPLOYMENTS=none` against the
+// fake host, a code repository and a separate data repository whose rows
+// are partly private. Each case first passes, then shows that a deliberate
+// breakage of the build or of the script turns it red.
+
+/// A word that appears only in the private collection's rows, so any build
+/// file that holds it read rows the manifest does not publish.
+const PRIVATE_MARK: &str = "unpublished-note-q8z3";
+/// A build that reads only the approved export and stamps each copy.
+const SYNTH_BUILD: &str = "for c in pages claude; do d=\"$RECONCILE_STATE/dist/$c\"; rm -rf \"$d\" && mkdir -p \"$d\" && cp site/src/index.html \"$RECONCILE_STATE\"/export/data/*.jsonl \"$d/\" && \"$SITESYNC\" stamp site --out \"$d\" || exit 1; done";
+/// The same build, broken: it also reads the private rows straight from the
+/// data clone.
+const LEAKY_BUILD: &str = "for c in pages claude; do d=\"$RECONCILE_STATE/dist/$c\"; rm -rf \"$d\" && mkdir -p \"$d\" && cp site/src/index.html \"$RECONCILE_STATE\"/export/data/*.jsonl \"$RECONCILE_DATA/data/notes.jsonl\" \"$d/\" && \"$SITESYNC\" stamp site --out \"$d\" || exit 1; done";
+
+fn note(id: &str, text: &str) -> String {
+    format!(
+        "{{\"book\":\"dune\",\"host\":\"claude\",\"host_id\":\"{id}\",\"id\":\"claude:{id}\",\"text\":\"{text}\"}}\n"
+    )
+}
+
+/// The run's last line: the copies deployed, queued and already current.
+struct Summary {
+    deployed: Vec<String>,
+    queued: Vec<String>,
+    current: Vec<String>,
+}
+
+fn summary(o: &Output) -> Option<Summary> {
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let line = stdout
+        .lines()
+        .last()?
+        .strip_prefix("reconcile: deployed: ")?;
+    let (deployed, rest) = line.split_once("; queued: ")?;
+    let (queued, current) = rest.split_once("; current: ")?;
+    let list = |s: &str| -> Vec<String> {
+        if s == "none" {
+            Vec::new()
+        } else {
+            s.split(' ').map(str::to_string).collect()
+        }
+    };
+    Some(Summary {
+        deployed: list(deployed),
+        queued: list(queued),
+        current: list(current),
+    })
+}
+
+impl R {
+    /// A site with data whose manifest adds a private collection, `notes`,
+    /// next to the published `comments`, and a data repository that holds
+    /// a note.
+    fn synthetic(name: &str) -> R {
+        let r = R::with_data(name);
+        let manifest = data_manifest().replacen(
+            r#""collections": {"#,
+            r#""collections": {
+    "notes": {
+      "kind": "append", "reach": "git", "target": "book",
+      "fields": {"book": {"type": "text", "required": true, "pattern": "[a-z0-9-]{1,40}"},
+                 "text": {"type": "text", "required": true, "max": 200}},
+      "on": {"claude": "write", "pages": {"none": true, "reason": "Notes stay private."}}
+    },"#,
+            1,
+        );
+        fs::write(r.seed.join("site/sitesync.json"), manifest).unwrap();
+        r.git(
+            &r.seed,
+            &["commit", "--quiet", "-am", "feat: private notes"],
+        );
+        r.git(
+            &r.seed,
+            &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+        );
+        let seed = &r.data.as_ref().unwrap().1;
+        fs::write(
+            seed.join(DATA_ROOT).join("data/notes.jsonl"),
+            note("n1", PRIVATE_MARK),
+        )
+        .unwrap();
+        r.git(seed, &["add", "-A"]);
+        r.git(seed, &["commit", "--quiet", "-m", "a note"]);
+        r.git(seed, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+        r.rules(&[(r#"{"op":"status","copy":"claude"}"#, NEEDS_READ)]);
+        r
+    }
+
+    /// The synthetic run: both copies, the stamped build, no GitHub.
+    fn run_synthetic(&self, build: &str, sh: &Path) -> Output {
+        self.command_with(&self.a, "pages claude", sh)
+            .env("RECONCILE_DEPLOYMENTS", "none")
+            .env_remove("RECONCILE_REPOSITORY")
+            .env("RECONCILE_BUILD", build)
+            .output()
+            .unwrap()
+    }
+
+    fn built(&self, copy: &str) -> PathBuf {
+        self.a.state.join("dist").join(copy)
+    }
+
+    /// The stamp's source commit and version in a copy's build.
+    fn stamp_of(&self, copy: &str) -> (String, String) {
+        let s = fs::read_to_string(self.built(copy).join("sitesync-build.json")).unwrap();
+        let v = sitesync_sdk::json::parse(&s, sitesync_sdk::json::LIMITS).unwrap();
+        let sitesync_sdk::json::Value::Obj(o) = v else {
+            panic!("{s}")
+        };
+        let field = |k: &str| match o.get(k) {
+            Some(sitesync_sdk::json::Value::Str(t)) => t.clone(),
+            other => panic!("{k}: {other:?} in {s}"),
+        };
+        (field("source_commit"), field("version"))
+    }
+
+    /// Whether the data repository's default branch holds a copy's record.
+    fn data_record(&self, copy: &str) -> Option<String> {
+        let o = Command::new("git")
+            .current_dir(self.data_origin())
+            .args([
+                "show",
+                &format!("refs/heads/main:{DATA_ROOT}/records/{copy}.json"),
+            ])
+            .output()
+            .unwrap();
+        o.status
+            .success()
+            .then(|| String::from_utf8_lossy(&o.stdout).to_string())
+    }
+
+    /// Every way a synthetic run broke the rules, one line each: a build
+    /// that read rows the export left out, a published digest that is not
+    /// the build's, and a copy reported in a state its host and records do
+    /// not show.
+    fn synthetic_problems(&self, o: &Output) -> Vec<String> {
+        let mut problems = Vec::new();
+        let export = self.a.state.join("export");
+        if export.join("data/notes.jsonl").exists() {
+            problems.push("the export holds the private notes".to_string());
+        }
+        for copy in ["pages", "claude"] {
+            for e in fs::read_dir(self.built(copy)).into_iter().flatten() {
+                let p = e.unwrap().path();
+                if fs::read_to_string(&p)
+                    .unwrap_or_default()
+                    .contains(PRIVATE_MARK)
+                {
+                    problems.push(format!("{}: the build read a private row", p.display()));
+                }
+            }
+        }
+        let Some(s) = summary(o) else {
+            problems.push(format!("no summary line:\n{}", out(o)));
+            return problems;
+        };
+        for copy in &s.deployed {
+            let built = sitesync_sdk::digest::digest_folder(&self.built(copy))
+                .unwrap()
+                .digest;
+            if self.live(copy) != built {
+                problems.push(format!(
+                    "{copy}: reported deployed, but the host shows another build"
+                ));
+            }
+            match self.data_record(copy) {
+                Some(rec) if rec.contains(&built) => {}
+                _ => problems.push(format!(
+                    "{copy}: reported deployed, but the data repository holds no record of this build"
+                )),
+            }
+        }
+        for copy in &s.queued {
+            if !self.live(copy).is_empty() {
+                problems.push(format!(
+                    "{copy}: reported queued, but the host took a publish"
+                ));
+            }
+            if self.data_record(copy).is_some() {
+                problems.push(format!("{copy}: reported queued, but a record was pushed"));
+            }
+        }
+        let mut named: Vec<&String> = s
+            .deployed
+            .iter()
+            .chain(&s.queued)
+            .chain(&s.current)
+            .collect();
+        named.sort();
+        if named != ["claude", "pages"] {
+            problems.push(format!("the summary names {named:?}, not each copy once"));
+        }
+        let queued = !s.queued.is_empty();
+        if (code(o) == 4) != queued {
+            problems.push(format!(
+                "exit status {} with queued copies {:?}",
+                code(o),
+                s.queued
+            ));
+        }
+        problems
+    }
+}
+
+#[test]
+fn synthetic_a_build_reads_only_the_approved_export() {
+    let r = R::synthetic("synthetic-export");
+    let o = r.run_synthetic(SYNTH_BUILD, &script());
+    assert_eq!(code(&o), 4, "{}", out(&o));
+    assert!(
+        r.synthetic_problems(&o).is_empty(),
+        "{:#?}",
+        r.synthetic_problems(&o)
+    );
+    assert!(
+        fs::read_to_string(r.built("pages").join("comments.jsonl"))
+            .unwrap()
+            .contains("first")
+    );
+    assert!(r.gh_calls().is_empty(), "{:?}", r.gh_calls());
+}
+
+#[test]
+fn synthetic_a_build_that_reads_a_private_file_fails_the_check() {
+    let r = R::synthetic("synthetic-leak");
+    let o = r.run_synthetic(LEAKY_BUILD, &script());
+    let problems = r.synthetic_problems(&o);
+    assert!(
+        problems.iter().any(|p| p.contains("read a private row")),
+        "{problems:#?}\n{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn synthetic_a_row_merged_alone_publishes_with_the_same_stamp() {
+    let r = R::synthetic("synthetic-data-only");
+    let o = r.run_synthetic(SYNTH_BUILD, &script());
+    assert_eq!(code(&o), 4, "{}", out(&o));
+    let (stamp, main, first) = (r.stamp_of("pages"), r.origin_main(), r.live("pages"));
+    assert_eq!(stamp.0, main, "the stamp names another commit");
+    r.add_row("c2", "second", false);
+    let o = r.run_synthetic(SYNTH_BUILD, &script());
+    assert_eq!(code(&o), 4, "{}", out(&o));
+    assert!(
+        r.synthetic_problems(&o).is_empty(),
+        "{:#?}",
+        r.synthetic_problems(&o)
+    );
+    let s = summary(&o).unwrap();
+    assert_eq!(s.deployed, ["pages"]);
+    assert_eq!(r.published().len(), 2, "{:?}", r.published());
+    assert_ne!(r.live("pages"), first);
+    assert_eq!(r.stamp_of("pages"), stamp);
+    assert_eq!(
+        r.origin_main(),
+        main,
+        "a commit went to the code repository"
+    );
+    assert!(
+        fs::read_to_string(r.built("pages").join("comments.jsonl"))
+            .unwrap()
+            .contains("second")
+    );
+}
+
+#[test]
+fn synthetic_a_queued_agent_copy_is_reported_apart_from_a_deploy() {
+    let r = R::synthetic("synthetic-queued");
+    let o = r.run_synthetic(SYNTH_BUILD, &script());
+    assert_eq!(code(&o), 4, "{}", out(&o));
+    let s = summary(&o).unwrap();
+    assert_eq!(
+        (s.deployed, s.queued, s.current),
+        (
+            vec!["pages".to_string()],
+            vec!["claude".to_string()],
+            vec![]
+        )
+    );
+    assert!(String::from_utf8_lossy(&o.stdout).contains(r#""order":"#));
+    assert!(r.data_record("pages").is_some());
+    assert_eq!(r.data_record("claude"), None);
+    let o = r.run_synthetic(SYNTH_BUILD, &script());
+    let s = summary(&o).unwrap();
+    assert_eq!(
+        (s.deployed, s.queued, s.current),
+        (
+            vec![],
+            vec!["claude".to_string()],
+            vec!["pages".to_string()]
+        )
+    );
+    assert!(
+        r.synthetic_problems(&o).is_empty(),
+        "{:#?}",
+        r.synthetic_problems(&o)
+    );
+}
+
+#[test]
+fn synthetic_a_script_that_reports_a_queued_copy_as_deployed_fails_the_check() {
+    let r = R::synthetic("synthetic-misreport");
+    let sh = read_script();
+    let line = "      queued=\"${queued:+$queued }$copy\"\n      waiting=true";
+    assert!(sh.contains(line));
+    let broken = r.root.join("reconcile-broken.sh");
+    fs::write(
+        &broken,
+        sh.replacen(
+            line,
+            "      deployed=\"${deployed:+$deployed }$copy\"\n      waiting=true",
+            1,
+        ),
+    )
+    .unwrap();
+    let o = r.run_synthetic(SYNTH_BUILD, &broken);
+    let problems = r.synthetic_problems(&o);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.starts_with("claude: reported deployed")),
+        "{problems:#?}\n{}",
+        out(&o)
+    );
+}
+
+// ---------- the address a status sends ----------
+
+#[test]
+fn a_site_with_data_sends_github_no_address() {
+    let r = R::with_data("data-no-address");
+    r.merge("A");
+    let o = r.run();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(r.states("1"), ["queued", "in_progress", "success"]);
+    for call in r.gh_calls() {
+        assert!(!call.contains("environment_url"), "{call}");
+        assert!(!call.contains("example.test"), "{call}");
+    }
+}
+
+#[test]
+fn a_site_with_data_refuses_to_send_its_address() {
+    let r = R::with_data("data-address-refused");
+    r.merge("A");
+    let o = r
+        .command(&r.a, "pages")
+        .env("RECONCILE_ADDRESSES", "record")
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 2, "{}", out(&o));
+    assert!(out(&o).contains("private data repository"), "{}", out(&o));
+    assert!(r.published().is_empty());
+    assert!(r.gh_calls().is_empty());
+}
+
+#[test]
+fn a_private_copy_can_report_statuses_only() {
+    let r = R::new("status-only");
+    r.merge("A");
+    let o = r
+        .command(&r.a, "pages")
+        .env("RECONCILE_ADDRESSES", "none")
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert_eq!(r.states("1"), ["queued", "in_progress", "success"]);
+    for call in r.gh_calls() {
+        assert!(!call.contains("environment_url"), "{call}");
+    }
 }
