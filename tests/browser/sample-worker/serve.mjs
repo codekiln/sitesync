@@ -61,6 +61,15 @@ const BREAKS = {
   accept_any_store: [["cursor.slice(0, cut) !== store || ", ""]],
   // The route applies a `state` write whatever version it names.
   ignore_base: [["AND version = ?9", "AND ?9 = ?9"]],
+  // The route keeps only the writer's newest `append` row: before adding
+  // one, it deletes the writer's other rows in that collection, as a page
+  // that writes the reader's whole document from an old snapshot would.
+  append_replaces: [
+    [
+      "    const [result] = await db.batch([",
+      "    if (w.kind === \"append\") await db.prepare(`DELETE FROM rows WHERE collection = ?1 AND member_id = ?2`).bind(w.collection, who.id).run();\n    const [result] = await db.batch([",
+    ],
+  ],
 };
 
 async function loadRoute(rule) {

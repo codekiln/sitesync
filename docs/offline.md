@@ -7,7 +7,7 @@ sitesync is building offline support in steps. Today a page can open with no net
 | | GitHub Pages | ChatGPT Site | Claude artifact |
 | --- | --- | --- | --- |
 | Open the app with no network | Yes, by the service worker specification, and the app shell passes the local test; not yet tried on a live Pages site. | Unknown. | Unknown, and unlikely: the artifact runs inside claude.ai, so it cannot be installed as an app. |
-| Queue a reader's writes offline | Only as an issue form to open later, because Pages stores no rows. | Yes, once the Site's own server code keeps the write contract below. [The offline write and read routes](adapters.md#the-offline-write-and-read-routes) describes that code and a sample, checked only on this machine. | Partly: a repeated write is harmless, but two devices of one reader can overwrite each other's changed rows. See [Offline on a Claude artifact](#offline-on-a-claude-artifact). |
+| Queue a reader's writes offline | Only as an issue form to open later, because Pages stores no rows. | Yes, once the Site's own server code keeps the write contract below. [The offline write and read routes](adapters.md#the-offline-write-and-read-routes) describes that code and a sample, checked only on this machine. | Partly: a repeated write is harmless, but two devices of one reader can overwrite each other's rows, both changed rows and new `append` rows. See [Offline on a Claude artifact](#offline-on-a-claude-artifact). |
 | Install as an app | Yes. | Unknown. | No. |
 
 "Unknown" means no public document or test in this repository settles it. The design lists the check that would settle each one.
@@ -16,7 +16,7 @@ A self-hosted Cloudflare deployment, where the owner controls the server code an
 
 ## Offline on a Claude artifact
 
-A Claude artifact can keep only part of the offline contract. Of the 16 cases in the conformance fixture in `tests/browser/`, the repository's code shows one holds on an artifact, ten depend on facts no one has checked on a live artifact, and five cannot pass on an artifact today. No case has run against an artifact: every case runs against the local stand-in host or the sample ChatGPT Site route, and `tests/browser/` has no stand-in for an artifact's database. So the table below rests on the adapter's code, its spec and the design, not on a run.
+A Claude artifact can keep only part of the offline contract. Of the 17 cases in the conformance fixture in `tests/browser/`, the repository's code shows one holds on an artifact, ten depend on facts no one has checked on a live artifact, five cannot pass on an artifact today, and one holds only in part. No case has run against an artifact. Every case runs against the local stand-in host or the sample ChatGPT Site route, and one also runs against a synthetic stand-in for the whole-document save described below, which models that documented save and nothing else about an artifact. So the table below rests on the adapter's code, its spec, the design and that stand-in, not on a run against a real artifact.
 
 Three facts decide most cases:
 
@@ -32,7 +32,8 @@ Three facts decide most cases:
 | Reload while offline | Unverified: needs IndexedDB in the artifact's frame. | Same |
 | Two tabs reconnect together | Unverified: needs IndexedDB and Web Locks in the artifact's frame. If several tabs do send, a repeated row id is harmless, as the next row says. | Design, D4 |
 | Duplicate delivery | Unverified on a live artifact. A page that replaces a row with the same id in the reader's document stores each write once. A page that adds a second row with that id costs the pull: the adapter keeps the first and skips the second, which makes the read incomplete. | `rows.rs` test `a_repeated_row_id_in_one_document_keeps_the_first`; design, D5 |
-| A lost answer | Unverified: the page re-reads the reader's document and sends again any write it does not find, as D5 plans. No such page is tested. | Design, D5 |
+| A lost answer | Unverified: the page re-reads the reader's document and sends again any write it does not find, as D5 plans. No such page is tested. Finding its own write shows only that this device's write is there at that moment, not that it stays there when another device writes; see the next row. | Design, D5 |
+| Two devices append to one reader document | Partial until an atomic append or a conditional write is checked on a live artifact. On the synthetic whole-document stand-in, both devices read the same empty document, each writes and reads back its own message, and the host keeps only the second. Nothing has been observed on a real artifact for this case: whether its database can append a row by itself, or refuse a write made from an older `version`, is unverified. This corrects the design's D5, which says re-reading makes `append` rows converge. | `tests/browser/document.mjs` and `expected-failures.json`; `sitesync-fake-sync-host --writes document`; [Where readers' rows live](adapters.md#where-readers-rows-live); `crates/sitesync-claude/tests/fixtures/builtin-db-list.txt` |
 | Sign-out with unsent writes | Unverified: needs IndexedDB in the artifact's frame. The account is the reader's claude.ai account, and how a page learns that a reader signed out of claude.ai is not known. | Design, D8 |
 | Another account signs in | Unverified, for the same reasons. | Design, D8 |
 | Two sites on one origin | Unverified: whether two artifacts share an origin is not known. The browser module names each database and cache after its site, so two sites stay apart either way, if the frame has storage. | Design, "What each host allows", "Is storage kept?" |
@@ -43,7 +44,7 @@ Three facts decide most cases:
 | Conflict recovery | Cannot pass. The artifact never refuses a write, so the page has no conflict to show. | Design, D7 |
 | Opening the app offline after an update | Cannot pass. A reader opens claude.ai, not the artifact, so the artifact cannot be installed, and opening it offline depends on claude.ai's own page. Whether a service worker can register in the frame at all is unverified. | Design, "What each host allows", "Can the app be installed?" |
 
-The live checks that would settle each "Unverified" are listed in the design's "What each host allows" table. They run outside this repository.
+The live checks that would settle each "Unverified" are listed in the design's "What each host allows" table. One more is open for two devices appending: whether a write to an artifact's database can add one row by itself, or be made conditional on the document's `version`, so a write from an older read is refused. All of these checks run outside this repository.
 
 ## Make a page open offline
 

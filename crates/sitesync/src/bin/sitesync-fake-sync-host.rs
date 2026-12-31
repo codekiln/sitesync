@@ -11,7 +11,7 @@
 //! row's fields, as a Claude artifact page does.
 //!
 //! ```text
-//! sitesync-fake-sync-host [--port N] [--site DIR] [--rows DIR]
+//! sitesync-fake-sync-host [--port N] [--site DIR] [--rows DIR] [--writes rows|document]
 //! ```
 //!
 //! It listens on 127.0.0.1 only, on port N (0, the default, lets the system
@@ -38,7 +38,7 @@
 //!   `GET /api/uploads`.
 //! - `GET /api/uploads`: every stored file: `sha256`, `ref`, `size`,
 //!   `deliveries` and its bytes as `hex`.
-//! - `GET /api/store`: the store's identity.
+//! - `GET /api/store`: the store's identity, and `writes`, the write model.
 //! - `GET /api/control` and `POST /api/control`: the switches, below.
 //! - Any other `GET` serves a file from `--site DIR`, so a test page and the
 //!   host share one origin on `localhost`.
@@ -67,6 +67,25 @@
 //!   - `accept_any_store`: a cursor from another store is read as if it
 //!     were this store's, never refused.
 //!   - `ignore_base`: a `state` write is applied whatever version it names.
+//!   - `append_replaces`: an `append` write first removes every other row
+//!     its writer holds in that collection, as a page that writes the
+//!     reader's whole document from an old snapshot would.
+//!
+//! With `--writes document`, the host is a synthetic stand-in for a host
+//! that saves a reader's rows only as one whole document, with no atomic
+//! append and no conditional write: the model `docs/adapters.md` describes
+//! for a Claude artifact's database. It models only that documented save,
+//! not any real host. `POST /api/write` is refused, and a page uses:
+//!
+//! - `GET /api/document?collection=C`: `{"ok":true,"rows":[…]}`, the rows of
+//!   C the `x-fake-author` reader holds, in sequence order, each with `id`,
+//!   `at` when it has one, and `fields`. It answers no version.
+//! - `PUT /api/document?collection=C`: `{"rows":[…]}` in the same form
+//!   replaces that reader's rows of C. A row missing from the body is
+//!   removed; a new or changed row takes the next place in the sequence.
+//!   Nothing makes the write conditional on what its writer read.
+//!
+//! `GET /api/changes` and `--rows` still report every row the host holds.
 //!
 //! With `--rows DIR`, every change rewrites `DIR/<collection>.jsonl` with
 //! the collection's rows in the form `sitesync-fake-adapter` serves from
@@ -158,15 +177,17 @@ enum Broken {
     ReadFromStart,
     AcceptAnyStore,
     IgnoreBase,
+    AppendReplaces,
 }
 
 impl Broken {
-    const ALL: [(Broken, &'static str); 5] = [
+    const ALL: [(Broken, &'static str); 6] = [
         (Broken::None, "none"),
         (Broken::ApplyTwice, "apply_twice"),
         (Broken::ReadFromStart, "read_from_start"),
         (Broken::AcceptAnyStore, "accept_any_store"),
         (Broken::IgnoreBase, "ignore_base"),
+        (Broken::AppendReplaces, "append_replaces"),
     ];
 
     fn name(self) -> &'static str {
@@ -209,6 +230,8 @@ struct Host {
     /// The rule the host breaks on purpose, if any.
     broken: Broken,
     rows_dir: Option<PathBuf>,
+    /// Whether pages save a reader's rows as one whole document.
+    whole_document: bool,
 }
 
 impl Host {
@@ -283,6 +306,7 @@ fn main() {
     let mut port: u16 = 0;
     let mut site: Option<PathBuf> = None;
     let mut rows_dir: Option<PathBuf> = None;
+    let mut whole_document = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let value = args.next();
@@ -293,6 +317,11 @@ fn main() {
             },
             ("--site", Some(v)) => site = Some(PathBuf::from(v)),
             ("--rows", Some(v)) => rows_dir = Some(PathBuf::from(v)),
+            ("--writes", Some(v)) => match v.as_str() {
+                "rows" => whole_document = false,
+                "document" => whole_document = true,
+                _ => usage(&format!("--writes {v} is not rows or document")),
+            },
             (other, _) => usage(&format!("unknown argument {other}")),
         }
     }
@@ -308,6 +337,7 @@ fn main() {
     let host = Arc::new(Mutex::new(Host {
         generation: 1,
         rows_dir,
+        whole_document,
         ..Host::default()
     }));
     let site = Arc::new(site);
@@ -321,7 +351,9 @@ fn main() {
 
 fn usage(problem: &str) -> ! {
     eprintln!("sitesync-fake-sync-host: {problem}");
-    eprintln!("usage: sitesync-fake-sync-host [--port N] [--site DIR] [--rows DIR]");
+    eprintln!(
+        "usage: sitesync-fake-sync-host [--port N] [--site DIR] [--rows DIR] [--writes rows|document]"
+    );
     std::process::exit(2);
 }
 
@@ -484,6 +516,12 @@ fn route(req: &Request, host: &Mutex<Host>, site: Option<&Path>) -> Option<Answe
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let a = match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/api/write") if h.whole_document => Answer::error(
+            405,
+            "this host saves a reader's rows only as a whole document: use PUT /api/document",
+        ),
+        ("GET", "/api/document") if h.whole_document => document_get(&h, req),
+        ("PUT", "/api/document") if h.whole_document => document_put(&mut h, req),
         ("POST", "/api/write") => {
             let a = write(&mut h, req);
             if h.deliver_twice > 0 && a.status == 200 {
@@ -519,6 +557,8 @@ fn route(req: &Request, host: &Mutex<Host>, site: Option<&Path>) -> Option<Answe
             let mut o = BTreeMap::new();
             o.insert("ok".into(), Value::Bool(true));
             o.insert("store".into(), Value::Str(h.store()));
+            let writes = if h.whole_document { "document" } else { "rows" };
+            o.insert("writes".into(), Value::Str(writes.into()));
             Answer::json(200, &Value::Obj(o))
         }
         ("GET", "/api/control") => switches(&h),
@@ -656,6 +696,12 @@ fn write(h: &mut Host, req: &Request) -> Answer {
         o.insert("row".into(), current.map_or(Value::Null, |r| r.to_value()));
         return Answer::json(409, &Value::Obj(o));
     }
+    if kind == "append" && h.broken == Broken::AppendReplaces {
+        // The broken host keeps only this writer's newest row.
+        if let Some(m) = h.rows.get_mut(&collection) {
+            m.retain(|_, r| r.author != *author);
+        }
+    }
     let row = Row {
         collection: collection.clone(),
         id: id.clone(),
@@ -681,6 +727,140 @@ fn write(h: &mut Host, req: &Request) -> Answer {
         return Answer::error(500, &e);
     }
     row_answer(true, &row)
+}
+
+/// The reader and collection a whole-document call names.
+fn document_target(req: &Request) -> Result<(String, String), Answer> {
+    let Some(author) = req.headers.get("x-fake-author").filter(|a| valid_id(a)) else {
+        return Err(Answer::error(
+            400,
+            "a document call needs an x-fake-author header holding an id",
+        ));
+    };
+    let Some(collection) = req.query.get("collection").filter(|c| valid_id(c)) else {
+        return Err(Answer::error(
+            400,
+            "a document call needs a collection that is an id",
+        ));
+    };
+    Ok((author.clone(), collection.clone()))
+}
+
+/// One row of a reader's document as the page sees it: no version.
+fn document_row(r: &Row) -> Value {
+    let mut o = BTreeMap::new();
+    o.insert("id".into(), Value::Str(r.id.clone()));
+    if let Some(at) = &r.at {
+        o.insert("at".into(), Value::Str(at.clone()));
+    }
+    o.insert("fields".into(), Value::Obj(r.fields.clone()));
+    Value::Obj(o)
+}
+
+fn document_get(h: &Host, req: &Request) -> Answer {
+    let (author, collection) = match document_target(req) {
+        Ok(t) => t,
+        Err(a) => return a,
+    };
+    let mut rows: Vec<&Row> = h
+        .rows
+        .get(&collection)
+        .map(|m| m.values().filter(|r| r.author == author).collect())
+        .unwrap_or_default();
+    rows.sort_by_key(|r| r.seq);
+    let mut o = BTreeMap::new();
+    o.insert("ok".into(), Value::Bool(true));
+    o.insert(
+        "rows".into(),
+        Value::Arr(rows.into_iter().map(document_row).collect()),
+    );
+    Answer::json(200, &Value::Obj(o))
+}
+
+/// Replace a reader's rows of one collection with the body's, whatever the
+/// writer read before.
+fn document_put(h: &mut Host, req: &Request) -> Answer {
+    let (author, collection) = match document_target(req) {
+        Ok(t) => t,
+        Err(a) => return a,
+    };
+    let author_name = req.headers.get("x-fake-author-name").cloned();
+    let o = match body_object(req) {
+        Ok(o) => o,
+        Err(a) => return a,
+    };
+    let (Some(Value::Arr(list)), 1) = (o.get("rows"), o.len()) else {
+        return Answer::error(400, "a document holds exactly one key, rows, a list");
+    };
+    // Check every row before changing any, so a bad document changes nothing.
+    let mut wanted: BTreeMap<String, (Option<String>, BTreeMap<String, Value>)> = BTreeMap::new();
+    let mut order = Vec::new();
+    for v in list {
+        let Value::Obj(r) = v else {
+            return Answer::error(400, "a document row is not an object");
+        };
+        if r.keys()
+            .any(|k| !["id", "at", "fields"].contains(&k.as_str()))
+        {
+            return Answer::error(400, "a document row has an unknown key");
+        }
+        let Some(Value::Str(id)) = r
+            .get("id")
+            .filter(|i| matches!(i, Value::Str(s) if valid_id(s)))
+        else {
+            return Answer::error(400, "a document row's id is not an id");
+        };
+        let Some(Value::Obj(fields)) = r.get("fields") else {
+            return Answer::error(400, "a document row's fields is not an object");
+        };
+        let at = match r.get("at") {
+            None | Some(Value::Null) => None,
+            Some(Value::Str(s)) => Some(s.clone()),
+            _ => return Answer::error(400, "a document row's at is not text"),
+        };
+        if h.rows
+            .get(&collection)
+            .and_then(|m| m.get(id))
+            .is_some_and(|row| row.author != author)
+        {
+            return Answer::error(400, &format!("row {id} belongs to another reader"));
+        }
+        if wanted.insert(id.clone(), (at, fields.clone())).is_some() {
+            return Answer::error(400, &format!("the document holds row {id} twice"));
+        }
+        order.push(id.clone());
+    }
+    let mut kept = h.rows.remove(&collection).unwrap_or_default();
+    kept.retain(|id, r| r.author != author || wanted.contains_key(id));
+    for id in order {
+        let (at, fields) = wanted.remove(&id).unwrap_or_default();
+        let same = kept
+            .get(&id)
+            .is_some_and(|r| r.at == at && r.fields == fields);
+        if same {
+            continue;
+        }
+        let version = kept.get(&id).map_or(0, |r| r.version) + 1;
+        let row = Row {
+            collection: collection.clone(),
+            id: id.clone(),
+            mutation: id.clone(),
+            author: author.clone(),
+            author_name: author_name.clone(),
+            at,
+            fields,
+            version,
+            seq: h.next_seq(),
+        };
+        kept.insert(id, row);
+    }
+    h.rows.insert(collection.clone(), kept);
+    if let Err(e) = h.export(&collection) {
+        return Answer::error(500, &e);
+    }
+    let mut a = BTreeMap::new();
+    a.insert("ok".into(), Value::Bool(true));
+    Answer::json(200, &Value::Obj(a))
 }
 
 fn changes(h: &Host, req: &Request) -> Answer {

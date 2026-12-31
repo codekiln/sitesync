@@ -1,6 +1,8 @@
 // The expected-failure runner the offline-sync cases share, for cases the
-// browser module cannot pass yet. It runs outbox.mjs and local.mjs, whose
-// cases tasks 4.1 to 4.4b made required, so today the list is empty.
+// browser module cannot pass yet and for known limits of a host model. It
+// runs outbox.mjs and local.mjs, whose cases tasks 4.1 to 4.4b made
+// required, and document.mjs, whose case is a known limit of a host that
+// saves a reader's rows only as a whole document.
 //
 // Every check in a case names the spec requirement it checks.
 // expected-failures.json lists, under each case file's name, each case that
@@ -110,7 +112,7 @@ export async function runCases(label, file, cases) {
         let said;
         let err;
         try {
-          said = await c.run({ host, profile, dir, site });
+          said = await c.run({ host, profile, dir, site, browser });
         } catch (e) {
           err = e;
         }
