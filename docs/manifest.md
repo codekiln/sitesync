@@ -48,6 +48,7 @@ A site's manifest is `sitesync.json` at the top of the site folder. `sitesync ch
 | `collections` | One entry per collection of rows that readers write. |
 | `media` | Optional. `{"store": "<name>"}`: readers' uploads live in the media store the adapters file's `stores` entry `<name>` serves, not in `data/files/`. See [The media store](media-store.md). |
 | `features` | Optional. One entry per thing the page asks its host to do, such as asking a model or reading text aloud. See [A feature](#a-feature). |
+| `secrets` | Optional. One entry per secret the site needs on some copy, such as an API key, with each copy's answer. Names only, never a value. See [A secret](#a-secret). |
 | `data` | Optional. `{"id": "..."}`, an id of 16 to 64 lowercase letters and digits: the site's rows live in a [data repository](data-repository.md), given with `--data`, and each collection is private unless it says `publish`. |
 
 A collection that declares a field named `removed` has no [tombstones](rows.md#removed-rows): there `"removed": true` is the field's value.
@@ -167,6 +168,7 @@ A feature is something the page asks its host to do, such as asking a model or r
 | --- | --- |
 | `needs` | The ability the feature uses: one of the six below. |
 | `connector` | Only for `connectors`, and required there: `{"server": "<name>", "tools": ["<tool>", ...]}`. |
+| `secrets` | Optional. The names of the [secrets](#a-secret) the feature needs, each declared in `secrets`. |
 | `on` | What a reader gets on each copy. Every copy must appear. |
 
 The six abilities:
@@ -201,10 +203,72 @@ The six abilities:
 - a server name is not 1 to 64 letters, digits, spaces, `.`, `_` and `-` that starts and ends with a letter or digit;
 - a tool name is not 1 to 64 letters, digits, `_` and `-`, or a tool is listed twice;
 - the features one copy uses together grant more than 8 servers, or more than 32 tools of one server; or
-- the feature has the same name as a collection.
+- the feature has the same name as a collection;
+- `secrets` names a secret the manifest does not declare, or names one twice; or
+- a copy uses the feature while one of its secrets is `unsupported` on that copy.
 
 ### Instructions for an `ai` feature
 
 Each `ai` feature needs its instructions in `ai/<feature>.md` inside the site folder, such as `site/coach/ai/coach.md`. The page sends this file with every call, so a reader cannot change what the model is told to be. `check` refuses the site when the file is missing, is a symbolic link or not a regular file, is larger than 16 KiB, or is not UTF-8 text.
 
 A feature changes what the build holds, because the build ships `sitesync.json`. `sitesync plan` refuses a build that uses features and does not hold the same `sitesync.json` as the site.
+
+## A secret
+
+A secret is a value a copy's host keeps for the site, such as the API key a ChatGPT Site's route sends to a model. The manifest names each secret once and says, for every copy, whether that copy's host holds it. It never holds the value: you set the value on each host that uses it, and sitesync never sets, reads or sends it.
+
+```json
+{
+  "site": "coach",
+  "copies": ["claude", "chatgpt", "pages"],
+  "collections": {},
+  "features": {
+    "coach": {
+      "needs": "ai",
+      "secrets": ["OPENAI_API_KEY"],
+      "on": {
+        "claude": "use",
+        "chatgpt": "use",
+        "pages": {"link": "claude", "reason": "A static page has no model to ask."}
+      }
+    }
+  },
+  "secrets": {
+    "OPENAI_API_KEY": {
+      "purpose": "Lets the coach route on the ChatGPT copy call the OpenAI API.",
+      "on": {
+        "claude": "not-needed",
+        "chatgpt": "use",
+        "pages": {"unsupported": true, "reason": "A static page runs no server code to keep a secret."}
+      }
+    }
+  }
+}
+```
+
+A secret's name is the name you give it on the host: 1 to 64 uppercase letters, digits and `_`, starting with a letter.
+
+| Key | Value |
+| --- | --- |
+| `purpose` | What the secret is for, in one line of at most 500 characters. |
+| `on` | Each copy's answer. Every copy must appear. |
+
+### A secret's answer on a copy
+
+| Value | Meaning |
+| --- | --- |
+| `"use"` | The copy's host holds the secret. |
+| `"not-needed"` | The copy works without it, such as a Claude artifact, where a model call uses the reader's own Claude account. |
+| `{"unsupported": true, "reason": "..."}` | The copy cannot hold it, such as a GitHub Pages copy, which runs no server code. |
+
+A feature lists the secrets it needs in its own `secrets`. On a copy that uses the feature, each of those secrets must be `use` or `not-needed`. Where a secret is `unsupported`, give the feature `link` or `none` with a reason on that copy, so readers there get the fallback instead of a broken control.
+
+`sitesync check` prints each secret's answers and refuses a secret when:
+
+- a copy is missing from `on`, or `on` names a copy the manifest does not list;
+- an answer is anything but the three above, or an `unsupported` has no reason;
+- no copy uses it;
+- its name breaks the rule above; or
+- it holds a key that would carry a value, such as `value`, `default` or `token`, or its name, purpose or reason looks like a value: a word of 20 or more letters and digits that mixes both, or a PEM header such as `-----BEGIN`.
+
+The last rule catches the usual paste; it cannot prove a manifest holds no value. Write purposes and reasons in words, without hashes or ids. A build that ships `sitesync.json` publishes each secret's name, purpose and reasons, so write nothing in them that readers should not see.

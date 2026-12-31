@@ -571,6 +571,10 @@ fn check(
         };
         println!("  {} (feature, needs {needs}): {}", f.name, on.join("; "));
     }
+    for s in &r.secrets {
+        let on: Vec<String> = s.on.iter().map(|(h, a)| format!("{h} {a}")).collect();
+        println!("  {} (secret): {}", s.name, on.join("; "));
+    }
     for p in &grouped(&s, &r.problems) {
         println!("problem: {}", printable(p));
     }

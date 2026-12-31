@@ -428,6 +428,13 @@ pub struct FeatureSummary {
     pub on: Vec<(String, String)>,
 }
 
+/// One secret's line in a check report: its name and each copy's answer,
+/// never its purpose or reasons.
+pub struct SecretSummary {
+    pub name: String,
+    pub on: Vec<(String, String)>,
+}
+
 /// One collection's line in a check report.
 pub struct CollectionSummary {
     pub name: String,
@@ -444,6 +451,7 @@ pub struct CheckReport {
     pub copies: Vec<String>,
     pub collections: Vec<CollectionSummary>,
     pub features: Vec<FeatureSummary>,
+    pub secrets: Vec<SecretSummary>,
     pub problems: Vec<String>,
 }
 
@@ -557,6 +565,18 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
                 .collect(),
         });
     }
+    let secrets = m
+        .secrets
+        .iter()
+        .map(|(name, s)| SecretSummary {
+            name: name.clone(),
+            on: s
+                .on()
+                .iter()
+                .map(|(c, a)| (c.clone(), a.text().to_string()))
+                .collect(),
+        })
+        .collect();
     match crate::schema::mismatch(site) {
         Ok(None) => {}
         Ok(Some(why)) => problems.push(why),
@@ -568,6 +588,7 @@ pub fn check(site: &Site) -> Result<CheckReport, String> {
         copies: m.copies.clone(),
         collections,
         features,
+        secrets,
         problems,
     })
 }

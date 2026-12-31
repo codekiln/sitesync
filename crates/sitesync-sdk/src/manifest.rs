@@ -196,6 +196,9 @@ pub struct Manifest {
     pub copies: Vec<String>,
     pub collections: BTreeMap<String, Collection>,
     pub features: BTreeMap<String, Feature>,
+    /// The secrets the site needs, by name. Names, purposes and answers
+    /// only: sitesync never holds or reads a value.
+    pub secrets: BTreeMap<String, Secret>,
     /// The store that holds the site's uploads, when the manifest names one.
     pub media: Option<Media>,
     /// `data`: the site's rows live in a separate checkout, given with
@@ -305,6 +308,7 @@ impl Connector {
 pub struct Feature {
     ability: Ability,
     connector: Option<Connector>,
+    secrets: Vec<String>,
     on: BTreeMap<String, Entry>,
 }
 
@@ -317,6 +321,222 @@ impl Feature {
     }
     pub fn on(&self) -> &BTreeMap<String, Entry> {
         &self.on
+    }
+}
+
+impl Feature {
+    /// The names of the secrets the feature needs, in the manifest's order.
+    pub fn secrets(&self) -> &[String] {
+        &self.secrets
+    }
+}
+
+/// A secret's answer on one copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// The copy's host holds the secret.
+    Use,
+    /// The copy works without it.
+    NotNeeded,
+    /// The copy cannot hold it, and the reason says why.
+    Unsupported { reason: String },
+}
+
+impl Answer {
+    /// The answer in a word, as `check` prints it.
+    pub fn text(&self) -> &'static str {
+        match self {
+            Answer::Use => "use",
+            Answer::NotNeeded => "not-needed",
+            Answer::Unsupported { .. } => "unsupported",
+        }
+    }
+}
+
+/// A secret the site needs: its purpose and, for every copy, an answer.
+/// The manifest names secrets and never holds a value. Only the parser
+/// builds one, so a secret always answers every copy and is used on one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Secret {
+    purpose: String,
+    on: BTreeMap<String, Answer>,
+}
+
+impl Secret {
+    pub fn purpose(&self) -> &str {
+        &self.purpose
+    }
+    pub fn on(&self) -> &BTreeMap<String, Answer> {
+        &self.on
+    }
+}
+
+/// The longest purpose or reason of a secret, in characters.
+pub const MAX_SECRET_TEXT: usize = 500;
+
+/// Keys a person might add to a secret to hold its value. Each gets its
+/// own refusal, so the message can say the manifest holds no value.
+const VALUE_KEYS: [&str; 8] = [
+    "value", "values", "default", "secret", "token", "key", "password", "env",
+];
+
+/// A secret's name: 1 to 64 uppercase letters, digits and `_`, starting
+/// with a letter, the form hosts use for a secret's name.
+pub fn valid_secret_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_uppercase()
+        && b.iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+/// Whether text looks like it holds a secret's value: a PEM block header,
+/// or a run of 20 or more ASCII letters and digits that mixes both. This
+/// cannot prove text holds no value; it catches the usual paste.
+pub fn looks_like_value(s: &str) -> bool {
+    if s.contains("-----BEGIN") {
+        return true;
+    }
+    s.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
+        w.len() >= 20
+            && w.bytes().any(|b| b.is_ascii_alphabetic())
+            && w.bytes().any(|b| b.is_ascii_digit())
+    })
+}
+
+/// A secret's purpose or reason: non-empty, one line, at most
+/// `MAX_SECRET_TEXT` characters, and not shaped like a value. The text is
+/// never repeated in an error.
+fn secret_text(v: Option<&Value>, at: &str) -> Result<String, String> {
+    let Some(Value::Str(s)) = v else {
+        return Err(format!("{at}: expected a non-empty string"));
+    };
+    if s.trim().is_empty() {
+        return Err(format!("{at}: expected a non-empty string"));
+    }
+    if s.chars().count() > MAX_SECRET_TEXT || s.chars().any(char::is_control) {
+        return Err(format!(
+            "{at}: expected one line of at most {MAX_SECRET_TEXT} characters"
+        ));
+    }
+    if looks_like_value(s) {
+        return Err(format!(
+            "{at}: looks like a secret value; the manifest names secrets and never holds one, so write it in words"
+        ));
+    }
+    Ok(s.clone())
+}
+
+fn answer(v: &Value, at: &str) -> Result<Answer, String> {
+    match v {
+        Value::Str(s) if s == "use" => Ok(Answer::Use),
+        Value::Str(s) if s == "not-needed" => Ok(Answer::NotNeeded),
+        Value::Obj(o) if o.contains_key("unsupported") => {
+            obj(v, at, &["unsupported", "reason"])?;
+            if o.get("unsupported") != Some(&Value::Bool(true)) {
+                return Err(format!("{at}.unsupported: expected true"));
+            }
+            Ok(Answer::Unsupported {
+                reason: secret_text(o.get("reason"), &format!("{at}.reason"))?,
+            })
+        }
+        _ => Err(format!(
+            "{at}: expected \"use\", \"not-needed\" or {{\"unsupported\": true, \"reason\"}}"
+        )),
+    }
+}
+
+fn secret(v: &Value, at: &str, copies: &[String]) -> Result<Secret, Vec<String>> {
+    if let Value::Obj(o) = v
+        && let Some(k) = o.keys().find(|k| VALUE_KEYS.contains(&k.as_str()))
+    {
+        return Err(vec![format!(
+            "{at}.{k}: the manifest names secrets and never holds a value; set the value on each host that uses it"
+        )]);
+    }
+    let o = obj(v, at, &["purpose", "on"]).map_err(|e| vec![e])?;
+    let mut errs = Vec::new();
+    let purpose = secret_text(o.get("purpose"), &format!("{at}.purpose")).unwrap_or_else(|e| {
+        errs.push(e);
+        String::new()
+    });
+    let mut on = BTreeMap::new();
+    match o.get("on") {
+        Some(Value::Obj(m)) => {
+            for (copy, av) in m {
+                if !copies.contains(copy) {
+                    errs.push(format!("{at}.on.{copy}: not one of the copies"));
+                    continue;
+                }
+                match answer(av, &format!("{at}.on.{copy}")) {
+                    Ok(a) => {
+                        on.insert(copy.clone(), a);
+                    }
+                    Err(e) => errs.push(e),
+                }
+            }
+        }
+        _ => errs.push(format!("{at}.on: expected an object")),
+    }
+    if errs.is_empty() {
+        for c in copies {
+            if !on.contains_key(c) {
+                errs.push(format!(
+                    "{at}.on: says nothing about copy {c:?}; give use, not-needed or unsupported with a reason"
+                ));
+            }
+        }
+        if !on.is_empty() && !on.values().any(|a| *a == Answer::Use) {
+            errs.push(format!(
+                "{at}: no copy uses the secret, so it is unused; remove it or give one copy use"
+            ));
+        }
+    }
+    if errs.is_empty() {
+        Ok(Secret { purpose, on })
+    } else {
+        Err(errs)
+    }
+}
+
+/// A feature's `secrets`: distinct names of secrets the manifest declares.
+fn feature_secrets(
+    v: Option<&Value>,
+    at: &str,
+    declared: &BTreeMap<String, Value>,
+) -> Result<Vec<String>, Vec<String>> {
+    let Some(v) = v else {
+        return Ok(Vec::new());
+    };
+    let at = format!("{at}.secrets");
+    let Value::Arr(a) = v else {
+        return Err(vec![format!("{at}: expected a list of secret names")]);
+    };
+    let mut errs = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for (n, s) in a.iter().enumerate() {
+        match s {
+            Value::Str(s) if valid_secret_name(s) => {
+                if names.contains(s) {
+                    errs.push(format!("{at}[{n}]: {s:?} is listed twice"));
+                } else if !declared.contains_key(s) {
+                    errs.push(format!(
+                        "{at}[{n}]: {s:?} is not declared in secrets; declare it with a purpose and an answer for every copy"
+                    ));
+                } else {
+                    names.push(s.clone());
+                }
+            }
+            _ => errs.push(format!(
+                "{at}[{n}]: not a secret name (A-Z, 0-9 and _, starting with a letter, up to 64)"
+            )),
+        }
+    }
+    if errs.is_empty() {
+        Ok(names)
+    } else {
+        Err(errs)
     }
 }
 
@@ -764,6 +984,7 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
             "copies",
             "collections",
             "features",
+            "secrets",
             "media",
             "data",
         ],
@@ -843,6 +1064,32 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
             Err(mut e) => errs.append(&mut e),
         }
     }
+    let empty = BTreeMap::new();
+    let declared = match top.get("secrets") {
+        Some(Value::Obj(o)) => o,
+        _ => &empty,
+    };
+    let mut secrets = BTreeMap::new();
+    match top.get("secrets") {
+        None => {}
+        Some(Value::Obj(ss)) => {
+            for (sname, sv) in ss {
+                let at = format!("secrets.{sname}");
+                if !valid_secret_name(sname) || looks_like_value(sname) {
+                    errs.push(
+                        "secrets: a name must be A-Z, 0-9 and _, start with a letter, be at most 64 characters, and not look like a value".into());
+                    continue;
+                }
+                match secret(sv, &at, &copies) {
+                    Ok(s) => {
+                        secrets.insert(sname.clone(), s);
+                    }
+                    Err(mut e) => errs.append(&mut e),
+                }
+            }
+        }
+        Some(_) => errs.push("secrets: expected an object".into()),
+    }
     let mut features = BTreeMap::new();
     match top.get("features") {
         None => {}
@@ -861,7 +1108,7 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
                     ));
                     continue;
                 }
-                match feature(fv, &at, &copies) {
+                match feature(fv, &at, &copies, declared) {
                     Ok(f) => {
                         features.insert(fname.clone(), f);
                     }
@@ -896,9 +1143,24 @@ pub fn parse(v: &Value) -> Result<Manifest, Vec<String>> {
         copies,
         collections,
         features,
+        secrets,
         media,
         data,
     };
+    for (fname, f) in &manifest.features {
+        for sname in &f.secrets {
+            let Some(s) = manifest.secrets.get(sname) else {
+                continue;
+            };
+            for (copy, e) in &f.on {
+                if *e == Entry::Use && matches!(s.on.get(copy), Some(Answer::Unsupported { .. })) {
+                    errs.push(format!(
+                        "features.{fname}.on.{copy}: uses the feature, but its secret {sname:?} is unsupported on {copy:?}; give the feature link or none with a reason there"
+                    ));
+                }
+            }
+        }
+    }
     for c in &manifest.copies {
         if let Err(e) = manifest.uses(c).check() {
             errs.push(format!(
@@ -991,9 +1253,18 @@ fn connector(v: Option<&Value>, at: &str) -> Result<Connector, Vec<String>> {
     }
 }
 
-fn feature(v: &Value, at: &str, copies: &[String]) -> Result<Feature, Vec<String>> {
-    let o = obj(v, at, &["needs", "connector", "on"]).map_err(|e| vec![e])?;
+fn feature(
+    v: &Value,
+    at: &str,
+    copies: &[String],
+    declared: &BTreeMap<String, Value>,
+) -> Result<Feature, Vec<String>> {
+    let o = obj(v, at, &["needs", "connector", "secrets", "on"]).map_err(|e| vec![e])?;
     let mut errs = Vec::new();
+    let secrets = feature_secrets(o.get("secrets"), at, declared).unwrap_or_else(|mut e| {
+        errs.append(&mut e);
+        Vec::new()
+    });
     let ability = match o.get("needs") {
         Some(Value::Str(s)) => match Ability::from_name(s) {
             Some(a) => Some(a),
@@ -1077,6 +1348,7 @@ fn feature(v: &Value, at: &str, copies: &[String]) -> Result<Feature, Vec<String
         (true, Some(ability)) => Ok(Feature {
             ability,
             connector,
+            secrets,
             on,
         }),
         _ => Err(errs),
