@@ -2,7 +2,7 @@
 // shows, for each control, what the manifest allows on this copy.
 // Row text is inserted with textContent only.
 
-import { openSite, el, fallback, modelTable, timeElement } from "../shared/sitesync.js";
+import { openSite, el, fallback, keepDraft, modelTable, timeElement } from "../shared/sitesync.js";
 
 const EMOJI = {
   "thumbs-up": "\u{1F44D}",
@@ -24,6 +24,8 @@ const state = {
   localReactions: [],
   // The message whose reaction fallback is open, on a copy that cannot write.
   reactionNoteFor: null,
+  // The composer's unsent text, kept across a reload for a newer build.
+  draft: null,
 };
 
 function channels() {
@@ -202,6 +204,7 @@ function send(event) {
       created_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
     });
     $("composer-text").value = "";
+    state.draft.clear();
     render();
   }
 }
@@ -230,6 +233,11 @@ async function main() {
   } else if (access.mode === "form") {
     $("composer").querySelector("button[type=submit]").textContent = "Send through the issue form";
   }
+
+  // When the page offers a newer version, the reader's unsent message is
+  // kept in this tab first, and put back after the reload.
+  state.draft = keepDraft($("composer-text"), "sitesync:chat:draft");
+  site.saveBeforeUpdate(() => state.draft.save());
 
   $("composer").addEventListener("submit", send);
   $("composer-text").addEventListener("input", renderComposerNote);

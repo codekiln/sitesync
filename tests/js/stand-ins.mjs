@@ -10,6 +10,27 @@ class Element {
     this.attrs = {};
     this.className = "";
     this.children = [];
+    this.listeners = {};
+    this.parent = null;
+  }
+  addEventListener(type, f) {
+    (this.listeners[type] ||= []).push(f);
+  }
+  /** Run the element's listeners for `type`, as a reader's click would; resolves when they have. */
+  async fire(type) {
+    await Promise.all((this.listeners[type] || []).map((f) => f({ type, target: this })));
+  }
+  click() {
+    return this.fire("click");
+  }
+  remove() {
+    if (!this.parent) return;
+    this.parent.children = this.parent.children.filter((c) => c !== this);
+    this.parent = null;
+  }
+  prepend(...cs) {
+    for (const c of cs) if (typeof c !== "string") c.parent = this;
+    this.children.unshift(...cs.map((c) => (typeof c === "string" ? { text: c } : c)));
   }
   setAttribute(k, v) {
     this.attrs[k] = String(v);
@@ -18,10 +39,16 @@ class Element {
     return this.attrs[k] ?? null;
   }
   append(...cs) {
-    for (const c of cs) this.children.push(typeof c === "string" ? { text: c } : c);
+    for (const c of cs) {
+      if (typeof c !== "string") c.parent = this;
+      this.children.push(typeof c === "string" ? { text: c } : c);
+    }
   }
   get textContent() {
     return this.children.map((c) => (c.text !== undefined ? c.text : c.textContent)).join("");
+  }
+  set textContent(t) {
+    this.children = [{ text: String(t) }];
   }
 }
 
@@ -51,8 +78,17 @@ export function documentWith(metas, { body = false } = {}) {
     const c = /^\.([A-Za-z0-9_-]+)$/.exec(sel);
     return c && bodyEl ? byClass(bodyEl, c[1]) : [];
   };
+  const listeners = {};
   return {
     body: bodyEl,
+    visibilityState: "visible",
+    listeners,
+    addEventListener: (type, f) => (listeners[type] ||= []).push(f),
+    removeEventListener: (type, f) => (listeners[type] = (listeners[type] || []).filter((g) => g !== f)),
+    /** Run the document's listeners for `type`, as the browser would. */
+    fire(type) {
+      for (const f of listeners[type] || []) f({ type });
+    },
     createElement: (t) => new Element(t),
     querySelector: (sel) => match(sel)[0] || null,
     querySelectorAll: (sel) => match(sel),
@@ -134,9 +170,24 @@ export const COACH = {
   },
 };
 
+/** A window whose listeners a test runs with fire(type). */
+export function windowStandIn() {
+  const listeners = {};
+  return {
+    listeners,
+    addEventListener: (type, f) => (listeners[type] ||= []).push(f),
+    removeEventListener: (type, f) => (listeners[type] = (listeners[type] || []).filter((g) => g !== f)),
+    fire(type) {
+      for (const f of listeners[type] || []) f({ type });
+    },
+  };
+}
+
 /**
  * A module and an opened site. `opts`: {manifest, copy, host, claude,
- * activated, routes, addresses, files, forms, metas, body}.
+ * activated, routes, addresses, files, forms, metas, body}. It also
+ * returns `files`, which a test may change between fetches, the window
+ * stand-in and `reloads`, how many times the page asked to reload.
  */
 export async function open(opts = {}) {
   const manifest = opts.manifest || COACH;
@@ -154,7 +205,11 @@ export async function open(opts = {}) {
   const fetch = fetchFrom(files, opts.routes || {});
   const timer = manualTimer();
   let clicked = opts.activated ?? true;
+  const win = windowStandIn();
+  const reloads = { count: 0 };
   const env = {
+    window: win,
+    reload: () => reloads.count++,
     fetch,
     document: documentWith(metas, { body: opts.body }),
     claude: () => opts.claude,
@@ -165,7 +220,7 @@ export async function open(opts = {}) {
   };
   const mod = createSitesync(env);
   const site = await mod.openSite("./");
-  return { mod, site, fetch, timer, setClicked: (v) => (clicked = v) };
+  return { mod, site, fetch, timer, files, window: win, reloads, setClicked: (v) => (clicked = v) };
 }
 
 /** window.claude whose `use(cap)` answers from `namespaces`, recording each call. */

@@ -32,9 +32,35 @@ The inputs are the site folder, or the paths you give with `--input`. Commits th
 
 `stamp` reads only local git history. It needs full history, so in GitHub Actions give `actions/checkout` `fetch-depth: 0`. It writes nothing, and exits 2, for a shallow clone, uncommitted changes to the inputs, an input outside the checkout, a label or tag holding a character other than letters, digits, spaces and `._:+()/-`, a repository that is not a GitHub address, or a build that already holds any of the three files. `sitesync help stamp` lists every option.
 
-In this repository, `mise run site:build --stamp PROGRAM` stamps each demo build and adds three tags to each page: `sitesync-label`, `sitesync-commit`, and `sitesync-changelog`, the page's path to `sitesync-changelog.html` (`../sitesync-changelog.html` for a page one folder down). `site/shared/sitesync.js` reads those tags and shows "Version LABEL · commit 0123456789ab · Changes" at the foot of the page, where "Changes" links to the changelog page. A page that opens a site gets the line from `openSite`; a page that keeps no rows, such as the piece demo and the home page, calls `showBuild()`. The module links only a tag of exactly that form, so a changed tag cannot point the link elsewhere. It reads the tags rather than fetching `sitesync-build.json`, because whether a page on a Claude artifact or a ChatGPT Site can fetch a file from its own build is not yet tested.
+In this repository, `mise run site:build --stamp PROGRAM` stamps each demo build and adds three tags to each page: `sitesync-label`, `sitesync-commit`, and `sitesync-changelog`, the page's path to `sitesync-changelog.html` (`../sitesync-changelog.html` for a page one folder down). `site/shared/sitesync.js` reads those tags and shows "Version LABEL · commit 0123456789ab · Changes" at the foot of the page, where "Changes" links to the changelog page. A page that opens a site gets the line from `openSite`; a page that keeps no rows, such as the piece demo and the home page, calls `showBuild()`. The module links only a tag of exactly that form, so a changed tag cannot point the link elsewhere. The line comes from the tags alone, so showing it fetches nothing.
 
 The GitHub Pages workflow and `mise run demo:deploy` both stamp every build, so the Pages, Claude and ChatGPT copies of each demo carry the line. `mise run site:build-test` stamps every demo's copies in a scratch repository and fails when a page lacks a tag or names a changelog page its build does not hold. Whether a live Claude artifact and a live ChatGPT Site serve `sitesync-changelog.html` as a second page is not yet tested; on a host that does not, the version line still shows and only the link fails.
+
+### Tell readers a newer version is published
+
+On the GitHub Pages copy, a page that opens its site with `openSite` also watches for a newer build. Each time the reader comes back to the tab, the page fetches `sitesync-build.json` from its own build, the folder that holds `sitesync-changelog.html`. When that file names a different `source_commit` than the page's `sitesync-commit` tag, the page shows "A new version of this page is available: LABEL." with two buttons:
+
+- **Update now** runs the page's save functions, then reloads the page. If a save fails, the page stays and says that the unsaved text could not be kept.
+- **Not now** hides the notice until a different build is published.
+
+The page never reloads on its own. It checks at most once a minute, and ignores a stamp it cannot fetch or read, such as a 404, a network error or a file that is not a stamp: no notice, no message and no retry. The label is shown as text, and a label with characters a stamp cannot hold is ignored.
+
+A page keeps unsent text, such as a message being written, by registering a save function:
+
+```js
+import { openSite, keepDraft } from "./shared/sitesync.js";
+
+const site = await openSite();
+const draft = keepDraft(document.getElementById("composer-text"), "my-site:draft");
+site.saveBeforeUpdate(() => draft.save());
+// After the text is sent: draft.clear();
+```
+
+`keepDraft` keeps the field's text in the tab's `sessionStorage` and puts it back into the empty field after the reload. The chat demo does this for its composer.
+
+The Claude artifact and ChatGPT Site copies show no notice and fetch nothing. Whether a page on either host can fetch a file from its own build has not been checked against a live copy; until that check passes, the notice stays off there. A page served with a host tag other than `static`, or a page without its stamp tags, is also left alone.
+
+`mise run browser:update`, part of `mise run ci`, checks the notice in headless Chrome: it stamps two builds of the chat demo, opens the older one, serves the newer one, and checks the notice, a draft kept across the update, and a refused save that keeps the page.
 
 ## Publish a selected section
 
