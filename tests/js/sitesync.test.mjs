@@ -681,3 +681,36 @@ test("a sign-out file's name keeps only the date's digits, whatever the clock sa
   assert.equal(unsentFile("smoke", [], "../../etc/passwd").name, "smoke-unsent-writes.json");
   assert.equal(unsentFile("smoke", [], "2026-01-02/../x").name, "smoke-unsent-2026-01-02.json");
 });
+
+// A Claude artifact serves .txt but not .jsonl or .md, so its build keeps
+// each rows file and each feature's instructions under its name plus .txt
+// and says so in <meta name="sitesync-text-suffix">.
+const TIP = '{"id":"git-tip-1","text":"Name a number first."}\n';
+
+test("a claude build that says its text files end in .txt reads rows and instructions under those names", async () => {
+  const seen = [];
+  const claude = fakeClaude({ sample: async (req) => (seen.push(req), { text: "No.", stop_reason: "end_turn" }) });
+  const { site, fetch } = await open({
+    host: "claude",
+    claude,
+    metas: [["sitesync-text-suffix", ".txt"]],
+    files: { "data/tips.jsonl": undefined, "ai/coach.md": undefined, "data/tips.jsonl.txt": TIP, "ai/coach.md.txt": "You are Rowan." },
+  });
+  assert.deepEqual(site.rows("tips").map((r) => r.id), ["git-tip-1"]);
+  const { handle } = await site.use("coach");
+  await handle.chat(hello);
+  assert.ok(seen[0][0].content.startsWith("You are Rowan.\n\n---\n\n"), seen[0][0].content);
+  assert.ok(!fetch.calls.some((c) => /\.(jsonl|md)$/.test(new URL(c.url).pathname)), "the page asked for a name the host does not serve");
+});
+
+test("a page without the text suffix tag reads rows from the plain .jsonl name", async () => {
+  const { site, fetch } = await open({ host: "claude", files: { "data/tips.jsonl": TIP } });
+  assert.deepEqual(site.rows("tips").map((r) => r.id), ["git-tip-1"]);
+  assert.ok(fetch.calls.some((c) => c.url.endsWith("/data/tips.jsonl")));
+});
+
+test("a text suffix tag other than .txt is ignored, so a page cannot be pointed at another file", async () => {
+  const { site, fetch } = await open({ host: "claude", metas: [["sitesync-text-suffix", "/../../secret"]], files: { "data/tips.jsonl": TIP } });
+  assert.deepEqual(site.rows("tips").map((r) => r.id), ["git-tip-1"]);
+  assert.ok(!fetch.calls.some((c) => c.url.includes("secret")));
+});

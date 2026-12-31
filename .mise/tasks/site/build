@@ -121,9 +121,10 @@ set_meta() {
 # Every page gets <meta name="sitesync-host">, which tells the browser
 # module which host's backend to use. A GitHub Pages build is "static".
 host_tag() {
-  local out=$1 host=$2
+  local out=$1 host=$2 extra=''
+  [[ $host == claude ]] && extra='\n  <meta name="sitesync-text-suffix" content=".txt">'
   find "$out" -type f -name '*.html' -print0 |
-    xargs -0 sed -i.bak -e "s#<meta charset=\"utf-8\">#<meta charset=\"utf-8\">\n  <meta name=\"sitesync-host\" content=\"$host\">#"
+    xargs -0 sed -i.bak -e "s#<meta charset=\"utf-8\">#<meta charset=\"utf-8\">\n  <meta name=\"sitesync-host\" content=\"$host\">$extra#"
   find "$out" -name '*.bak' -delete
   local page
   while IFS= read -r -d '' page; do
@@ -131,6 +132,45 @@ host_tag() {
       echo "$page: no <meta charset=\"utf-8\"> to place the sitesync-host tag after" >&2
       exit 1
     }
+  done < <(find "$out" -type f -name '*.html' -print0)
+}
+# A Claude artifact serves only a fixed list of file types, which holds
+# .txt but not .jsonl or .md. The page reads its rows files and its ai
+# features' instructions as text, so on Claude each goes under its own
+# name plus .txt, and the sitesync-text-suffix tag host_tag writes tells
+# the browser module to add .txt when it fetches them.
+text_suffix() {
+  local out=$1 f
+  for f in "$out"/data/*.jsonl "$out"/ai/*.md; do
+    [[ -f $f && ! -L $f ]] || continue
+    mv "$f" "$f.txt"
+  done
+}
+# A demo links to the home page with ../, which is right only on Pages,
+# where the demo sits in a folder under it. A Claude artifact or a ChatGPT
+# Site holds no page above the demo, so on those copies the link names the
+# Pages home of the repository in the page's sitesync-forms tag, which
+# --forms sets: https://github.com/OWNER/REPO/issues/new gives
+# https://OWNER.github.io/REPO/, or https://OWNER.github.io/ for the
+# repository OWNER.github.io.
+home_link() {
+  local out=$1 page repo owner name home
+  while IFS= read -r -d '' page; do
+    grep -qF 'href="../"' "$page" || continue
+    repo=$(sed -nE 's#.*<meta name="sitesync-forms" content="https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/new">.*#\1#p' "$page" | head -n 1)
+    [[ -n $repo ]] || {
+      echo "$page: links to ../ but holds no sitesync-forms tag to find the Pages home from" >&2
+      exit 1
+    }
+    owner=$(printf '%s' "${repo%%/*}" | tr '[:upper:]' '[:lower:]')
+    name=${repo#*/}
+    if [[ $(printf '%s' "$name" | tr '[:upper:]' '[:lower:]') == "$owner.github.io" ]]; then
+      home=https://$owner.github.io/
+    else
+      home=https://$owner.github.io/$name/
+    fi
+    sed -i.bak -e "s#href=\"\\.\\./\"#href=\"$home\"#g" "$page"
+    rm "$page.bak"
   done < <(find "$out" -type f -name '*.html' -print0)
 }
 # A site with data: the rows files and uploads of the export, and nothing
@@ -267,6 +307,12 @@ build() {
     claude | chatgpt) host_tag "$out" "$copy" ;;
     *) host_tag "$out" static ;;
   esac
+  if [[ $site != site ]]; then
+    case $copy in
+      claude) text_suffix "$out" && home_link "$out" ;;
+      chatgpt) home_link "$out" ;;
+    esac
+  fi
   # A page may link to the home page with ../, but must load nothing from
   # outside its build.
   if grep -rlE '\.\./shared/|from "\.\./|src="\.\./|rel="stylesheet" href="\.\./' "$out"; then
