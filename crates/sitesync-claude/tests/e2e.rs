@@ -1628,6 +1628,60 @@ fn the_builtin_tools_create_check_republish_and_pull_a_copy() {
     assert!(data.contains(r#""id":"claude:u_a-c1""#), "{data}");
 }
 
+/// The reader document the browser module's writer stored against its
+/// stand-in; `tests/js/claude-row-writer.test.mjs` checks the writer stores
+/// exactly this.
+const PAGE_WRITER_DOCUMENT: &str = include_str!("fixtures/page-writer-document.json");
+
+/// The round trip's second half: a document the page writer stored, read
+/// through the built-in tools, brings its rows to git once, from the
+/// Claude copy and authored by the document's reader. Run one pull after
+/// another, this shows nothing about two devices writing at once.
+#[test]
+fn a_document_the_page_writer_stored_arrives_once_through_pull() {
+    let mut w = builtin_world("page-writer");
+    w.publish();
+    let fixture = json::parse(PAGE_WRITER_DOCUMENT, json::LIMITS).unwrap();
+    let reader = text_of(&fixture, "reader").to_string();
+    w.host
+        .docs
+        .insert(reader.clone(), field(&fixture, "data").unwrap().clone());
+    git(&w.repo, &["switch", "--quiet", "-c", "rows"]);
+    let pull = |w: &mut World| {
+        let o = w.run(&[
+            "pull",
+            "site",
+            "--from",
+            "claude",
+            "--default-branch",
+            "main",
+        ]);
+        let o = w.drive(o);
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+        fs::read_to_string(w.site.join("data/comments.jsonl")).unwrap()
+    };
+    let data = pull(&mut w);
+    let saved: Vec<&str> = data
+        .lines()
+        .filter(|l| l.contains("c-fake-page-1"))
+        .collect();
+    assert_eq!(saved.len(), 1, "{data}");
+    let row = json::parse(saved[0], json::LIMITS).unwrap();
+    assert_eq!(
+        text_of(&row, "id"),
+        format!("claude:{reader}-c-fake-page-1")
+    );
+    assert_eq!(text_of(&row, "host"), "claude");
+    assert_eq!(text_of(&row, "author_id"), reader);
+    assert_eq!(text_of(&row, "text"), "A made-up comment the page saved.");
+    assert_eq!(text_of(&row, "created_at"), "2026-12-31T09:00:00Z");
+    assert!(data.contains(&format!("claude:{reader}-c-old")), "{data}");
+    assert_eq!(data.lines().count(), 2, "{data}");
+
+    // A second pull changes nothing.
+    assert_eq!(pull(&mut w), data);
+}
+
 #[test]
 fn a_copy_published_with_the_connector_checks_out_with_the_builtin_tools() {
     let mut w = World::new("cross-set");

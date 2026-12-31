@@ -59,7 +59,7 @@ Pages copies publish directly. Claude and ChatGPT copies are published by your a
 
 Copies are grouped by agent, Claude first and ChatGPT after, so you switch from Claude Code to Codex at most once. An order meant for the other agent says so, and that agent continues it with `mise run live:resume -- ORDER`.
 
-The demo pages cannot yet save a row on a Claude artifact or a ChatGPT Site; those copies show the demos' rows read-only.
+The demo pages cannot yet save a row on a Claude artifact or a ChatGPT Site; those copies show the demos' rows read-only. The browser module has a writer for a reader's rows on a Claude artifact, but it is off on every published copy, because the artifact's database replaces a whole document on each save and two devices can lose a row; [How a page saves a row](adapters.md#how-a-page-saves-a-row) explains it.
 
 ## 4. Run the live test
 

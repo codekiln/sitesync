@@ -185,7 +185,8 @@ export function windowStandIn() {
 
 /**
  * A module and an opened site. `opts`: {manifest, copy, host, claude,
- * activated, routes, addresses, files, forms, metas, body}. It also
+ * activated, routes, addresses, files, forms, metas, body,
+ * readerDocumentWrites}. It also
  * returns `files`, which a test may change between fetches, the window
  * stand-in and `reloads`, how many times the page asked to reload.
  */
@@ -218,6 +219,7 @@ export async function open(opts = {}) {
     activated: () => clicked,
     location: () => "https://site.example/s/index.html",
   };
+  if (opts.readerDocumentWrites !== undefined) env.readerDocumentWrites = opts.readerDocumentWrites;
   const mod = createSitesync(env);
   const site = await mod.openSite("./");
   return { mod, site, fetch, timer, files, window: win, reloads, setClicked: (v) => (clicked = v) };
@@ -233,4 +235,55 @@ export function fakeClaude(namespaces) {
       return Promise.resolve(cap in namespaces ? namespaces[cap] : null);
     },
   };
+}
+
+/**
+ * The artifact runtime's `db` and `user` namespaces, as the runtime's type
+ * definitions (db.d.ts and user.d.ts, runtime contract 0.2.114) describe
+ * them: `doc(path)` gives a reference whose `get()` resolves a frozen
+ * snapshot {id, exists, data(), metadata: {fromCache, hasPendingWrites}} and
+ * whose `set(data)` replaces the whole document, last writer wins. It models
+ * those calls only; it shows nothing about a live artifact.
+ *
+ * `docs` maps a path to its body. `reader` is what `user.id()` gives. A test
+ * sets `cached` to answer reads from a copy the store has not confirmed, and
+ * `refuse` to an error each later `set` rejects with. `reads` and `writes`
+ * list every path read and written.
+ */
+export function fakeDb({ docs = {}, reader = "u_fake_reader" } = {}) {
+  const store = { docs: { ...docs }, reads: [], writes: [], cached: false, refuse: null };
+  const freeze = (v) => {
+    if (v && typeof v === "object") {
+      for (const k of Object.keys(v)) freeze(v[k]);
+      Object.freeze(v);
+    }
+    return v;
+  };
+  store.db = {
+    doc(path) {
+      if (typeof path !== "string" || path.split("/").length % 2 !== 0) throw new TypeError("not a document path");
+      return {
+        id: path.split("/").pop(),
+        path,
+        async get() {
+          store.reads.push(path);
+          const has = Object.hasOwn(store.docs, path);
+          const body = has ? freeze(JSON.parse(JSON.stringify(store.docs[path]))) : undefined;
+          return freeze({
+            id: path.split("/").pop(),
+            exists: has,
+            data: () => body,
+            metadata: { fromCache: store.cached, hasPendingWrites: false },
+          });
+        },
+        async set(data) {
+          if (store.refuse) throw store.refuse;
+          store.writes.push(path);
+          store.docs[path] = JSON.parse(JSON.stringify(data));
+        },
+      };
+    },
+  };
+  store.user = { id: async () => reader };
+  return store;
 }

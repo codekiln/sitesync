@@ -1,0 +1,9 @@
+{
+  "reader": "u_fake_writer",
+  "data": {
+    "comments": [
+      {"id": "c-old", "created_at": "2026-12-30T08:00:00Z", "book": "emma", "text": "A made-up comment already there."},
+      {"id": "c-fake-page-1", "created_at": "2026-12-31T09:00:00Z", "book": "dune", "text": "A made-up comment the page saved.", "_schema": 1}
+    ]
+  }
+}
