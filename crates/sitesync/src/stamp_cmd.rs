@@ -1,5 +1,5 @@
-//! `sitesync stamp`: write a build's `sitesync-build.json` and
-//! `sitesync-changelog.json`. It parses arguments, calls
+//! `sitesync stamp`: write a build's `sitesync-build.json`,
+//! `sitesync-changelog.json` and `sitesync-changelog.html`. It parses arguments, calls
 //! `sitesync_sdk::stamp` and prints.
 
 use crate::{Done, git_for};
@@ -17,7 +17,8 @@ Arguments:
 
 Options:
   --out <BUILD>          The build folder, such as SITE/dist/pages, that
-                         receives sitesync-build.json and sitesync-changelog.json
+                         receives sitesync-build.json, sitesync-changelog.json
+                         and sitesync-changelog.html
   --input <PATH>         A file or folder the build reads; give it once per
                          path. With --input, only these paths count, in
                          place of the site folder
@@ -34,12 +35,16 @@ commit's time), version (git describe --tags --always of that commit) and
 label, and pull_request and issue when --repository is given and the
 commit names them. It holds no digest of the build. sitesync-changelog.json
 lists up to 100 Conventional Commit titles of the commits that changed the
-inputs, newest first.
+inputs, newest first. sitesync-changelog.html shows the same list as a page
+a reader can open: every value is escaped, it holds no script and loads
+nothing, and it links only to the repository's commits and pull requests
+when --repository is given, and back to the site.
 
 stamp reads only local git history and never the clock. It writes nothing
 and exits 2 for a shallow clone, uncommitted changes to the inputs, an input
 outside the checkout, a label or tag that could carry markup, a repository
-that is not a GitHub address, or a build that already holds either file.
+that is not a GitHub address, or a build that already holds any of the
+three files.
 See docs/static-sites.md.";
 
 struct Args {

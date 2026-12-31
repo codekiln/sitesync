@@ -41,12 +41,18 @@ export function find(node, tag) {
 /** A document whose head holds `metas`, a list of [name, content]. */
 export function documentWith(metas, { body = false } = {}) {
   const all = metas.map(([name, content]) => ({ name, content }));
+  const bodyEl = body ? new Element("body") : undefined;
+  // A class selector finds elements in the body whose class list holds it.
+  const byClass = (node, c) =>
+    node.text !== undefined ? [] : [...(node.className.split(" ").includes(c) ? [node] : []), ...node.children.flatMap((n) => byClass(n, c))];
   const match = (sel) => {
     const m = /^meta\[name="([^"]+)"\]$/.exec(sel);
-    return m ? all.filter((x) => x.name === m[1]) : [];
+    if (m) return all.filter((x) => x.name === m[1]);
+    const c = /^\.([A-Za-z0-9_-]+)$/.exec(sel);
+    return c && bodyEl ? byClass(bodyEl, c[1]) : [];
   };
   return {
-    body: body ? new Element("body") : undefined,
+    body: bodyEl,
     createElement: (t) => new Element(t),
     querySelector: (sel) => match(sel)[0] || null,
     querySelectorAll: (sel) => match(sel),

@@ -71,5 +71,11 @@
     </section>
   </main>
   <script type="module" src="piece.js"></script>
+  <script type="module">
+    // The piece keeps no rows and opens no site, so it shows the build
+    // line itself: the version and commit a stamped build names, and its changes.
+    import { showBuild } from "../shared/sitesync.js";
+    showBuild();
+  </script>
 </body>
 </html>

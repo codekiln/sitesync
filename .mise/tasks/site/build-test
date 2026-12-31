@@ -102,43 +102,74 @@ cmp -s "site/photos/data/files/$sample" "$out/pages/files/$sample" ||
 host_is "$out/pages" static
 
 # Without --stamp, a build holds no stamp.
-[[ ! -e $out/pages/sitesync-build.json && ! -e $out/pages/sitesync-changelog.json ]] ||
+[[ ! -e $out/pages/sitesync-build.json && ! -e $out/pages/sitesync-changelog.json && ! -e $out/pages/sitesync-changelog.html ]] ||
   fail "a build without --stamp holds a stamp"
 
-# With --stamp: a copy of the chat demo in a repository of its own, since
-# CI checks out one commit and stamp needs full history. A commit outside
-# the demo leaves its stamp, and so its build, alone.
+# With --stamp: a copy of every demo and the home page in a repository of
+# its own, since CI checks out one commit and stamp needs full history.
 # build:programs writes this copy; see that task for why no cargo runs here.
 sitesync=$(cd "${CARGO_TARGET_DIR:-target}" && pwd)/programs/sitesync
 cache=${XDG_CACHE_HOME:-$HOME/.cache}
 mkdir -p "$cache"
 repo=$(mktemp -d "$cache/sitesync-build-test.XXXXXX")
 trap 'rm -rf "$out" "$src" "$repo"' EXIT
-mkdir -p "$repo/site" "$repo/.mise/tasks/site"
-cp -R site/chat site/shared "$repo/site/"
-rm -rf "$repo/site/chat/dist" "$repo/site/chat/.sitesync"
+mkdir -p "$repo/.mise/tasks/site" "$repo/.mise/lib" "$repo/examples"
+tar --exclude='./*/dist' --exclude='./*/records' --exclude='./*/.sitesync' --exclude=./records -cf - -C site . |
+  (mkdir -p "$repo/site" && tar -xf - -C "$repo/site")
+cp -R examples/garden "$repo/examples/"
 cp "$build" "$repo/.mise/tasks/site/build"
+cp .mise/lib/chatgpt-worker.mjs "$repo/.mise/lib/"
+# A page one folder down, so the changelog tag's path is checked from there.
+mkdir -p "$repo/site/chat/nested"
+printf '<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <title>Nested</title>\n</head>\n<body></body>\n</html>\n' >"$repo/site/chat/nested/page.html"
 printf 'dist/\n.sitesync/\n' >"$repo/.gitignore"
 g() { git -C "$repo" -c user.name=sitesync-test -c user.email=test@example.invalid "$@"; }
 g init --quiet
 g add -A
 g commit --quiet -m "✨ feat(chat): the chat demo (#3)"
 first=$(g rev-parse HEAD)
-(cd "$repo" && .mise/tasks/site/build --site site/chat --copy claude --forms "$forms" --stamp "$sitesync" >/dev/null)
+project=appgprj_fake0000example
+stamp_copy() {
+  local site=$1 copy=$2 extra=()
+  [[ $copy == chatgpt ]] && extra=(--project-id "$project")
+  (cd "$repo" && .mise/tasks/site/build --site "$site" --copy "$copy" --forms "$forms" --stamp "$sitesync" ${extra[@]+"${extra[@]}"} >/dev/null) ||
+    fail "site:build --stamp failed for $site $copy"
+}
+builds=()
+for manifest in "$repo"/site/*/sitesync.json; do
+  demo=$(basename "$(dirname "$manifest")")
+  for copy in $(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).copies.join(" "))' "$manifest"); do
+    stamp_copy "site/$demo" "$copy"
+    builds+=("$repo/site/$demo/dist/$copy")
+  done
+done
+(cd "$repo" && .mise/tasks/site/build --site site --forms "$forms" --stamp "$sitesync" >/dev/null) || fail "site:build --stamp failed for the home page"
+builds+=("$repo/site/dist/pages")
+[[ ${#builds[@]} -ge 10 ]] || fail "only ${#builds[@]} stamped builds"
+# Every page of every copy shows its version, commit and changes.
+node .mise/lib/stamped-pages.mjs "${builds[@]}" || fail "a stamped copy does not show its version"
+grep -qF '<meta name="sitesync-changelog" content="../sitesync-changelog.html">' "$repo/site/chat/dist/pages/nested/page.html" ||
+  fail "the nested page does not name the changelog page one folder up"
+
 stamped=$repo/site/chat/dist/claude
-[[ -f $stamped/sitesync-build.json && -f $stamped/sitesync-changelog.json ]] || fail "the stamped build lacks its stamp"
+[[ -f $stamped/sitesync-build.json && -f $stamped/sitesync-changelog.json && -f $stamped/sitesync-changelog.html ]] || fail "the stamped build lacks its stamp"
 grep -qF "<meta name=\"sitesync-commit\" content=\"$first\">" "$stamped/index.html" ||
   fail "the stamped page lacks its commit tag"
 grep -qE '<meta name="sitesync-label" content="[0-9a-f]{12} \([0-9]{4}-[0-9]{2}-[0-9]{2}\)">' "$stamped/index.html" ||
   fail "the stamped page lacks its label tag"
+grep -qF '<meta name="sitesync-changelog" content="sitesync-changelog.html">' "$stamped/index.html" ||
+  fail "the stamped page lacks its changelog tag"
 grep -qF '"pull_request":"https://github.com/example-person/sitesync/pull/3"' "$stamped/sitesync-build.json" ||
   fail "the stamp lacks the pull request link"
+grep -qF 'href="https://github.com/example-person/sitesync/pull/3"' "$stamped/sitesync-changelog.html" ||
+  fail "the changelog page lacks the pull request link"
+# A commit outside the demo leaves its stamp, and so its build, alone.
 digest() { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256); }
 before_digest=$(digest "$stamped")
 echo unrelated >"$repo/README.md"
 g add README.md
 g commit --quiet -m "📝 docs: a readme"
-(cd "$repo" && .mise/tasks/site/build --site site/chat --copy claude --forms "$forms" --stamp "$sitesync" >/dev/null)
+stamp_copy site/chat claude
 [[ "$(digest "$stamped")" == "$before_digest" ]] || fail "a commit outside the demo changed its stamped build"
 
 # Refusals: each must exit non-zero and write nothing.

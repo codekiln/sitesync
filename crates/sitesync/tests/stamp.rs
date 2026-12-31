@@ -159,6 +159,7 @@ fn refused(r: &R, o: &Output, why: &str) {
     assert!(err.contains(why), "stderr: {err}");
     let out = r.repo.join("site/dist/pages");
     assert!(!out.join("sitesync-changelog.json").exists());
+    assert!(!out.join("sitesync-changelog.html").exists());
 }
 
 fn str_of<'a>(o: &'a BTreeMap<String, Value>, k: &str) -> &'a str {
@@ -356,6 +357,140 @@ fn changelog_lists_only_conventional_titles_that_changed_the_site() {
     assert_eq!(fix["scope"], Value::Str("site".into()));
 }
 
+// ---------- the changelog page ----------
+
+fn page(r: &R) -> String {
+    fs::read_to_string(r.repo.join("site/dist/pages/sitesync-changelog.html")).unwrap()
+}
+
+#[test]
+fn the_changelog_page_shows_a_hostile_title_as_text() {
+    let r = R::new("page-hostile");
+    r.change(
+        "site/src/a.html",
+        "a\n",
+        "fix(site): <script>alert(1)</script> & \"quotes\" <a href=javascript:x>",
+    );
+    r.build();
+    ok(&r.stamp(&[
+        "--repository",
+        "https://github.com/example-owner/example-app",
+    ]));
+    let h = page(&r);
+    assert!(
+        h.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;quotes&quot; &lt;a href=javascript:x&gt;"),
+        "{h}"
+    );
+    let lower = h.to_ascii_lowercase();
+    assert!(!lower.contains("<script"), "{h}");
+    assert!(!lower.contains("javascript:x\""), "{h}");
+    assert!(lower.contains("default-src 'none'"));
+}
+
+#[test]
+fn the_changelog_page_links_only_the_repository_and_the_site() {
+    let r = R::new("page-links");
+    let fix = r.change("site/src/b.html", "b\n", "🐛 fix(site): keep drafts (#4)");
+    r.build();
+    let repo = "https://github.com/example-owner/example-app";
+    ok(&r.stamp(&["--repository", repo]));
+    let h = page(&r);
+    let hrefs: Vec<&str> = h
+        .split("href=\"")
+        .skip(1)
+        .filter_map(|x| x.split('"').next())
+        .collect();
+    assert!(
+        hrefs.contains(&format!("{repo}/pull/4").as_str()),
+        "{hrefs:?}"
+    );
+    assert!(
+        hrefs.contains(&format!("{repo}/commit/{fix}").as_str()),
+        "{hrefs:?}"
+    );
+    for href in &hrefs {
+        assert!(
+            *href == "./" || href.starts_with(&format!("{repo}/")),
+            "{href}"
+        );
+    }
+    assert!(!h.contains("src="), "the page loads nothing: {h}");
+
+    r.build();
+    ok(&r.stamp(&[]));
+    let plain = page(&r);
+    assert_eq!(plain.matches("href=").count(), 1, "{plain}");
+    assert!(plain.contains("href=\"./\""));
+}
+
+#[test]
+fn the_changelog_page_is_the_same_bytes_for_the_same_history() {
+    let r = R::new("page-same");
+    r.change("site/src/b.html", "b\n", "🐛 fix(site): keep drafts (#4)");
+    r.build();
+    let repo = [
+        "--repository",
+        "https://github.com/example-owner/example-app",
+    ];
+    ok(&r.stamp(&repo));
+    let first: Vec<Vec<u8>> = [
+        "sitesync-build.json",
+        "sitesync-changelog.json",
+        "sitesync-changelog.html",
+    ]
+    .iter()
+    .map(|f| fs::read(r.repo.join("site/dist/pages").join(f)).unwrap())
+    .collect();
+    // A later commit outside the site changes nothing.
+    r.change("README.md", "later\n", "📝 docs: a readme");
+    r.build();
+    ok(&r.stamp(&repo));
+    for (i, f) in [
+        "sitesync-build.json",
+        "sitesync-changelog.json",
+        "sitesync-changelog.html",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            fs::read(r.repo.join("site/dist/pages").join(f)).unwrap(),
+            first[i],
+            "{f}"
+        );
+    }
+}
+
+#[test]
+fn the_json_files_keep_their_keys_beside_the_page() {
+    let r = R::new("page-json");
+    r.build();
+    ok(&r.stamp(&[]));
+    let c = r.read("sitesync-changelog.json");
+    let keys: Vec<&str> = c.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["entries", "site", "v"]);
+    let Value::Arr(entries) = &c["entries"] else {
+        panic!("{c:?}")
+    };
+    let Value::Obj(e) = &entries[0] else {
+        panic!("{entries:?}")
+    };
+    let keys: Vec<&str> = e.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "breaking",
+            "commit",
+            "pull_request",
+            "scope",
+            "time",
+            "title",
+            "type"
+        ]
+    );
+    assert!(page(&r).contains("start the reading list (#1)"));
+}
+
 // ---------- refusals ----------
 
 #[test]
@@ -368,6 +503,24 @@ fn stamp_refuses_a_build_that_already_holds_a_stamp() {
     refused(&r, &o, "already holds a stamp");
     assert_eq!(
         fs::read_to_string(out.join("sitesync-build.json")).unwrap(),
+        forged
+    );
+}
+
+#[test]
+fn stamp_refuses_a_build_that_already_holds_a_changelog_page() {
+    let r = R::new("planted-page");
+    let out = r.build();
+    let forged = "<!doctype html><title>forged</title><script>alert(1)</script>\n";
+    fs::write(out.join("sitesync-changelog.html"), forged).unwrap();
+    let o = r.stamp(&[]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "stderr: {err}");
+    assert!(err.contains("already holds a stamp"), "stderr: {err}");
+    assert!(!out.join("sitesync-build.json").exists());
+    assert!(!out.join("sitesync-changelog.json").exists());
+    assert_eq!(
+        fs::read_to_string(out.join("sitesync-changelog.html")).unwrap(),
         forged
     );
 }

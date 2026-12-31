@@ -16,7 +16,7 @@ Each copy publishes `SITE/dist/<copy>/`, or `DIR/dist/<copy>/` with `--state DIR
 
 ## Stamp each build with its version
 
-After the site's build writes a copy's folder, `sitesync stamp` adds two files that say which commit the build came from:
+After the site's build writes a copy's folder, `sitesync stamp` adds three files that say which commit the build came from and what changed:
 
 ```sh
 sitesync stamp site/chat --out site/chat/dist/pages \
@@ -26,12 +26,15 @@ sitesync stamp site/chat --out site/chat/dist/pages \
 
 - `sitesync-build.json` holds `source_commit`, the last commit that changed the build's inputs; `source_date_epoch`, that commit's time; `version`, from `git describe --tags --always` of that commit; `label`, the version and the commit's date unless `--label` sets it; and `pull_request` and `issue` links when `--repository` is given and the commit's title ends with `(#N)` or its last line before any Git trailers, such as `Co-authored-by:`, starts with `#N`.
 - `sitesync-changelog.json` lists, newest first, up to 100 Conventional Commit titles of the commits that changed the same inputs.
+- `sitesync-changelog.html` shows the same list as a page a reader can open. Every value on it is escaped, it holds no script, and its Content-Security-Policy stops it loading anything. With `--repository`, each entry links to its commit and pull request in that repository; the only other link goes back to the site, `./`. The same history always gives the same page.
 
 The inputs are the site folder, or the paths you give with `--input`. Commits that change only `records/`, `dist/` or `.sitesync/` never count, so recording a copy changes nothing. Because every value comes from the source commit and not from the newest commit, a merge that leaves the inputs alone leaves the build, and its digest, the same, and `plan` publishes nothing. The stamp holds no digest of its own build.
 
-`stamp` reads only local git history. It needs full history, so in GitHub Actions give `actions/checkout` `fetch-depth: 0`. It writes nothing, and exits 2, for a shallow clone, uncommitted changes to the inputs, an input outside the checkout, a label or tag holding a character other than letters, digits, spaces and `._:+()/-`, a repository that is not a GitHub address, or a build that already holds either file. `sitesync help stamp` lists every option.
+`stamp` reads only local git history. It needs full history, so in GitHub Actions give `actions/checkout` `fetch-depth: 0`. It writes nothing, and exits 2, for a shallow clone, uncommitted changes to the inputs, an input outside the checkout, a label or tag holding a character other than letters, digits, spaces and `._:+()/-`, a repository that is not a GitHub address, or a build that already holds any of the three files. `sitesync help stamp` lists every option.
 
-In this repository, `mise run site:build --stamp PROGRAM` stamps each demo build and adds `sitesync-label` and `sitesync-commit` tags to each page. `site/shared/sitesync.js` reads those tags and shows "Version LABEL · commit 0123456789ab" at the foot of the page. It reads the tags rather than fetching `sitesync-build.json`, because whether a page on a Claude artifact or a ChatGPT Site can fetch a file from its own build is not yet tested.
+In this repository, `mise run site:build --stamp PROGRAM` stamps each demo build and adds three tags to each page: `sitesync-label`, `sitesync-commit`, and `sitesync-changelog`, the page's path to `sitesync-changelog.html` (`../sitesync-changelog.html` for a page one folder down). `site/shared/sitesync.js` reads those tags and shows "Version LABEL · commit 0123456789ab · Changes" at the foot of the page, where "Changes" links to the changelog page. A page that opens a site gets the line from `openSite`; a page that keeps no rows, such as the piece demo and the home page, calls `showBuild()`. The module links only a tag of exactly that form, so a changed tag cannot point the link elsewhere. It reads the tags rather than fetching `sitesync-build.json`, because whether a page on a Claude artifact or a ChatGPT Site can fetch a file from its own build is not yet tested.
+
+The GitHub Pages workflow and `mise run demo:deploy` both stamp every build, so the Pages, Claude and ChatGPT copies of each demo carry the line. `mise run site:build-test` stamps every demo's copies in a scratch repository and fails when a page lacks a tag or names a changelog page its build does not hold. Whether a live Claude artifact and a live ChatGPT Site serve `sitesync-changelog.html` as a second page is not yet tested; on a host that does not, the version line still shows and only the link fails.
 
 ## Publish a selected section
 

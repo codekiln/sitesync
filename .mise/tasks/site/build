@@ -16,8 +16,9 @@
 #                     and uploads from it alone, never from a data checkout, and
 #                     fails without it. Needs --site.
 #   --stamp PROGRAM   The sitesync program: run `PROGRAM stamp` on each build, so
-#                     it holds sitesync-build.json and sitesync-changelog.json, and
-#                     give each page sitesync-label and sitesync-commit tags. With
+#                     it holds sitesync-build.json, sitesync-changelog.json and
+#                     sitesync-changelog.html, and give each page sitesync-label,
+#                     sitesync-commit and sitesync-changelog tags. With
 #                     --forms, the stamp links the pull request and issue. Needs
 #                     the checkout's full history [default: no stamp]
 # The build never changes a file under version control.
@@ -217,7 +218,8 @@ copy_files() {
 # folder, site/shared/ and this script; the home page reads its own files
 # and the garden example. Commits to records/ never count, so recording a
 # copy, or merging anything else, leaves the build's digest alone. Each
-# page then carries the label and commit for site/shared/sitesync.js.
+# page then carries the label, the commit and its path to the changelog
+# page for site/shared/sitesync.js.
 stamp_build() {
   local site=$1 out=$2 inputs=() repo=() label commit
   if [[ $site == site ]]; then
@@ -237,8 +239,14 @@ stamp_build() {
     echo "site:build: $out/sitesync-build.json holds a label or commit a page cannot carry" >&2
     exit 1
   }
-  find "$out" -type f -name '*.html' -print0 |
-    xargs -0 sed -i.bak -E "s#(<meta name=\"sitesync-host\" content=\"[a-z]+\">)#\\1\\n  <meta name=\"sitesync-label\" content=\"$label\">\\n  <meta name=\"sitesync-commit\" content=\"$commit\">#"
+  # Each page also names the build's changelog page by its path from that
+  # page, ../ once per folder down, so the link resolves from a nested page.
+  local page rel up
+  while IFS= read -r -d '' page; do
+    rel=${page#"$out"/}
+    up=$(printf '%s' "$rel" | tr -cd / | sed 's#/#../#g')
+    sed -i.bak -E "s#(<meta name=\"sitesync-host\" content=\"[a-z]+\">)#\\1\\n  <meta name=\"sitesync-label\" content=\"$label\">\\n  <meta name=\"sitesync-commit\" content=\"$commit\">\\n  <meta name=\"sitesync-changelog\" content=\"${up}sitesync-changelog.html\">#" "$page"
+  done < <(find "$out" -type f -name '*.html' ! -name sitesync-changelog.html -print0)
   find "$out" -name '*.bak' -delete
 }
 build() {

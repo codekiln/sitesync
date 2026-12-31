@@ -47,8 +47,11 @@ case "$1 $2" in
 esac
 "#;
 
-/// Writes `<out>/<copy>/index.html` as `mise run site:build` would.
+/// Writes `<out>/<copy>/index.html` as `mise run site:build` would, and
+/// keeps each call's arguments, one per line, in `$HOME/mise-calls`.
 const FAKE_MISE: &str = r#"#!/bin/sh
+for a in "$@"; do printf '%s\n' "$a"; done >> "$HOME/mise-calls"
+printf -- '--\n' >> "$HOME/mise-calls"
 copy=""; out=""
 while [ $# -gt 0 ]; do
   case "$1" in --copy) copy="$2"; shift ;; --out) out="$2"; shift ;; esac
@@ -284,6 +287,20 @@ fn deploy_publishes_each_copy_outside_the_checkout_and_lists_the_slug() {
     }
     let ids = fs::read_to_string(env.ids_file()).unwrap();
     assert!(ids.contains(SLUG), "{ids}");
+    // Each build is stamped, so every copy shows its version and changes.
+    let calls = fs::read_to_string(home.join("mise-calls")).unwrap();
+    let builds: Vec<Vec<&str>> = calls
+        .split("--\n")
+        .map(|c| c.lines().collect::<Vec<_>>())
+        .filter(|c| c.get(1) == Some(&"site:build"))
+        .collect();
+    assert!(builds.len() >= 2, "{calls}");
+    for b in &builds {
+        assert!(
+            b.windows(2).any(|w| w == ["--stamp", "sitesync"]),
+            "a build without --stamp sitesync: {b:?}"
+        );
+    }
 }
 
 #[test]

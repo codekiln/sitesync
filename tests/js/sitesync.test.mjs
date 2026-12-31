@@ -568,13 +568,79 @@ test("a stamped page shows its label and commit at its foot, without a fetch", a
     body: true,
     metas: [["sitesync-label", "v1.2.0 (2026-03-04)"], ["sitesync-commit", COMMIT]],
   });
-  assert.deepEqual(site.build, { label: "v1.2.0 (2026-03-04)", commit: COMMIT });
+  assert.deepEqual(site.build, { label: "v1.2.0 (2026-03-04)", commit: COMMIT, changelog: null });
   const body = site.env.document.body;
   assert.equal(body.children.length, 1);
   assert.equal(body.children[0].className, "sitesync-build sitesync-muted");
   assert.equal(body.textContent, "Version v1.2.0 (2026-03-04) · commit 0123456789ab");
   assert.ok(fetch.calls.every((c) => !/sitesync-build|changelog/.test(c.url)), JSON.stringify(fetch.calls));
   assert.equal(typeof mod.openSite, "function");
+});
+
+test("a stamped page links its changelog page by the path its tag names, without a fetch", async () => {
+  for (const path of ["sitesync-changelog.html", "../sitesync-changelog.html", "../../sitesync-changelog.html"]) {
+    const { site, fetch } = await open({
+      body: true,
+      metas: [["sitesync-label", "v1.2.0 (2026-03-04)"], ["sitesync-commit", COMMIT], ["sitesync-changelog", path]],
+    });
+    const line = site.env.document.body.children[0];
+    assert.equal(line.textContent, "Version v1.2.0 (2026-03-04) · commit 0123456789ab · Changes");
+    const [a] = find(line, "a");
+    assert.equal(a.getAttribute("href"), path);
+    assert.equal(site.build.changelog, path);
+    assert.ok(fetch.calls.every((c) => !/changelog/.test(c.url)), JSON.stringify(fetch.calls));
+  }
+});
+
+test("a changelog tag that names anything but the build's changelog page gives no link", async () => {
+  for (const hostile of [
+    "javascript:alert(1)",
+    "//example.com/sitesync-changelog.html",
+    "https://example.com/sitesync-changelog.html",
+    "../other.html",
+    "sitesync-changelog.html?x=1",
+    "./sitesync-changelog.html",
+    "..\\sitesync-changelog.html",
+    `${"../".repeat(17)}sitesync-changelog.html`,
+    "sitesync-changelog.html\" onclick=\"alert(1)",
+  ]) {
+    const { site } = await open({
+      body: true,
+      metas: [["sitesync-label", "v1"], ["sitesync-commit", COMMIT], ["sitesync-changelog", hostile]],
+    });
+    const line = site.env.document.body.children[0];
+    assert.equal(line.textContent, "Version v1 · commit 0123456789ab", hostile);
+    assert.deepEqual(tags(line), ["P"], hostile);
+    assert.equal(site.build.changelog, null);
+  }
+});
+
+test("a page that opens no site shows the build line once with showBuild", async () => {
+  const { createSitesync } = await import("../../site/shared/sitesync.js");
+  const document = documentWith(
+    [["sitesync-label", "v1"], ["sitesync-commit", COMMIT], ["sitesync-changelog", "sitesync-changelog.html"]],
+    { body: true },
+  );
+  const fetched = [];
+  const mod = createSitesync({ document, fetch: async (u) => fetched.push(String(u)), location: () => "https://site.example/s/" });
+  const line = mod.showBuild();
+  assert.equal(line.textContent, "Version v1 · commit 0123456789ab · Changes");
+  assert.equal(mod.showBuild(), null);
+  assert.equal(document.body.children.length, 1);
+  assert.deepEqual(fetched, []);
+});
+
+test("a page that shows its build line and then opens its site shows one line", async () => {
+  const { mod, site } = await open({ body: true, metas: [["sitesync-label", "v1"], ["sitesync-commit", COMMIT]] });
+  assert.equal(mod.showBuild(), null);
+  assert.equal(site.env.document.body.children.length, 1);
+});
+
+test("showBuild on an unstamped page shows nothing", async () => {
+  const { createSitesync } = await import("../../site/shared/sitesync.js");
+  const document = documentWith([], { body: true });
+  assert.equal(createSitesync({ document }).showBuild(), null);
+  assert.equal(document.body.children.length, 0);
 });
 
 test("an unstamped page has no build and shows no build line", async () => {
