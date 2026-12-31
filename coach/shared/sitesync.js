@@ -55,6 +55,11 @@ export const MAX_UPLOAD_BYTES = 32 << 20;
 export const BUILD_COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 /** The longest build label a page shows. */
 export const MAX_LABEL_CHARS = 80;
+/**
+ * Where a page finds the build's changelog page: the file at the build's
+ * top, reached from a page up to 16 folders down. Nothing else is linked.
+ */
+export const CHANGELOG_PATH = /^(\.\.\/){0,16}sitesync-changelog\.html$/;
 
 /** The largest block of readers' rows passed to a model. */
 export const MAX_BLOCK_BYTES = 4096;
@@ -203,14 +208,32 @@ export function createSitesync(env) {
   /**
    * The build's label and source commit, from <meta name="sitesync-label">
    * and <meta name="sitesync-commit">, which `site:build --stamp` writes:
-   * {label, commit}, or null when either is missing or malformed.
+   * {label, commit, changelog}, or null when either is missing or
+   * malformed. `changelog` is the page's path to the build's changelog
+   * page, from <meta name="sitesync-changelog">, when it matches
+   * CHANGELOG_PATH; otherwise null.
    */
   function buildInfo() {
     const label = meta("sitesync-label");
     const commit = meta("sitesync-commit");
     if (typeof label !== "string" || typeof commit !== "string") return null;
     if (!BUILD_COMMIT.test(commit) || label.length < 1 || label.length > MAX_LABEL_CHARS) return null;
-    return { label, commit };
+    const c = meta("sitesync-changelog");
+    return { label, commit, changelog: typeof c === "string" && CHANGELOG_PATH.test(c) ? c : null };
+  }
+
+  /**
+   * Show the build line at the foot of the page, from the page's own tags,
+   * once: a page that already shows one gets no second. It fetches nothing
+   * and never says a newer version exists. Returns the line, or null.
+   */
+  function showBuild() {
+    const d = doc();
+    const b = buildInfo();
+    if (!b || !d || !d.body || d.querySelector(".sitesync-build")) return null;
+    const line = lineFor(d, b);
+    d.body.append(line);
+    return line;
   }
 
   /** Where another copy lives, from <meta name="sitesync-copy-address" content="claude https://...">. */
@@ -634,14 +657,11 @@ export function createSitesync(env) {
       }),
     );
     const site = new Site(manifest, rows, currentCopy(), root);
-    // Show the build's label and commit at the foot of the page. It reads
-    // only the page's own tags: no fetch, and no notice of newer versions.
-    const d = doc();
-    if (site.build && d && d.body && !d.querySelector(".sitesync-build")) d.body.append(buildLine(site));
+    showBuild();
     return site;
   }
 
-  return { openSite, currentCopy, hostKind, Site };
+  return { openSite, showBuild, currentCopy, hostKind, Site };
 }
 
 const MODE_WORDS = {
@@ -806,13 +826,19 @@ export function modelTable(site) {
 
 /**
  * The line that names the build: "Version <label> · commit <12 characters>",
- * as text, or null for a page without a stamp.
+ * as text, then " · Changes", a link to the build's changelog page, when
+ * the page names one.
  */
-export function buildLine(site) {
-  const b = site.build;
-  if (!b) return null;
-  return elIn(site.env.document, "p", { class: "sitesync-build sitesync-muted" },
+function lineFor(doc, b) {
+  const line = elIn(doc, "p", { class: "sitesync-build sitesync-muted" },
     `Version ${b.label} · commit ${b.commit.slice(0, 12)}`);
+  if (b.changelog) line.append(" · ", elIn(doc, "a", { href: b.changelog }, "Changes"));
+  return line;
+}
+
+/** The build line of an opened site, or null for a page without a stamp. */
+export function buildLine(site) {
+  return site.build ? lineFor(site.env.document, site.build) : null;
 }
 
 export const modeWords = MODE_WORDS;
@@ -1648,6 +1674,15 @@ function inBrowser() {
 /** Open the site this page belongs to; see createSitesync. */
 export function openSite(base = "./") {
   return inBrowser().openSite(base);
+}
+
+/**
+ * Show the build line on a page that opens no site, such as a page that
+ * keeps no rows; see createSitesync. A page that opens a site gets the
+ * line from openSite.
+ */
+export function showBuild() {
+  return inBrowser().showBuild();
 }
 
 /** The copy this page is, from <meta name="sitesync-copy">; "pages" if absent. */
