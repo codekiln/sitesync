@@ -4,6 +4,7 @@ This page records each sitesync release: the commit its tag names, the release w
 
 | Tag | Commit | Release workflow run | Published |
 | --- | --- | --- | --- |
+| `v0.5.0` | [`25ac457`](https://github.com/codekiln/sitesync/commit/25ac4570bda42ecd6c2f9e7514cb339f8942951e) | [53046442275](https://github.com/codekiln/sitesync/actions/runs/53046442275) | Yes, 29 archives |
 | `v0.4.0` | [`c2ca4b5`](https://github.com/codekiln/sitesync/commit/c2ca4b570263e7088d382f39db0e7a9ea870e6e8) | [53021090699](https://github.com/codekiln/sitesync/actions/runs/53021090699) | Yes, 29 archives |
 | `v0.3.1` | [`d52a366`](https://github.com/codekiln/sitesync/commit/d52a36692cd75ba6259dddb9e0ee346ac75cc361) | [52469398340](https://github.com/codekiln/sitesync/actions/runs/52469398340) | Yes, 29 archives |
 | `v0.3.0` | [`ce74181`](https://github.com/codekiln/sitesync/commit/ce7418157ccafad3518c37ce4337e85251b1121a) | [52384427509](https://github.com/codekiln/sitesync/actions/runs/52384427509), 3 attempts | No: the Apple silicon build never started |
@@ -20,6 +21,24 @@ Each check below can be repeated by anyone with the GitHub CLI, using only publi
 3. **Attestations verify.** `gh attestation verify <archive> --repo codekiln/sitesync` passes for all 29 archives. Each attestation names `.github/workflows/release.yml` at the release tag and the tagged commit.
 4. **The Linux programs match the identical-build check.** Before any release build, the release workflow's `repro` job builds the Linux x86-64 programs twice in two folders and prints each program's SHA-256 (see [Identical builds](releases.md#identical-builds)). The six programs extracted from the published `x86_64-unknown-linux-gnu` archives have the same SHA-256 as the `repro` job printed, so the release build and two separate builds of the same commit made the same programs.
 5. **The program reports the release version.** `sitesync --version` from the `aarch64-apple-darwin` archive prints the tag's version.
+
+### v0.5.0
+
+All five checks passed on 2026-12-31. The maintainer made them at release time, and they were repeated from public data when this record was written.
+
+- The tag names the merge of [#266 prepare v0.5.0](https://github.com/codekiln/sitesync/pull/266).
+- The release run passed on its first attempt and published the release at 2026-12-31T22:18:28Z with 62 files, the same set as `v0.4.0`.
+- The Apple silicon archives were cross-compiled on `macos-15-intel`, as for `v0.4.0`.
+- `sitesync --version` from the `aarch64-apple-darwin` archive, run on an Apple silicon Mac, prints `sitesync 0.5.0`. The same program's `sitesync stamp`, the command `v0.5.0` adds a changelog page to, wrote all three stamp files described in [Stamp each build with its version](static-sites.md#stamp-each-build-with-its-version).
+
+| Program | SHA-256 of the Linux x86-64 program |
+| --- | --- |
+| `sitesync` | `a82f6e487743b4c8101cbfa277c98ddf8707c55bebe23d3bbe8dfe2b01cb8847` |
+| `sitesync-pages` | `b29d83bcccc9d509665b139ef880441ab1720219dbce0f8abc95e6543196ef5c` |
+| `sitesync-claude` | `d20d2189f8750660411e945809aee404d413d5a73c97bef653032d5c7d97c0b4` |
+| `sitesync-chatgpt` | `da178650834f5ce505d9c0345140cc31cc7f69772a03683501a8965ef28870f4` |
+| `sitesync-s3` | `c8df02f771874d0f584dd1b9dc086c842cac5483577cd2db22dcc0654d05ecae` |
+| `sitesync-live` | `1afefc9afe1c9d773a8a33e6817a44f42190e43f6805fb2559c483021fee8f4c` |
 
 ### v0.4.0
 
