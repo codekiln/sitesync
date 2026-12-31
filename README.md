@@ -10,7 +10,7 @@ It is a small command-line tool that works the same whether you, a CI job or an 
 
 ## See the demo
 
-[The demo site](https://codekiln.github.io/sitesync/) holds a chat app, a game, a document editor and a negotiation coach. Each is a sitesync app, kept in this repository under `site/` and published to GitHub Pages by `sitesync apply`. The messages in the [chat demo](https://codekiln.github.io/sitesync/chat/) are made-up rows kept in `site/chat/data/messages.jsonl`, labeled with the host each one came from.
+[The demo site](https://codekiln.github.io/sitesync/) holds a chat app, a game, a document editor, a negotiation coach, a photo gallery and a canal-lock puzzle. Each is a sitesync app, kept in this repository under `site/` and published to GitHub Pages by `sitesync apply`. The messages in the [chat demo](https://codekiln.github.io/sitesync/chat/) are made-up rows kept in `site/chat/data/messages.jsonl`, labeled with the host each one came from. The canal-lock puzzle came after the live runs: CI plays its Claude artifact and ChatGPT Site builds from a local server, and neither host has served it yet.
 
 ## Try it
 

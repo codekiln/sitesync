@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Build site/piece for every copy, check each build against its adapter's describe and the committed files, and play the piece from each build in headless Chrome"
+#MISE depends=["build:programs"]
+set -euo pipefail
+# Like browser:smoke, it needs an installed Chrome or Chromium
+# (SITESYNC_CHROME names another) and no JavaScript package, and fails if
+# the page asks for anything beyond localhost.
+node tests/browser/piece.mjs

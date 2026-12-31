@@ -149,7 +149,9 @@ jobs:
           done
           for path in "${paths[@]}" \
             garden/notes/lantern.html garden/notes/materials.html \
-            garden/notes/notes.css garden/notes/sketch.js garden/notes/assets/lantern.json; do
+            garden/notes/notes.css garden/notes/sketch.js garden/notes/assets/lantern.json \
+            piece/piece.js piece/lock.js piece/sound.js piece/piece.css \
+            piece/assets/boat.png piece/assets/chime.wav piece/assets/knock.wav; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors -o /dev/null "$url$path"
             echo "200 $url$path"
           done

@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Canal lock: sitesync playable piece demo</title>
+  <link rel="stylesheet" href="../shared/site.css">
+  <link rel="stylesheet" href="piece.css">
+</head>
+<body data-piece="loading">
+  <header class="site-head">
+    <div class="site-head-in">
+      <a class="home" href="https://codekiln.github.io/sitesync/"><svg class="site-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h5l7-6.5M10 12h9M10 12l7 6.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5" cy="12" r="3.2" fill="currentColor"/></svg>sitesync</a>
+      <span class="site-head-demo">Canal lock</span>
+      <a class="site-head-src" href="https://github.com/codekiln/sitesync/tree/main/site/piece">Source on GitHub</a>
+    </div>
+  </header>
+  <main>
+    <h1>Canal lock</h1>
+
+    <article class="card note" aria-labelledby="note-head">
+      <h2 id="note-head">The note</h2>
+      <p>A canal lock lifts a boat from low water to high water with one rule: open a gate only when the water on both sides of it is level. This piece asks whether you can find that rule by trying moves, without being told the order.</p>
+      <p>Each move you can't make knocks and says why. Each gate that opens rings. Bring the boat from below the lock to above it; nine moves is the fewest.</p>
+    </article>
+
+    <section class="card play" aria-labelledby="play-head">
+      <h2 id="play-head">Try it</h2>
+      <div class="stage">
+        <svg id="scene" viewBox="0 0 320 160" role="img" aria-label="The lock is loading.">
+          <rect class="sky" x="0" y="0" width="320" height="160"/>
+          <rect id="water-low" class="water" x="0" y="122" width="115" height="28"/>
+          <rect id="water-chamber" class="water" x="115" y="122" width="90" height="28"/>
+          <rect id="water-high" class="water" x="205" y="50" width="115" height="90"/>
+          <path class="bank" d="M0 150H320V160H0zM208 140H320V150H208z"/>
+          <g class="marks" aria-hidden="true">
+            <path d="M118 122h6M118 104h6M118 86h6M118 68h6M118 50h6"/>
+          </g>
+          <rect id="gate-lower" class="gate" x="112" y="36" width="6" height="114"/>
+          <rect id="gate-upper" class="gate" x="202" y="36" width="6" height="114"/>
+        </svg>
+        <img id="boat" class="boat" src="assets/boat.png" width="32" height="16" alt="">
+      </div>
+      <p class="say" id="say" aria-live="polite">A boat waits below the lock.</p>
+      <div class="lock-controls">
+        <button type="button" data-move="lower" id="btn-lower" disabled>Open lower gate</button>
+        <button type="button" data-move="fill" disabled>Fill chamber</button>
+        <button type="button" data-move="drain" disabled>Drain chamber</button>
+        <button type="button" data-move="upper" id="btn-upper" disabled>Open upper gate</button>
+        <button type="button" data-move="row" disabled>Row forward</button>
+      </div>
+      <p class="sitesync-muted">Moves: <output id="moves">0</output>. Keys: L lower gate, U upper gate, F fill, D drain, R row.</p>
+      <p class="lock-extra">
+        <button type="button" id="again" class="quiet">Start again</button>
+        <button type="button" id="mute" class="quiet" aria-pressed="false">Sound on</button>
+      </p>
+      <noscript><p>The piece needs JavaScript to run.</p></noscript>
+    </section>
+
+    <section class="card">
+      <details class="model">
+        <summary>How this demo uses sitesync</summary>
+        <p>The piece keeps no data, so this site's <code>sitesync.json</code> declares no collection. What it shows is that a page made of several files arrives whole on every copy sitesync publishes: a GitHub Pages site, a Claude artifact and a ChatGPT Site.</p>
+        <ul>
+          <li>Three script modules: <code>piece.js</code> draws the lock and takes moves, <code>lock.js</code> holds the rules, and <code>sound.js</code> loads and plays the sounds.</li>
+          <li>One image, <code>assets/boat.png</code>, and two sounds, <code>assets/chime.wav</code> and <code>assets/knock.wav</code>. A script in the repository draws the image and synthesizes the sounds; nothing is copied from elsewhere.</li>
+        </ul>
+        <p>Before every merge, the repository's checks build each copy, confirm each build holds these files and fits what its host serves, and play the piece from each build in a headless browser.</p>
+      </details>
+    </section>
+  </main>
+  <script type="module" src="piece.js"></script>
+</body>
+</html>

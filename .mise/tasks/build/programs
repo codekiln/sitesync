@@ -11,9 +11,11 @@ set -euo pipefail
 #   cargo command touches, so test's own cargo run cannot replace them.
 # Each copy is renamed into place, so a program already running keeps its file.
 target=${CARGO_TARGET_DIR:-target}
-cargo build --locked -q -p sitesync --bin sitesync --bin sitesync-fake-sync-host --bin sitesync-fake-adapter
+# browser:piece runs the three host adapters, for their describe answer only.
+cargo build --locked -q -p sitesync --bin sitesync --bin sitesync-fake-sync-host --bin sitesync-fake-adapter \
+  -p sitesync-pages --bin sitesync-pages -p sitesync-claude --bin sitesync-claude -p sitesync-chatgpt --bin sitesync-chatgpt
 mkdir -p "$target/programs"
-for bin in sitesync sitesync-fake-sync-host sitesync-fake-adapter; do
+for bin in sitesync sitesync-fake-sync-host sitesync-fake-adapter sitesync-pages sitesync-claude sitesync-chatgpt; do
   cp "$target/debug/$bin" "$target/programs/.$bin.new"
   mv -f "$target/programs/.$bin.new" "$target/programs/$bin"
 done
