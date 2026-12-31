@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Run the two-device append case in headless Chrome against sitesync-fake-sync-host's whole-document stand-in, where tests/browser/expected-failures.json lists it as a known host limit"
+#MISE depends=["build:programs"]
+set -euo pipefail
+# The case must fail on the requirement the list names: on a host that
+# saves a reader's rows only as a whole document, two devices can each read
+# back their own message while the host keeps only the second. Like
+# browser:smoke, it needs an installed Chrome or Chromium (SITESYNC_CHROME
+# names another) and no JavaScript package, and opens no connection beyond
+# localhost.
+node tests/browser/document.mjs

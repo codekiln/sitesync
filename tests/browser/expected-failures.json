@@ -1,1 +1,5 @@
-{}
+{
+  "document.mjs": {
+    "Two devices append to one reader document": "A confirmed append row survives another device's write"
+  }
+}

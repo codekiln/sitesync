@@ -452,6 +452,18 @@ fn the_ignore_base_break_applies_a_write_against_an_old_version() {
 }
 
 #[test]
+fn the_append_replaces_break_keeps_only_the_writers_newest_row() {
+    let h = start(&[]);
+    control(&h, r#"{"break":"append_replaces"}"#);
+    write(&h, &message("m-fake-1", "From the laptop."));
+    write_as(&h, "u_fake0002", &message("m-fake-9", "Another reader's."));
+    let (s, v) = write(&h, &message("m-fake-2", "From the phone."));
+    assert_eq!(s, 200, "{v:?}");
+    let ids: Vec<String> = all(&h, "messages").iter().map(|r| text(r, "id")).collect();
+    assert_eq!(ids, ["m-fake-9", "m-fake-2"]);
+}
+
+#[test]
 fn the_none_break_keeps_every_rule_again() {
     let h = start(&[]);
     control(&h, r#"{"break":"apply_twice"}"#);
@@ -830,4 +842,135 @@ fn the_upload_switches_leave_writes_alone() {
     let sw = control(&h, "{}");
     assert_eq!(int(&sw, "fail_uploads"), 1);
     assert_eq!(int(&sw, "drop_upload_answers"), 1);
+}
+
+// The whole-document stand-in.
+
+fn document(h: &Host, author: &str) -> Vec<Value> {
+    let (s, b) = call(
+        h,
+        "GET",
+        "/api/document?collection=messages",
+        &[("x-fake-author", author)],
+        "",
+    );
+    assert_eq!(s, 200, "{b}");
+    rows(&parse(&b))
+}
+
+fn put_document(h: &Host, author: &str, body: &str) -> (u16, String) {
+    call(
+        h,
+        "PUT",
+        "/api/document?collection=messages",
+        &[("x-fake-author", author)],
+        body,
+    )
+}
+
+fn doc_row(id: &str, words: &str) -> String {
+    format!(r#"{{"id":"{id}","at":"2026-12-28T09:00:00Z","fields":{{"text":"{words}"}}}}"#)
+}
+
+#[test]
+fn the_document_host_refuses_a_row_write_and_names_its_model() {
+    let h = start(&["--writes", "document"]);
+    let (s, _) = write(&h, &message("m-fake-1", "A made-up hello."));
+    assert_eq!(s, 405);
+    assert_eq!(text(&get(&h, "/api/store").1, "writes"), "document");
+    assert_eq!(text(&get(&start(&[]), "/api/store").1, "writes"), "rows");
+    let (s, _) = put_document(&start(&[]), "u_fake0001", r#"{"rows":[]}"#);
+    assert_eq!(s, 405);
+}
+
+#[test]
+fn two_writes_from_one_snapshot_leave_only_the_second_row() {
+    let h = start(&["--writes", "document"]);
+    // Both devices read the same empty document.
+    assert!(document(&h, "u_fake0001").is_empty());
+    let (s, b) = put_document(
+        &h,
+        "u_fake0001",
+        &format!(r#"{{"rows":[{}]}}"#, doc_row("m-fake-a", "From A.")),
+    );
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(document(&h, "u_fake0001").len(), 1);
+    // B writes from its stale, empty snapshot; nothing refuses it.
+    let (s, b) = put_document(
+        &h,
+        "u_fake0001",
+        &format!(r#"{{"rows":[{}]}}"#, doc_row("m-fake-b", "From B.")),
+    );
+    assert_eq!(s, 200, "{b}");
+    let ids: Vec<String> = all(&h, "messages").iter().map(|r| text(r, "id")).collect();
+    assert_eq!(ids, ["m-fake-b"]);
+}
+
+#[test]
+fn a_document_write_keeps_unchanged_rows_in_place_and_other_readers_rows() {
+    let h = start(&["--writes", "document"]);
+    put_document(
+        &h,
+        "u_fake0002",
+        &format!(
+            r#"{{"rows":[{}]}}"#,
+            doc_row("m-fake-z", "Another reader's.")
+        ),
+    );
+    put_document(
+        &h,
+        "u_fake0001",
+        &format!(r#"{{"rows":[{}]}}"#, doc_row("m-fake-a", "From A.")),
+    );
+    let before = all(&h, "messages");
+    put_document(
+        &h,
+        "u_fake0001",
+        &format!(
+            r#"{{"rows":[{},{}]}}"#,
+            doc_row("m-fake-a", "From A."),
+            doc_row("m-fake-b", "From B.")
+        ),
+    );
+    let after = all(&h, "messages");
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[1], before[1]);
+    assert_eq!(document(&h, "u_fake0002").len(), 1);
+}
+
+#[test]
+fn a_bad_document_changes_nothing() {
+    let h = start(&["--writes", "document"]);
+    put_document(
+        &h,
+        "u_fake0001",
+        &format!(r#"{{"rows":[{}]}}"#, doc_row("m-fake-a", "From A.")),
+    );
+    put_document(
+        &h,
+        "u_fake0002",
+        &format!(r#"{{"rows":[{}]}}"#, doc_row("m-fake-z", "Theirs.")),
+    );
+    for bad in [
+        format!(
+            r#"{{"rows":[{},{}]}}"#,
+            doc_row("m-fake-b", "One."),
+            doc_row("m-fake-b", "Twice.")
+        ),
+        format!(
+            r#"{{"rows":[{}]}}"#,
+            doc_row("m-fake-z", "Taking another reader's row.")
+        ),
+        format!(r#"{{"rows":[{}]}}"#, doc_row("../m", "A path for an id.")),
+        r#"{"rows":[{"id":"m-fake-c","fields":{},"version":3}]}"#.to_string(),
+        r#"{"rows":[],"base":1}"#.to_string(),
+    ] {
+        let (s, b) = put_document(&h, "u_fake0001", &bad);
+        assert_eq!(s, 400, "{bad}: {b}");
+    }
+    let ids: Vec<String> = all(&h, "messages").iter().map(|r| text(r, "id")).collect();
+    assert_eq!(ids, ["m-fake-a", "m-fake-z"]);
+    let (s, _) = call(&h, "GET", "/api/document?collection=messages", &[], "");
+    assert_eq!(s, 400);
 }

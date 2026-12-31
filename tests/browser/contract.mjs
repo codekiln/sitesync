@@ -1,7 +1,8 @@
 // The offline-sync cases the host's contract decides, which need no outbox:
 // the scenarios "Duplicate delivery", "Catching up after a flight", "The
 // store was replaced" and "Two devices change one setting" in
-// openspec/specs/offline-sync/spec.md.
+// openspec/specs/offline-sync/spec.md, and "Two devices append to one
+// reader document", whose steps are in append-case.mjs.
 //
 //   node tests/browser/contract.mjs
 //
@@ -18,6 +19,7 @@
 // setting is made up.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import * as twoDevicesAppend from "./append-case.mjs";
 import { Browser, Host, copySite, fail, gitSite, lines, pullThroughFakeAdapter, removeScratch, scratch } from "./driver.mjs";
 
 /** A check of one host rule failed. */
@@ -171,6 +173,11 @@ const CASES = [
       return "the host refused the laptop's write and returned the phone's row";
     },
   },
+  {
+    name: twoDevicesAppend.NAME,
+    rule: "append_replaces",
+    run: (ctx) => twoDevicesAppend.run({ ...ctx, writes: "rows", check: (ok, msg) => keeps("append_replaces", ok, msg) }),
+  },
 ];
 
 async function main() {
@@ -193,7 +200,7 @@ async function main() {
             let said;
             let err;
             try {
-              said = await c.run({ host, profile, dir });
+              said = await c.run({ host, profile, dir, browser });
             } catch (e) {
               err = e;
             }
