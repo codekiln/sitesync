@@ -48,6 +48,34 @@ host_is "$out/pages" static
 "$build" --site site/coach --copy mirror --out "$out" >/dev/null
 host_is "$out/mirror" static
 
+# A Claude build keeps the text files the page reads under a type the
+# artifact host serves: each rows file and each ai feature's instructions
+# under its name plus .txt, which every page's sitesync-text-suffix tag names.
+"$build" --site site/coach --copy claude --forms "$forms" --out "$out" >/dev/null
+[[ -f $out/claude/data/tips.jsonl.txt && ! -e $out/claude/data/tips.jsonl ]] ||
+  fail "the claude build does not keep data/tips.jsonl as data/tips.jsonl.txt"
+cmp -s site/coach/data/tips.jsonl "$out/claude/data/tips.jsonl.txt" || fail "the claude build changed the rows of data/tips.jsonl"
+[[ -f $out/claude/ai/coach.md.txt && ! -e $out/claude/ai/coach.md ]] ||
+  fail "the claude build does not keep ai/coach.md as ai/coach.md.txt"
+grep -qF '<meta name="sitesync-text-suffix" content=".txt">' "$out/claude/index.html" ||
+  fail "the claude build's page lacks the sitesync-text-suffix tag"
+# On Claude and ChatGPT the home link names the Pages home of the forms
+# repository; on Pages it stays ../, the home page the demo sits under.
+grep -qF 'href="https://example-person.github.io/sitesync/"' "$out/claude/index.html" ||
+  fail "the claude build's home link does not name the Pages home of --forms"
+! grep -qF 'href="../"' "$out/claude/index.html" || fail "the claude build links to ../, above the artifact"
+"$build" --site site/game --copy chatgpt --project-id appgprj_fake0000example --forms "$forms" --out "$out" >/dev/null
+grep -qF 'href="https://example-person.github.io/sitesync/"' "$out/chatgpt/dist/index.html" ||
+  fail "the chatgpt build's home link does not name the Pages home of --forms"
+"$build" --site site/coach --copy pages --out "$out" >/dev/null
+grep -qF 'href="../"' "$out/pages/index.html" || fail "the pages build's home link is not ../"
+! grep -q 'sitesync-text-suffix' "$out/pages/index.html" || fail "the pages build carries the text suffix tag"
+[[ -f $out/pages/data/tips.jsonl && -f $out/pages/ai/coach.md ]] || fail "the pages build renamed its text files"
+# A user site, a repository named OWNER.github.io, is served at the root.
+"$build" --site site/game --copy claude --forms https://github.com/Example-Person/example-person.github.io/issues/new --out "$out" >/dev/null
+grep -qF 'href="https://example-person.github.io/"' "$out/claude/index.html" ||
+  fail "a user site's home link is not https://example-person.github.io/"
+
 # Uploaded files: only a hash-named file a row names reaches files/.
 src=$(mktemp -d)
 trap 'rm -rf "$out" "$src"' EXIT

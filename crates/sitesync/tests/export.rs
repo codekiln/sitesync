@@ -171,7 +171,11 @@ fn tombstones_in(dir: &Path) -> Vec<String> {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "jsonl") {
+            } else if p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".jsonl") || n.ends_with(".jsonl.txt"))
+            {
                 let text = fs::read_to_string(&p).unwrap();
                 found.extend(tombstone_lines(&text).map(|l| format!("{}: {l}", p.display())));
             }
@@ -750,13 +754,17 @@ fn build_with_data_root_present_holds_no_private_row() {
     assert_eq!(code(&o), 0, "{}", out(&o));
     let built = dist.join("claude");
     assert!(built.join("index.html").exists());
-    let rows = fs::read_to_string(built.join("data/recipes.jsonl")).unwrap();
+    // A Claude build keeps each rows file under its name plus .txt, a type
+    // the artifact host serves.
+    assert!(!built.join("data/recipes.jsonl").exists());
+    let rows = fs::read_to_string(built.join("data/recipes.jsonl.txt")).unwrap();
     assert!(rows.contains("Bread"), "{rows}");
     assert_eq!(
         fs::read(built.join("files").join(&t.shared.0)).unwrap(),
         t.shared.1
     );
     assert!(!built.join("data/notes.jsonl").exists());
+    assert!(!built.join("data/notes.jsonl.txt").exists());
     assert!(!built.join("files").join(&t.secret.0).exists());
     let all = T::all_text(&built);
     assert!(!all.contains("Dear diary"), "the build holds a private row");
@@ -801,8 +809,11 @@ fn tombstone_checks_catch_a_tombstone_and_ignore_the_word_removed() {
         (tombstone("r2"), "a tombstone"),
         (recipe("r2", "Soup", &t.shared.0), "the tombstoned row"),
     ] {
-        for dir in [t.export(), built.clone()] {
-            let file = dir.join("data/recipes.jsonl");
+        for file in [
+            t.export().join("data/recipes.jsonl"),
+            built.join("data/recipes.jsonl.txt"),
+        ] {
+            let dir = file.parent().unwrap().parent().unwrap().to_path_buf();
             let rows = fs::read_to_string(&file).unwrap();
             fs::write(&file, format!("{rows}{row}\n")).unwrap();
             assert_eq!(tombstones_in(&dir).len(), 1, "{why} in {}", dir.display());

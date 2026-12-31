@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+#MISE description="Build every demo's copies with site:build and run sitesync check --adapters on them, with the local adapter programs and no host"
+#MISE depends=["build:programs"]
+set -euo pipefail
+# Each adapter answers only describe here, so the check reaches no host and
+# needs no account: it compares each build with the limits, file types and
+# path rules its host's adapter reports. Each demo is copied to a scratch
+# folder and built there, so this task changes nothing under site/ and runs
+# beside browser:piece, which builds into site/piece/dist/.
+programs=${CARGO_TARGET_DIR:-target}/programs
+cache=${XDG_CACHE_HOME:-$HOME/.cache}
+mkdir -p "$cache"
+dir=$(mktemp -d "$cache/sitesync-fit.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+mkdir -m 700 "$dir/adapters"
+for copy in pages claude chatgpt; do
+  cp "$programs/sitesync-$copy" "$dir/adapters/"
+done
+printf '{"v":1,"adapters":{"pages":{"program":"%s/sitesync-pages","env":{}},"claude":{"program":"%s/sitesync-claude","env":{}},"chatgpt":{"program":"%s/sitesync-chatgpt","env":{}}}}\n' \
+  "$dir/adapters" "$dir/adapters" "$dir/adapters" >"$dir/adapters/adapters.json"
+
+status=0 n=0
+shopt -s nullglob
+for manifest in site/*/sitesync.json; do
+  site=$(dirname "$manifest")
+  name=${site##*/}
+  copies=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).copies.join(" "))' "$manifest")
+  work=$dir/sites/$name
+  mkdir -p "$work"
+  (cd "$site" && tar --exclude=./dist -cf - .) | (cd "$work" && tar -xf -)
+  for copy in $copies; do
+    case $copy in
+      chatgpt) .mise/tasks/site/build --site "$site" --copy chatgpt --project-id appgprj_fake0000example --out "$work/dist" >/dev/null ;;
+      pages) .mise/tasks/site/build --site "$site" --out "$work/dist" >/dev/null ;;
+      *) .mise/tasks/site/build --site "$site" --copy "$copy" --out "$work/dist" >/dev/null ;;
+    esac
+  done
+  if out=$("$programs/sitesync" check "$work" --adapters "$dir/adapters/adapters.json" 2>&1); then
+    echo "ok  $name: copies $copies fit what their adapters report"
+  else
+    echo "$out" >&2
+    echo "site:fit: $name: a copy does not fit what its adapter reports" >&2
+    status=1
+  fi
+  n=$((n + 1))
+done
+[[ $n -gt 0 ]] || {
+  echo "site:fit: no demo under site/" >&2
+  exit 1
+}
+exit $status

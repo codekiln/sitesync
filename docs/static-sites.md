@@ -99,7 +99,7 @@ The step runs after the generator, in the site's repository, and writes `dist/cl
 - Rewrite each internal `href` and `src` to name a real file: `x` becomes `x.html`, and a folder `x` becomes `x/`.
 - Load one small script first on every page. It finds the copy's real root from the page's own address, and corrects the links the generator's scripts make in the browser before they are followed or fetched, including root-relative ones. Quartz's explorer, search and graph make their links in the browser from `static/contentIndex.json`, so rewriting the HTML alone leaves those links broken.
 - Leave out the preview images. Quartz writes one Open Graph image for each page, used only when another site shows a preview of a link. A reader inside an artifact never sees them, and in the test garden they were 650 of 1,584 files. Turn them off for the Claude build (`@quartz-community/og-image` with `enabled: false`) or delete them in the step.
-- Drop files whose type the host doesn't serve, such as `.vtt` subtitles. The Claude adapter lists the types it reports in `SERVED_TYPES` in `crates/sitesync-claude/src/artifact.rs`.
+- Drop files whose type the host doesn't serve, such as `.vtt` subtitles, or rename a file the page reads as text so its name ends in `.txt`, as [the demos do](#how-the-demos-fit-each-host). The Claude adapter lists the types it reports in `SERVED_TYPES` in `crates/sitesync-claude/src/artifact.rs`.
 
 A build made this way also works on a ChatGPT Site and on Pages, because both serve `x.html` when a link names it. Quartz has no setting that writes links with `.html`; its own path functions remove the extension.
 
@@ -140,6 +140,22 @@ An exact-path host also refuses a link that climbs out of the build. The piece l
 4. It plays the piece to its end in headless Chrome from each build, and fails when a file does not load, the image or a sound does not decode, or the page reports an error.
 
 `mise run site:piece-assets` writes the image and sounds from code in `.mise/lib/piece-assets.mjs`, and `mise run ci` fails when a committed file differs from what it writes. The check runs no real host; [Make your own copy](make-your-own-copy.md) publishes the demos to your own accounts.
+
+## How the demos fit each host
+
+The other demos link to the home page with `../` and read text files the artifact host does not serve: each rows file, `data/<collection>.jsonl`, and each `ai` feature's instructions, `ai/<feature>.md`. The page fetches both on every copy, because each copy shows the rows git holds, so the build keeps them. `site:build` changes three things for the copies that need it:
+
+| What `site:build` writes | Claude artifact | ChatGPT Site | GitHub Pages |
+| --- | --- | --- | --- |
+| The home link `../` | the Pages home | the Pages home | `../`, as committed |
+| `data/*.jsonl` and `ai/*.md` | the same name plus `.txt`, such as `data/tips.jsonl.txt` | as committed | as committed |
+| `<meta name="sitesync-text-suffix" content=".txt">` | in every page | none | none |
+
+The Pages home comes from the page's `sitesync-forms` tag: `https://github.com/OWNER/REPO/issues/new`, which `--forms` sets, gives `https://OWNER.github.io/REPO/`. A Pages site on a custom domain needs its own link.
+
+`site/shared/sitesync.js` adds `.txt` to the rows and instructions files it fetches when the page holds the `sitesync-text-suffix` tag, and ignores any other value of the tag. A site of your own that uses the module can make its Claude build the same way.
+
+`mise run site:fit`, part of `mise run ci`, builds every demo's copies and runs `sitesync check --adapters` on them with the three adapters, which answer only `describe`.
 
 ## What each host takes
 
