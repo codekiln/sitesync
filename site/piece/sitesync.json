@@ -1,0 +1,5 @@
+{
+  "site": "piece",
+  "copies": ["claude", "chatgpt", "pages"],
+  "collections": {}
+}

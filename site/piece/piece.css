@@ -1,0 +1,43 @@
+/*
+  VOICE occasion: a short note beside a small puzzle
+  IDEA a canal at dusk: stone banks, slate water, a red-hulled boat
+  PICTURE the lock drawing, as wide as the column allows
+  LAYOUT one column: the note, then the piece and its controls, then how it is built
+*/
+:root {
+  --water: light-dark(#4f86a8, #2f6c8f);
+  --water-top: light-dark(#7fb0cf, #5b9bc2);
+  --stone: light-dark(#8a7f72, #5e554c);
+  --sky: light-dark(#e9eef1, #13202b);
+  --gate: light-dark(#5c4033, #a78672);
+}
+main { max-width: 46rem; }
+.note p { max-width: 40rem; }
+.card + .card { margin-top: var(--space-4); }
+
+.stage { position: relative; margin: 0 0 var(--space-3); border-radius: var(--radius); overflow: hidden; }
+#scene { display: block; width: 100%; height: auto; aspect-ratio: 2 / 1; }
+#scene .sky { fill: var(--sky); }
+#scene .water { fill: var(--water); stroke: var(--water-top); stroke-width: 1; transition: y 0.4s ease, height 0.4s ease; }
+#scene .bank { fill: var(--stone); }
+#scene .marks path { stroke: var(--ink); stroke-width: 1; opacity: 0.5; }
+#scene .gate { fill: var(--gate); transform-box: fill-box; transform-origin: top; transition: transform 0.4s ease; }
+#scene .gate.open { transform: scaleY(0.12); }
+.boat {
+  position: absolute;
+  width: 16%;
+  height: auto;
+  image-rendering: pixelated;
+  transition: left 0.5s ease, top 0.4s ease;
+}
+body[data-done="yes"] .boat { filter: drop-shadow(0 0 4px #ffd166); }
+
+.say { min-height: 1.5em; font-weight: 600; }
+.lock-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
+.lock-extra { display: flex; gap: var(--space-2); }
+button.quiet { background: var(--surface-2); color: var(--ink); border-color: var(--line); }
+button.quiet:hover { background: var(--line); }
+
+@media (prefers-reduced-motion: reduce) {
+  #scene .water, #scene .gate, .boat { transition: none; }
+}

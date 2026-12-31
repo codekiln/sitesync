@@ -117,6 +117,30 @@ In the test, one section of 17 pages built to 89 files: 50 shared files and 39 o
 
 A link to the Pages copy opens only for a reader who can read the Pages site. On a Pages site published privately, a reader without access to the repository sees a GitHub sign-in page.
 
+## A page with scripts, images and sounds
+
+The [canal lock demo](https://codekiln.github.io/sitesync/piece/), in `site/piece/`, is one page that loads three script modules, a stylesheet, a PNG image and two WAV sounds. Each copy carries every one of them, so the demo needs no fallback:
+
+| The piece's files | Claude artifact | ChatGPT Site | GitHub Pages |
+| --- | --- | --- | --- |
+| `.js` modules, `.css` | served | served | served |
+| `.png` image | served | served | served |
+| `.wav` sounds | served | served | served |
+| A `.vtt` caption file, which the piece doesn't use | refused | served | served |
+
+The Claude column is `SERVED_TYPES` in `crates/sitesync-claude/src/artifact.rs`; the artifact host refused `.vtt` on 2026-12-17. A static ChatGPT Site and GitHub Pages serve any file. A ChatGPT Site that runs a Worker, one whose site has `worker/ai.js`, serves its pages from `.mise/lib/chatgpt-worker.mjs`, which sends a file whose type is not in its `TYPES` list as `application/octet-stream`.
+
+An exact-path host also refuses a link that climbs out of the build. The piece links to the home page by its full Pages address, because a Claude artifact or a ChatGPT Site holds no page above the demo.
+
+`mise run browser:piece`, part of `mise run ci`, checks the demo on this machine:
+
+1. It builds the Pages, Claude and ChatGPT copies with `site:build`, and checks that each build holds the piece's files exactly as committed.
+2. It runs `sitesync check site/piece --adapters` with the three adapters, which answer only `describe`, so each build is checked against the limits its adapter reports.
+3. It serves each build on localhost the way [How each host finds a path](#how-each-host-finds-a-path) describes, and for the Claude copy puts `index.html` inside the artifact host's page skeleton, the newest in `WRAPPERS` in `crates/sitesync-claude/src/host.rs`.
+4. It plays the piece to its end in headless Chrome from each build, and fails when a file does not load, the image or a sound does not decode, or the page reports an error.
+
+`mise run site:piece-assets` writes the image and sounds from code in `.mise/lib/piece-assets.mjs`, and `mise run ci` fails when a committed file differs from what it writes. The check runs no real host; [Make your own copy](make-your-own-copy.md) publishes the demos to your own accounts.
+
 ## What each host takes
 
 | Limit | Claude artifact | ChatGPT Site | GitHub Pages |

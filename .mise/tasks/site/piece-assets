@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Write the playable piece's image and sounds in site/piece/assets/ from code; with --check, fail when a committed file differs"
+# Usage: mise run site:piece-assets [--check]
+set -euo pipefail
+node .mise/lib/piece-assets.mjs "$@"
