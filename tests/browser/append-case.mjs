@@ -1,6 +1,5 @@
 // The case "Two devices append to one reader document", from the scenario
-// of that name in openspec/changes/add-concurrent-append-case/specs/
-// offline-sync/spec.md. Two runners use it: contract.mjs, against hosts
+// of that name in openspec/specs/offline-sync/spec.md. Two runners use it: contract.mjs, against hosts
 // that add an `append` row by itself, and document.mjs, against the fake
 // host's whole-document stand-in, where it is a known limit.
 //
