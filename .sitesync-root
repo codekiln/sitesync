@@ -2,5 +2,6 @@ garden
 index.html
 shared
 sitesync-build.json
+sitesync-changelog.html
 sitesync-changelog.json
 sitesync.json
