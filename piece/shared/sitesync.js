@@ -185,6 +185,16 @@ export function createSitesync(env) {
     return h === "claude" || h === "chatgpt" ? h : "static";
   }
 
+  /**
+   * What the build added to the name of each text file the page reads, its
+   * rows files and its ai features' instructions: ".txt" when
+   * <meta name="sitesync-text-suffix" content=".txt">, on a host that does
+   * not serve .jsonl or .md; otherwise nothing. Any other value is ignored.
+   */
+  function textSuffix() {
+    return meta("sitesync-text-suffix") === ".txt" ? ".txt" : "";
+  }
+
   /** Where `form` access sends a reader: <meta name="sitesync-forms">, a GitHub "issues/new" URL. */
   function formsBase() {
     return meta("sitesync-forms") || "";
@@ -404,10 +414,10 @@ export function createSitesync(env) {
       return handle ? { handle, code: null } : { handle: null, code: "unavailable" };
     }
 
-    /** The instructions of an `ai` feature, from ai/<feature>.md, read once. */
+    /** The instructions of an `ai` feature, from ai/<feature>.md (plus any text suffix), read once. */
     async instructions(name) {
       if (!(name in this._instructions)) {
-        const r = await env.fetch(new URL(`ai/${encodeURIComponent(name)}.md`, this._base));
+        const r = await env.fetch(new URL(`ai/${encodeURIComponent(name)}.md${textSuffix()}`, this._base));
         if (!r.ok) throw new SitesyncError("unavailable");
         this._instructions[name] = await r.text();
       }
@@ -619,7 +629,7 @@ export function createSitesync(env) {
       Object.entries(manifest.collections).map(async ([name, col]) => {
         rows[name] = [];
         if (col.reach !== "git") return;
-        const r = await env.fetch(new URL(`data/${name}.jsonl`, root));
+        const r = await env.fetch(new URL(`data/${name}.jsonl${textSuffix()}`, root));
         if (r.ok) rows[name] = parseJsonl(await r.text());
       }),
     );
