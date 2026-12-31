@@ -1,5 +1,6 @@
 //! `sitesync stamp`: the files that say which commit, version and changes a
-//! build holds, `sitesync-build.json` and `sitesync-changelog.json`.
+//! build holds, `sitesync-build.json` and `sitesync-changelog.json`, and
+//! `sitesync-changelog.html`, the same changelog as a page a reader opens.
 //!
 //! Every value comes from local git history: the last commit that changed
 //! the build's inputs, that commit's own time, `git describe` of it, and
@@ -26,6 +27,8 @@ use std::path::{Component, Path, PathBuf};
 pub const BUILD_FILE: &str = "sitesync-build.json";
 /// The changelog's file name in a build.
 pub const CHANGELOG_FILE: &str = "sitesync-changelog.json";
+/// The changelog page's file name in a build.
+pub const CHANGELOG_PAGE: &str = "sitesync-changelog.html";
 /// The most changelog entries a build carries.
 pub const MAX_ENTRIES: usize = 100;
 /// The longest label.
@@ -72,6 +75,8 @@ pub struct Stamp {
     pub source_date_epoch: i64,
     pub version: String,
     pub label: String,
+    /// The checked `--repository` address, for the changelog page's links.
+    pub repository: Option<String>,
     pub pull_request: Option<String>,
     pub issue: Option<String>,
     pub changelog: Vec<Entry>,
@@ -421,6 +426,7 @@ pub fn derive(site: &Site, git: &Git, cwd: &Path, opts: &Options) -> Result<Stam
         source_date_epoch: time,
         version,
         label,
+        repository,
         pull_request,
         issue,
         changelog,
@@ -477,9 +483,102 @@ pub fn changelog_json(st: &Stamp) -> Value {
     Value::Obj(o)
 }
 
-/// Write both files into the build folder `out`. Refuses a folder that is
-/// a symbolic link or already holds either file, so a stamp the site's own
-/// files carried is never taken as sitesync's.
+/// Escape text for an HTML element or a quoted attribute value.
+fn escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&#39;"),
+            _ => o.push(c),
+        }
+    }
+    o
+}
+
+/// The policy the changelog page carries: nothing loads, no script runs,
+/// and only its own inline style applies.
+const PAGE_POLICY: &str =
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+
+/// The contents of `sitesync-changelog.html`: the label, the source commit
+/// and each changelog entry, every value escaped. It holds no script and
+/// loads nothing. With a repository, each commit and pull request links to
+/// it; otherwise the only link is `./`, back to the site. Every value comes
+/// from the stamp, so the same history gives the same bytes.
+pub fn changelog_html(st: &Stamp) -> String {
+    let repo = st.repository.as_deref().map(escape);
+    let site = escape(&st.site);
+    let commit_ref = |c: &str| {
+        let short = escape(&c[..12.min(c.len())]);
+        match &repo {
+            Some(r) => format!(
+                "<a href=\"{r}/commit/{}\"><code>{short}</code></a>",
+                escape(c)
+            ),
+            None => format!("<code>{short}</code>"),
+        }
+    };
+    let mut h = String::new();
+    h.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
+    h.push_str(&format!(
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"{PAGE_POLICY}\">\n"
+    ));
+    h.push_str("<meta name=\"referrer\" content=\"no-referrer\">\n");
+    h.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+    h.push_str(&format!("<title>Changes to {site}</title>\n"));
+    h.push_str(concat!(
+        "<style>\n",
+        ":root { color-scheme: light dark; }\n",
+        "body { font: 1rem/1.5 system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; }\n",
+        "li { margin: 0.4rem 0; }\n",
+        ".kind { font-weight: 600; }\n",
+        "</style>\n",
+    ));
+    h.push_str("</head>\n<body>\n<main>\n");
+    h.push_str(&format!("<h1>Changes to {site}</h1>\n"));
+    h.push_str(&format!(
+        "<p>Version {} · commit {}</p>\n",
+        escape(&st.label),
+        commit_ref(&st.source_commit)
+    ));
+    if st.changelog.is_empty() {
+        h.push_str("<p>No change with a Conventional Commit title.</p>\n");
+    } else {
+        h.push_str("<ul>\n");
+        for e in &st.changelog {
+            let date = utc_date(e.time).unwrap_or_default();
+            let mut kind = escape(&e.kind);
+            if let Some(sc) = &e.scope {
+                kind.push_str(&format!("({})", escape(sc)));
+            }
+            if e.breaking {
+                kind.push('!');
+            }
+            h.push_str(&format!(
+                "<li><time datetime=\"{date}\">{date}</time> <span class=\"kind\">{kind}</span>: {}",
+                escape(&e.title)
+            ));
+            if let Some(n) = e.pull_request {
+                match &repo {
+                    Some(r) => h.push_str(&format!(" (<a href=\"{r}/pull/{n}\">#{n}</a>)")),
+                    None => h.push_str(&format!(" (#{n})")),
+                }
+            }
+            h.push_str(&format!(" · {}</li>\n", commit_ref(&e.commit)));
+        }
+        h.push_str("</ul>\n");
+    }
+    h.push_str("<p><a href=\"./\">Back to the site</a></p>\n</main>\n</body>\n</html>\n");
+    h
+}
+
+/// Write the three files into the build folder `out`. Refuses a folder
+/// that is a symbolic link or already holds any of them, so a stamp the
+/// site's own files carried is never taken as sitesync's.
 pub fn write(st: &Stamp, out: &Path) -> Result<Vec<PathBuf>, String> {
     let meta = fs::symlink_metadata(out)
         .map_err(|e| format!("{}: {e}", quoted(&out.to_string_lossy())))?;
@@ -489,9 +588,15 @@ pub fn write(st: &Stamp, out: &Path) -> Result<Vec<PathBuf>, String> {
             quoted(&out.to_string_lossy())
         ));
     }
+    let text_of = |v: &Value| {
+        let mut t = json::to_string(v);
+        t.push('\n');
+        t
+    };
     let files = [
-        (out.join(BUILD_FILE), build_json(st)),
-        (out.join(CHANGELOG_FILE), changelog_json(st)),
+        (out.join(BUILD_FILE), text_of(&build_json(st))),
+        (out.join(CHANGELOG_FILE), text_of(&changelog_json(st))),
+        (out.join(CHANGELOG_PAGE), changelog_html(st)),
     ];
     for (p, _) in &files {
         if fs::symlink_metadata(p).is_ok() {
@@ -502,9 +607,7 @@ pub fn write(st: &Stamp, out: &Path) -> Result<Vec<PathBuf>, String> {
         }
     }
     let mut written = Vec::new();
-    for (p, v) in &files {
-        let mut text = json::to_string(v);
-        text.push('\n');
+    for (p, text) in &files {
         let mut f = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -614,6 +717,85 @@ mod tests {
         for bad in ["v1\"><script>", "v1 2", "v1/2", ""] {
             assert!(!valid_version(bad), "{bad}");
         }
+    }
+
+    fn sample(repository: Option<&str>, title: &str) -> Stamp {
+        let c = "0123456789abcdef0123456789abcdef01234567".to_string();
+        Stamp {
+            site: "chat".into(),
+            source_commit: c.clone(),
+            source_date_epoch: 1_772_582_400,
+            version: "v1.2.0".into(),
+            label: "v1.2.0 (2026-03-04)".into(),
+            repository: repository.map(str::to_string),
+            pull_request: None,
+            issue: None,
+            changelog: vec![Entry {
+                commit: c,
+                time: 1_772_582_400,
+                kind: "fix".into(),
+                scope: Some("chat".into()),
+                breaking: true,
+                title: title.into(),
+                pull_request: Some(12),
+            }],
+        }
+    }
+
+    /// Every `href="..."` value in a page.
+    fn hrefs(h: &str) -> Vec<&str> {
+        h.split("href=\"")
+            .skip(1)
+            .filter_map(|r| r.split('"').next())
+            .collect()
+    }
+
+    #[test]
+    fn the_changelog_page_escapes_a_title_that_carries_markup() {
+        let h = changelog_html(&sample(
+            None,
+            "<script>alert(1)</script> & \"q\" 'a' <img onerror=x>",
+        ));
+        assert!(h.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;q&quot; &#39;a&#39; &lt;img onerror=x&gt;"));
+        let lower = h.to_ascii_lowercase();
+        assert!(!lower.contains("<script"), "{h}");
+        assert!(!lower.contains("<img"), "{h}");
+        // No tag carries an event handler attribute: text between < and >.
+        for tag in lower.split('<').skip(1).filter_map(|t| t.split('>').next()) {
+            assert!(
+                !tag.contains(" on"),
+                "an event handler attribute in <{tag}>"
+            );
+        }
+        assert!(h.contains("default-src 'none'"));
+        assert!(h.contains("<span class=\"kind\">fix(chat)!</span>"));
+        assert!(h.contains("<time datetime=\"2026-03-04\">2026-03-04</time>"));
+    }
+
+    #[test]
+    fn the_changelog_page_links_only_the_repository() {
+        let r = "https://github.com/example-person/sitesync";
+        let h = changelog_html(&sample(Some(r), "keep drafts"));
+        let c = "0123456789abcdef0123456789abcdef01234567";
+        for href in hrefs(&h) {
+            assert!(
+                href == "./" || href == format!("{r}/commit/{c}") || href == format!("{r}/pull/12"),
+                "{href}"
+            );
+        }
+        assert!(hrefs(&h).contains(&"https://github.com/example-person/sitesync/pull/12"));
+        let plain = changelog_html(&sample(None, "keep drafts"));
+        assert_eq!(hrefs(&plain), vec!["./"]);
+        assert!(plain.contains("keep drafts (#12)"));
+    }
+
+    #[test]
+    fn the_changelog_page_is_the_same_for_the_same_stamp() {
+        let st = sample(
+            Some("https://github.com/example-person/sitesync"),
+            "keep drafts",
+        );
+        assert_eq!(changelog_html(&st), changelog_html(&st.clone()));
     }
 
     #[test]

@@ -37,7 +37,7 @@ A deployed copy was published and its record pushed. A queued copy waits for an 
 
 ## Stamp each build
 
-Add `sitesync stamp` to `RECONCILE_BUILD`, so each copy carries its source commit, version and changelog, as [Stamp each build with its version](static-sites.md#stamp-each-build-with-its-version) describes. The stamp names the last commit that changed the site, not the head, so a merge that leaves the site alone builds the same digest and the run publishes nothing for it. For this repository's demo sites:
+Add `sitesync stamp` to `RECONCILE_BUILD`, so each copy carries its source commit, version and changelog, and a changelog page its readers can open, as [Stamp each build with its version](static-sites.md#stamp-each-build-with-its-version) describes. The stamp names the last commit that changed the site, not the head, so a merge that leaves the site alone builds the same digest and the run publishes nothing for it. For this repository's demo sites:
 
 ```sh
 export RECONCILE_BUILD="mise run site:build --stamp sitesync"

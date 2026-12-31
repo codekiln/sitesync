@@ -206,7 +206,10 @@ impl<'a> Deploy<'a> {
         }
     }
 
-    /// Build a copy with `site:build`, into the state folder.
+    /// Build a copy with `site:build`, into the state folder. The build is
+    /// stamped with the `sitesync` that `init` installed on `PATH`, so the
+    /// copy shows its version and links its changelog page; the stamp
+    /// refuses a shallow clone.
     fn build(&self, j: &Job) -> Result<(), String> {
         let site = self.site(j)?;
         let out = fsx::secure_dir(&site.state.clone().unwrap_or_default().join("dist"))?;
@@ -228,6 +231,8 @@ impl<'a> Deploy<'a> {
             &forms,
             "--out",
             &out_s,
+            "--stamp",
+            "sitesync",
         ];
         let file = File::read(&self.env.adapters_file())?;
         let project = file
