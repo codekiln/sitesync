@@ -61,6 +61,15 @@ export const MAX_LABEL_CHARS = 80;
  */
 export const CHANGELOG_PATH = /^(\.\.\/){0,16}sitesync-changelog\.html$/;
 
+/** A label a stamp may hold: what `sitesync stamp` allows. */
+export const BUILD_LABEL = /^[A-Za-z0-9 ._:+()/-]{1,80}$/;
+/** The largest stamp file the update check reads, in characters. */
+export const MAX_STAMP_CHARS = 16_384;
+/** How long the update check waits for the stamp file. */
+export const STAMP_WAIT_MS = 10_000;
+/** The least time between two update checks, however often the page gains focus. */
+export const CHECK_GAP_MS = 60_000;
+
 /** The largest block of readers' rows passed to a model. */
 export const MAX_BLOCK_BYTES = 4096;
 
@@ -168,7 +177,7 @@ function answerText(r) {
  * Make the module for one environment:
  * {fetch, document, claude: () => window.claude, setTimeout, clearTimeout,
  *  activated: () => boolean, random: (Uint8Array) => Uint8Array,
- *  location: () => href}.
+ *  location: () => href, window, reload: () => void}.
  */
 export function createSitesync(env) {
   const doc = () => env.document;
@@ -236,6 +245,93 @@ export function createSitesync(env) {
     return line;
   }
 
+  /**
+   * Watch for a newer build of this page, on the GitHub Pages copy only.
+   * Each time the page becomes visible or gains focus, it fetches the
+   * build's own stamp, sitesync-build.json, beside the changelog page the
+   * page's tag names, and shows a notice when the stamp names another
+   * commit than the page's. The reader chooses whether to update; the page
+   * never reloads by itself. Before the reload, it runs each function in
+   * `saves`, in order; if one fails, the page stays and says so.
+   *
+   * A stamp that cannot be fetched, or that is not a stamp, is ignored:
+   * no notice and no message. The checks are at least CHECK_GAP_MS apart
+   * and never overlap. A page on another copy, or one without its stamp
+   * tags, fetches nothing. Returns {check, stop}, or null when inactive.
+   */
+  function watchForUpdate({ site = null, saves = [] } = {}) {
+    const d = doc();
+    const b = buildInfo();
+    if (currentCopy() !== "pages" || hostKind() !== "static" || !b || !b.changelog || !d) return null;
+    const stampUrl = new URL(b.changelog.replace(/sitesync-changelog\.html$/, "sitesync-build.json"), env.location()).href;
+    const win = env.window || null;
+    let busy = false;
+    let resting = false;
+    let shownFor = null;
+    let notice = null;
+    let stopped = false;
+
+    async function fetchStamp() {
+      const res = await env.fetch(stampUrl, { cache: "no-store", credentials: "same-origin", redirect: "error" });
+      if (!res || !res.ok) return null;
+      const text = await res.text();
+      if (typeof text !== "string" || text.length > MAX_STAMP_CHARS) return null;
+      const s = JSON.parse(text);
+      if (!s || typeof s !== "object" || s.v !== 1) return null;
+      if (typeof s.source_commit !== "string" || !BUILD_COMMIT.test(s.source_commit)) return null;
+      if (typeof s.label !== "string" || !BUILD_LABEL.test(s.label)) return null;
+      if (site !== null && s.site !== site) return null;
+      return { commit: s.source_commit, label: s.label };
+    }
+
+    async function check() {
+      if (stopped || busy || resting) return;
+      busy = true;
+      resting = true;
+      env.setTimeout(() => {
+        resting = false;
+      }, CHECK_GAP_MS);
+      let stamp = null;
+      try {
+        stamp = await within(fetchStamp(), STAMP_WAIT_MS);
+      } catch {
+        stamp = null;
+      } finally {
+        busy = false;
+      }
+      if (stopped || !stamp || stamp.commit === b.commit || stamp.commit === shownFor) return;
+      show(stamp);
+    }
+
+    function show(stamp) {
+      shownFor = stamp.commit;
+      if (notice) notice.remove();
+      notice = noticeFor(d, stamp, async () => {
+        for (const save of saves) await save();
+        env.reload();
+      }, () => {
+        notice.remove();
+        notice = null;
+      });
+      if (d.body) d.body.prepend(notice);
+    }
+
+    const onVisible = () => {
+      if (d.visibilityState === undefined || d.visibilityState === "visible") check();
+    };
+    const onFocus = () => check();
+    if (typeof d.addEventListener === "function") d.addEventListener("visibilitychange", onVisible);
+    if (win && typeof win.addEventListener === "function") win.addEventListener("focus", onFocus);
+    return {
+      check,
+      stop() {
+        stopped = true;
+        if (typeof d.removeEventListener === "function") d.removeEventListener("visibilitychange", onVisible);
+        if (win && typeof win.removeEventListener === "function") win.removeEventListener("focus", onFocus);
+      },
+    };
+  }
+
   /** Where another copy lives, from <meta name="sitesync-copy-address" content="claude https://...">. */
   function copyAddresses() {
     const out = {};
@@ -289,6 +385,18 @@ export function createSitesync(env) {
       this._rows = rows;
       this._features = {};
       this._instructions = {};
+      this._saves = [];
+      this.update = null;
+    }
+
+    /**
+     * Run `save` before the page reloads for a newer build, such as one that
+     * keeps a draft with keepDraft. It may return a promise; if it throws
+     * or rejects, the page does not reload and tells the reader why.
+     */
+    saveBeforeUpdate(save) {
+      if (typeof save !== "function") throw new Error("sitesync: saveBeforeUpdate needs a function");
+      this._saves.push(save);
     }
 
     /** The rows git holds for a collection, oldest first. */
@@ -658,10 +766,11 @@ export function createSitesync(env) {
     );
     const site = new Site(manifest, rows, currentCopy(), root);
     showBuild();
+    site.update = watchForUpdate({ site: manifest.site, saves: site._saves });
     return site;
   }
 
-  return { openSite, showBuild, currentCopy, hostKind, Site };
+  return { openSite, showBuild, watchForUpdate, currentCopy, hostKind, Site };
 }
 
 const MODE_WORDS = {
@@ -834,6 +943,76 @@ function lineFor(doc, b) {
     `Version ${b.label} · commit ${b.commit.slice(0, 12)}`);
   if (b.changelog) line.append(" · ", elIn(doc, "a", { href: b.changelog }, "Changes"));
   return line;
+}
+
+/** What the update notice says when a save fails, so the page stays. */
+export const SAVE_FAILED_WORDS = "Your unsaved text could not be kept, so this page did not reload. Copy anything you need, then reload the page.";
+
+/**
+ * The notice that a newer build exists: its label, as text, an "Update
+ * now" button that runs `update` and a "Not now" button that runs
+ * `dismiss`. While `update` runs, both buttons wait; when it fails, the
+ * notice says so and the reader can try again.
+ */
+function noticeFor(doc, stamp, update, dismiss) {
+  const status = elIn(doc, "p", { class: "sitesync-update-status" });
+  let now;
+  let later;
+  const run = async () => {
+    now.disabled = true;
+    later.disabled = true;
+    status.textContent = "Saving before the update…";
+    try {
+      await update();
+    } catch {
+      status.textContent = SAVE_FAILED_WORDS;
+      now.disabled = false;
+      later.disabled = false;
+    }
+  };
+  now = elIn(doc, "button", { type: "button", class: "sitesync-button", onclick: run }, "Update now");
+  later = elIn(doc, "button", { type: "button", onclick: dismiss }, "Not now");
+  return elIn(doc, "div", { class: "sitesync-update", role: "status" },
+    elIn(doc, "p", {}, `A new version of this page is available: ${stamp.label}.`),
+    elIn(doc, "div", { class: "sitesync-update-actions" }, now, later),
+    status);
+}
+
+/**
+ * Keep the text of `field`, such as a textarea, in this tab's
+ * sessionStorage under `key`, so a reload for a newer build does not lose
+ * it. Calling it puts back text a reload left, when the field is empty,
+ * and forgets it. Returns {save, clear}: `save()` stores the field's text
+ * now and throws when the browser refuses; `clear()` forgets it, such as
+ * after the text is sent. Pass `save` to site.saveBeforeUpdate.
+ */
+export function keepDraft(field, key, storage = null) {
+  const store = () => {
+    if (storage) return storage;
+    const s = globalThis.sessionStorage;
+    if (!s) throw new Error("sitesync: this page cannot keep a draft here");
+    return s;
+  };
+  try {
+    const kept = store().getItem(key);
+    if (typeof kept === "string" && field.value === "") field.value = kept;
+    store().removeItem(key);
+  } catch {
+    // Nothing to put back where storage is blocked; save() will say so.
+  }
+  return {
+    save() {
+      if (field.value === "") store().removeItem(key);
+      else store().setItem(key, field.value);
+    },
+    clear() {
+      try {
+        store().removeItem(key);
+      } catch {
+        // Nothing was kept.
+      }
+    },
+  };
 }
 
 /** The build line of an opened site, or null for a page without a stamp. */
@@ -1667,6 +1846,8 @@ function inBrowser() {
     clearTimeout: (t) => globalThis.clearTimeout(t),
     activated: () => !!(globalThis.navigator && navigator.userActivation && navigator.userActivation.isActive),
     location: () => globalThis.location.href,
+    window: globalThis.window,
+    reload: () => globalThis.location.reload(),
   });
   return browser;
 }
