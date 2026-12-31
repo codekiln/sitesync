@@ -116,6 +116,22 @@ main { max-width: var(--wide); margin: 0 auto; padding: var(--space-5) var(--gut
 .sitesync-muted { color: var(--muted); font-size: var(--text-sm); }
 .sitesync-build { margin: var(--space-6) var(--space-4) var(--space-4); text-align: center; }
 
+/* The notice that a newer version of the page is published, from sitesync.js. */
+.sitesync-update {
+  box-sizing: border-box;
+  width: min(var(--wide), calc(100% - 2 * var(--gutter)));
+  margin: var(--space-3) auto 0;
+  padding: var(--space-3) var(--space-4);
+  background: var(--note);
+  border: 1px solid var(--note-line);
+  border-radius: var(--radius);
+  font-size: var(--text-sm);
+}
+.sitesync-update p { margin: 0; }
+.sitesync-update-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.sitesync-update-actions button:not(.sitesync-button) { background: var(--surface); color: var(--ink); border-color: var(--line); }
+.sitesync-update-status:not(:empty) { margin-top: var(--space-2); }
+
 /* Controls. */
 .sitesync-button, button {
   display: inline-flex;
