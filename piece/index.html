@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="sitesync-host" content="static">
-  <meta name="sitesync-label" content="v0.4.0-7-ge3aa606c4dc5 (2026-12-31)">
-  <meta name="sitesync-commit" content="e3aa606c4dc5ddcccbe7dbff2c0afcf160009eef">
+  <meta name="sitesync-label" content="v0.4.0-16-g8ef1bf59768b (2026-12-31)">
+  <meta name="sitesync-commit" content="8ef1bf59768b52ea1b4186285b2dcb7bcb35a870">
+  <meta name="sitesync-changelog" content="sitesync-changelog.html">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="data:,">
   <title>Canal lock: sitesync playable piece demo</title>
@@ -74,5 +75,11 @@
     </section>
   </main>
   <script type="module" src="piece.js"></script>
+  <script type="module">
+    // The piece keeps no rows and opens no site, so it shows the build
+    // line itself: the version and commit a stamped build names, and its changes.
+    import { showBuild } from "./shared/sitesync.js";
+    showBuild();
+  </script>
 </body>
 </html>
