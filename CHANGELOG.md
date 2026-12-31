@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/codekiln/sitesync/compare/v0.3.1...v0.4.0) - 2026-12-31
+
+### Added
+
+- *(manifest)* declare a site's secrets with an answer for each copy (#254)
+- *(offline-sync)* send a photo written offline before the row that names it (#242)
+
 ## [0.3.1](https://github.com/codekiln/sitesync/compare/v0.2.0...v0.3.1) - 2026-12-29
 
 ### Added
