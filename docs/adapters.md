@@ -496,7 +496,11 @@ A page that keeps a reader's writes while offline, with `site.openLocal()`, need
 
 **The writer comes from the host.** The route takes the writer only from the `oai-authenticated-user-id` header, which a ChatGPT Site adds for a signed-in visitor, and refuses a write without it. It never takes a writer from the request body, a query or any other value the reader controls, and it refuses a body that names one. In the fixture this header is synthetic: the local runner, `tests/browser/sample-worker/serve.mjs`, drops any `oai-` header the browser sent and sets it from the test page's made-up account. In production the identity must come from the host's own sign-in.
 
-**The table.** The route adds four columns to the [rows table](#the-rows-table): `mutation`, the id of the write that last set the row; `version`, which starts at 1 and grows by one with each change; `seq`, the row's place in the store's sequence; and `schema`. The Worker sets all four, never the page. It also keeps two tables of its own: `sitesync_mutations`, each applied mutation id with the row as that write left it, and `sitesync_store`, the store's identity, chosen once when the database is first used. `sitesync-chatgpt` pulls a table with these columns the same as one without them. The sample creates its tables when first called; a Site whose `rows` table already exists adds the columns with a migration.
+**Each row belongs to its writer.** The route stores the writer as the row's `member_id`. A repeated mutation id is looked up only among that writer's own writes, so another reader who sends the same id finds none of them and writes nothing. A `state` write changes only a row its writer wrote. The route writes nothing to a log, so no reader's text or id leaves the request.
+
+**Who reads which rows.** The route answers reads only for a signed-in reader. A collection's rows are shared, so every signed-in reader reads them, unless the manifest keeps them private: in a site with `data`, a collection without `publish: true` is private, as it is in git ([Private and published collections](data-repository.md#private-and-published-collections)), and a reader reads only their own rows of it. `routeCollections(manifest, copy)` in `sync.mjs` gives the route each collection the copy writes, its kind and whether it is shared. A collection given to the route by its kind alone is private.
+
+**The table.** The route adds four columns to the [rows table](#the-rows-table): `mutation`, the id of the write that last set the row; `version`, which starts at 1 and grows by one with each change; `seq`, the row's place in the store's sequence; and `schema`. The Worker sets all four, never the page. It also keeps two tables of its own: `sitesync_mutations`, each applied mutation id under the writer who sent it, with the row as that write left it, and `sitesync_store`, the store's identity, chosen once when the database is first used. `sitesync-chatgpt` pulls a table with these columns the same as one without them. The sample creates its tables when first called; a Site whose `rows` table already exists adds the columns with a migration.
 
 **`POST /api/write`** takes one write as a JSON object:
 
@@ -514,16 +518,33 @@ The route answers:
 
 - `200` with `{"ok": true, "applied": true, "row": …}` when it stored the write.
 - `200` with `{"ok": true, "applied": false, "row": …}` when it had already applied that mutation id. The stored row is left as the first delivery left it, and the answer carries that row, so the page can remove the write from its outbox.
-- `409` with `{"ok": false, "conflict": true, "row": …}` when a `state` row no longer has the version `base` names, or a new `state` row's id is taken. `row` is the current row, or null.
-- `401` without a signed-in writer; `403` for a request from another origin or a body that is not `application/json`; `413` for a body over 64 KiB; `400` for any other malformed write, such as an unknown key or a text value over 4,000 characters.
+- `409` with `{"ok": false, "conflict": true, "row": …}` when a `state` row no longer has the version `base` names, a new `state` row's id is taken, or the row with that id is another reader's. `row` is the current row when the reader may read it, otherwise null.
+- `401` without a signed-in writer; `503` when the Worker has no database binding; in both cases the route writes nothing; `403` for a request from another origin or a body that is not `application/json`; `413` for a body over 64 KiB; `400` for any other malformed write, such as an unknown key or a text value over 4,000 characters.
 
 Each write is one statement in a D1 batch with the record of its mutation id, so a write and its record are stored together or not at all. An `append` row is added with `ON CONFLICT DO NOTHING` on its id, and a `state` row is changed with `UPDATE … WHERE version = ?`, never with `ON CONFLICT DO UPDATE`, which would overwrite a version its writer never saw.
 
 **`GET /api/changes?collection=C&after=CURSOR&limit=N`** answers `{"ok": true, "rows": [...], "cursor": …, "more": true|false}`: the rows of C whose `seq` is after the cursor, in `seq` order, at most N of them (1 to 1,000, default 100). With no `after` it reads from the start. A cursor is `<store>:<seq>`, from the host's own sequence and never from the reader's clock. A cursor from another store, or past this store's last row, gets `409` with `{"ok": false, "stale_cursor": true, "store": …}`, and the page reads the collection again from the start.
 
-Each row in an answer has `collection`, `id`, `mutation`, `author` (`id`, and `name` when the row has one), `at` (the row's `created_at`), `fields`, `version` and `seq`.
+Each row in an answer has `collection`, `id`, `mutation`, `author` (`id`, and `name` when the row has one), `at` (the row's `created_at`), `fields`, `version` and `seq`. A read without a signed-in reader gets `401`. In a private collection, the answer holds only the reader's own rows.
+
+**`GET /api/account`** answers `{"ok": true, "account": …}`, an id the page names its outbox after: the SHA-256, in hex, of the store's identity and the reader's host id. It is the same for one reader on one store, and it is never the host's id. The answer carries `Cache-Control: no-store`, and a request without a signed-in reader gets `401`.
 
 **What the fixture checks.** `mise run browser:contract` runs the five host-contract cases, "Duplicate delivery", "Catching up after a flight", "The store was replaced", "Two devices change one setting" and "Two devices append to one reader document", against `sitesync-fake-sync-host` and against the sample route. For each case it also runs a copy of `sync.mjs` with the rule that case checks broken in the route's own code, such as storing a repeated mutation id as a second row, and the case must fail on that rule. `mise run browser:document` runs the two-device append case against `sitesync-fake-sync-host --writes document`, a synthetic host that saves a reader's rows only as a whole document, where the case is expected to fail; [Offline on a Claude artifact](offline.md#offline-on-a-claude-artifact) says what that shows. `mise run js:test` runs `tests/js/sample-worker-sync.test.mjs`, one test for each request the route refuses. The sample takes no uploads: whether a ChatGPT Site can take one from a page is not known.
+
+### How a page saves a row on a ChatGPT Site
+
+The browser module has a writer for a ChatGPT Site, `site.hostWriter(collection)`. It is off on every published copy. Only an environment that a test makes with `hostRowWrites: true` turns it on; no tag, manifest key or reader setting can. The chat demo asks for it after the Claude writer and, getting none, keeps new messages until the page reloads. The chat demo's ChatGPT build is a static Sites project with no Worker, so no published copy serves the write route.
+
+The writer asks the Site's `GET /api/account` for the reader's account and opens the reader's outbox under it with `site.openLocal()`. Each save adds one write to the outbox and sends it to `POST /api/write`. An `append` row's id is the mutation id the outbox chose, so in git it becomes `chatgpt:<mutation id>`. A `409` or another refusal stays in the outbox for the reader to settle. A network failure, `401` or a `5xx` keeps the write, and the outbox sends it again with the same mutation id. The page gets no writer when the Site answers no account, such as for a reader who is not signed in or a Worker with no database binding.
+
+What has been checked, on this machine only: the tests run the writer against the sample route on the D1 stand-in with made-up readers. One mutation id sent twice stores one row; two writes store two; a retry after a lost answer stores one; another reader's mutation id finds and writes nothing; a request with no identity or no database binding is refused and writes nothing. A test gives the rows the pages stored to `pull --from chatgpt` as a recorded result with fake ids (`crates/sitesync-chatgpt/tests/fixtures/page-writer-rows.json`): each row arrives in git once, from the ChatGPT copy, with its writer as author, and a second pull changes nothing.
+
+What has not been checked: no live Site has run the route or the writer. Two facts must be seen on a live Site before the writer is turned on, as part of [#51](https://github.com/codekiln/sitesync/issues/51) (ChatGPT Sites: verify a private reader submission from publish to git):
+
+- a signed-in reader's write reaches the Worker with `oai-authenticated-user-id`, and an `oai-` header the browser sent is dropped; and
+- the Worker's D1 binding stores a write and its mutation record together in one `batch`, and a retry of that write stores nothing.
+
+Record both with fake ids through `mise run fixtures:redact`.
 
 ## Requests and answers
 
