@@ -21,9 +21,10 @@ const state = {
   // Rows added on this page in a copy that can write. They last until the
   // page reloads unless `writer` also saves them.
   localMessages: [],
-  // The writer for the reader's own messages on a Claude artifact. The
-  // browser module gives none on a published copy, so it is null there;
-  // see "Where readers' rows live" in docs/adapters.md for why.
+  // The writer for the reader's own messages: on a Claude artifact, into
+  // the reader's document; on a ChatGPT Site, through the outbox to the
+  // Site's write route. The browser module gives none on a published copy,
+  // so it is null there; see "How a page saves a row" in docs/adapters.md.
   writer: null,
   localReactions: [],
   // The message whose reaction fallback is open, on a copy that cannot write.
@@ -171,7 +172,8 @@ function renderComposerNote() {
   const access = state.site.access("messages");
   const note = $("composer-note");
   if (access.mode === "write" && state.writer) {
-    note.replaceChildren(el("p", { class: "sitesync-muted", text: "This copy saves your messages in the artifact." }));
+    const where = state.site.host === "chatgpt" ? "on the Site" : "in the artifact";
+    note.replaceChildren(el("p", { class: "sitesync-muted", text: `This copy saves your messages ${where}.` }));
   } else if (access.mode === "write") {
     note.replaceChildren(el("p", { class: "sitesync-muted", text: "This copy stores messages. In this demo they last until the page reloads." }));
   } else {
@@ -219,11 +221,16 @@ function send(event) {
   }
 }
 
-// Save a message in the reader's own document. On failure the message
-// stays on the page, marked as not saved.
+// Save a message with the copy's writer. On failure the message stays on
+// the page, marked as not saved. On a ChatGPT Site a write the Site has not
+// confirmed yet stays in the reader's outbox and is sent again later.
 async function save(id, message) {
   try {
-    await state.writer.write({ channel: message.channel, text: message.text }, { id, at: message.created_at });
+    const kept = await state.writer.write({ channel: message.channel, text: message.text }, { id, at: message.created_at });
+    if (state.writer.sent && !(await state.writer.sent(kept.mutation))) {
+      message.author_name = "you (not sent yet)";
+      renderMessages();
+    }
   } catch {
     message.author_name = "you (not saved)";
     renderMessages();
@@ -241,7 +248,7 @@ async function main() {
     return;
   }
   state.site = site;
-  state.writer = await site.readerWriter("messages");
+  state.writer = (await site.readerWriter("messages")) || (await site.hostWriter("messages"));
 
   $("channels-note").replaceChildren(fallback(site, "channels") || "");
   $("presence").replaceChildren(

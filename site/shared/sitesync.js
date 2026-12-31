@@ -492,6 +492,22 @@ export function createSitesync(env) {
       return claudeReaderWriter(this, collection);
     }
 
+    /**
+     * A writer for the reader's rows of `collection` on a ChatGPT Site, or
+     * null. It keeps each write in the reader's outbox (see openLocal) and
+     * sends it to the Site's own `POST /api/write` route, whose Worker takes
+     * the writer from the host's sign-in. It is null on every published
+     * copy: only an environment made with `hostRowWrites: true`, as the
+     * tests make, turns it on, and the module pages import never does. See
+     * chatgptRowWriter for what it asks the Site and how it reads answers.
+     */
+    async hostWriter(collection) {
+      if (env.hostRowWrites !== true || this.host !== "chatgpt") return null;
+      if (!Object.hasOwn(this.manifest.collections, collection)) return null;
+      if (this.access(collection).mode !== "write") return null;
+      return chatgptRowWriter(this, collection);
+    }
+
     /** The issue form URL for a `form` collection, with the given fields filled in. */
     formUrl(collection, values = {}) {
       const a = this.access(collection);
@@ -753,6 +769,94 @@ export function createSitesync(env) {
    * write rejects with the host's code, its text dropped. Writes run one
    * at a time.
    */
+  /**
+   * The reader's account id on a ChatGPT Site, for the local store's name:
+   * the opaque id the Site's `GET /api/account` answers, or null when the
+   * reader is not signed in, the Site keeps no rows, or the answer is not one.
+   */
+  async function chatgptAccount() {
+    let res;
+    try {
+      res = await env.fetch(new URL("/api/account", env.location()), { credentials: "same-origin", cache: "no-store" });
+    } catch {
+      return null;
+    }
+    if (!res.ok) return null;
+    let body;
+    try {
+      body = await res.json();
+    } catch {
+      return null;
+    }
+    return body && body.ok === true && typeof body.account === "string" && /^[0-9a-f]{64}$/.test(body.account) ? body.account : null;
+  }
+
+  /**
+   * The outbox's `send` for a ChatGPT Site: one write to `POST /api/write`.
+   * It throws when the write may not have arrived or may be accepted later,
+   * so the outbox tries again with the same mutation id: a network failure,
+   * an answer that is not JSON, 401 (signed out meanwhile) or a 5xx. A 409
+   * or another 4xx is the host's refusal, kept in the outbox for the reader.
+   */
+  async function chatgptSend(write) {
+    const res = await env.fetch(new URL("/api/write", env.location()), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "same-origin",
+      cache: "no-store",
+      body: JSON.stringify(write),
+    });
+    if (res.status === 401 || res.status >= 500) throw new Error(`sitesync: the Site answered ${res.status}`);
+    const body = await res.json();
+    if (!body || typeof body !== "object") throw new Error("sitesync: the Site's answer is not an object");
+    if (res.status === 200 && body.ok === true && body.row && typeof body.row === "object") {
+      return { ok: true, applied: body.applied === true, row: plain(body.row) };
+    }
+    if (res.status === 200) throw new Error("sitesync: the Site's answer holds no row");
+    const answer = { ok: false };
+    if (body.conflict === true) {
+      answer.conflict = true;
+      answer.row = body.row && typeof body.row === "object" ? plain(body.row) : null;
+    }
+    answer.error = typeof body.error === "string" ? body.error.slice(0, 200) : `refused with ${res.status}`;
+    return answer;
+  }
+
+  /**
+   * The ChatGPT row writer: the reader's opaque account, their outbox, and
+   * `write(values, {id, base, at})`, which keeps one write and sends the
+   * outbox. An `append` row's id is its mutation id, which the outbox
+   * chooses, so `id` is used only for a `state` row. Resolves to null when
+   * the Site gives no account or the browser cannot keep an outbox.
+   */
+  async function chatgptRowWriter(site, collection) {
+    const account = await chatgptAccount();
+    if (!account) return null;
+    let local;
+    try {
+      local = await site.openLocal({ account, send: chatgptSend });
+    } catch {
+      return null;
+    }
+    const kind = site.manifest.collections[collection].kind;
+    return {
+      local,
+      /** Keep one write and send the outbox; resolves to the kept entry, with its `mutation`. */
+      async write(values, { id, base = null, at } = {}) {
+        const w = { collection, kind, fields: site.storedRow(collection, values) };
+        if (typeof at === "string") w.at = at;
+        if (kind === "state") Object.assign(w, { id, base });
+        const entry = await local.add(w);
+        await local.flush();
+        return entry;
+      },
+      /** Whether the write with `mutation` has left the outbox, confirmed by the Site. */
+      async sent(mutation) {
+        return !(await local.list()).some((w) => w.mutation === mutation);
+      },
+    };
+  }
+
   async function claudeReaderWriter(site, collection) {
     const c = env.claude();
     if (!c || typeof c.use !== "function") return null;

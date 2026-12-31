@@ -40,7 +40,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const SOURCE = readFileSync(join(here, "sync.mjs"), "utf8");
 
 // The test page's collections, as its manifest would give them to the route.
-const COLLECTIONS = { messages: "append", settings: "state" };
+const COLLECTIONS = { messages: { kind: "append", shared: true }, settings: { kind: "state", shared: true } };
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_BODY = 1 << 20;
@@ -56,7 +56,7 @@ const BREAKS = {
     ["    id = mutation;\n", "    id = crypto.randomUUID();\n"],
   ],
   // The route ignores the cursor and reads from the start.
-  read_from_start: [[".bind(collection, after, limit + 1)", ".bind(collection, 0, limit + 1)"]],
+  read_from_start: [[".bind(collection, after, limit + 1, owner)", ".bind(collection, 0, limit + 1, owner)"]],
   // The route reads a cursor from another store as its own.
   accept_any_store: [["cursor.slice(0, cut) !== store || ", ""]],
   // The route applies a `state` write whatever version it names.
@@ -203,7 +203,7 @@ async function changeRow(c, origin) {
   if (keys.length !== 3 || !ID.test(c.collection) || !ID.test(c.id) || !c.fields || typeof c.fields !== "object") {
     return [400, "change needs a collection, an id and a fields object"];
   }
-  if (COLLECTIONS[c.collection] !== "state") return [400, `change needs a state collection, not ${c.collection}`];
+  if (COLLECTIONS[c.collection]?.kind !== "state") return [400, `change needs a state collection, not ${c.collection}`];
   let row;
   try {
     [row] = state.db.rows(`SELECT member_id, member_name, version FROM rows WHERE collection = ? AND id = ?`, c.collection, c.id);
@@ -237,7 +237,10 @@ async function newStore(origin) {
   }
   const db = new FakeD1();
   // The route creates its tables and a new store identity on first use.
-  await state.route(new Request(`${origin}/api/changes?collection=${Object.keys(COLLECTIONS)[0]}`), { DB: db });
+  await state.route(
+    new Request(`${origin}/api/changes?collection=${Object.keys(COLLECTIONS)[0]}`, { headers: { "oai-authenticated-user-id": "runner-fake" } }),
+    { DB: db },
+  );
   const insert = db.prepare(`INSERT INTO rows (${COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`);
   await db.batch(rows.map((r, i) => insert.bind(r.collection, r.id, r.mutation, r.member_id, r.member_name, r.data, r.schema, r.created_at, r.updated_at, r.version, i + 1)));
   state.db = db;

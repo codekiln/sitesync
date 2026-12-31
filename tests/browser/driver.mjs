@@ -209,7 +209,9 @@ export class Host {
   }
 
   async get(path) {
-    const r = await fetch(`${this.api}${path}`);
+    // A host that reads only for a signed-in reader, as the sample route
+    // does, gets the fixture's made-up reader; every collection it reads is shared.
+    const r = await fetch(`${this.api}${path}`, { headers: { "x-fake-author": "reader-fake-1" } });
     if (!r.ok) fail(`${path}: ${r.status}`);
     return r.json();
   }
