@@ -14,4 +14,4 @@
 
 ## Workflow follow-up
 
-- Sync the delta into `openspec/specs/demo-deploy/spec.md` and archive the change after merge.
+- Synced into `openspec/specs/demo-deploy/spec.md` and archived after the merge of #262.
