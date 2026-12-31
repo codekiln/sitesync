@@ -48,7 +48,7 @@ The declaration does not reach an adapter. Delivering, checking, rotating or bac
 
 ## Context
 
-`features` (from the add-host-abilities change) set the pattern this change follows: an `on` object that answers every copy, strict parsing in `crates/sitesync-sdk/src/manifest.rs` with one error per problem, and a summary line per entry in `check`. The core opens no network connection and reads no credential ([docs/security.md](../../../docs/security.md)); this change keeps that.
+`features` (from the add-host-abilities change) set the pattern this change follows: an `on` object that answers every copy, strict parsing in `crates/sitesync-sdk/src/manifest.rs` with one error per problem, and a summary line per entry in `check`. The core opens no network connection and reads no credential ([docs/security.md](../../../../docs/security.md)); this change keeps that.
 
 ## Goals / Non-Goals
 
