@@ -54,6 +54,8 @@ The core opens no network connection, reads no credential, and never reads the c
 
 Network code and host credentials live in host adapters: separate programs that the core starts and whose answers it treats as hostile. The user chooses each adapter, and the environment it sees, in an adapters file outside the repository, so a pull request can change what is published but never which program runs. An adapter still runs as the user, so treat it as trusted code. [Adapters](adapters.md) lists what the core refuses from one.
 
+A manifest may [declare the secrets a site needs](manifest.md#a-secret), by name and with each copy's answer. The declaration holds no value, and `check` refuses a manifest that seems to hold one, without printing it.
+
 ## Personal data
 
 A collection with `reach: git` puts its rows in the repository's history, where a later commit cannot fully remove them. Keep a collection on its host (`reach: host`) when its rows hold anything a reader may later want erased.

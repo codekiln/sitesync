@@ -125,7 +125,7 @@ The route's build holds only the `ai` features whose entry on the copy is `use`.
 
 ### The key
 
-Create an OpenAI API project key for this Site alone, with its own monthly spend limit, so a mistake costs at most that limit. Add it as the Site secret `OPENAI_API_KEY` with the Sites plugin, then change the copy's entry for the feature to `"use"` and publish. sitesync never sets, reads or holds the key, and its adapter refuses a saved result that shows a secret's value; see [Security](security.md#a-secret-in-a-work-order).
+Create an OpenAI API project key for this Site alone, with its own monthly spend limit, so a mistake costs at most that limit. Add it as the Site secret `OPENAI_API_KEY` with the Sites plugin, then change the copy's entry for the feature to `"use"` and publish. Declare the key in the manifest's [`secrets`](manifest.md#a-secret), with `use` on the ChatGPT copy, and list it in the feature's `secrets`, so `check` refuses a copy that uses the feature where the key cannot live. sitesync never sets, reads or holds the key, and its adapter refuses a saved result that shows a secret's value; see [Security](security.md#a-secret-in-a-work-order).
 
 To turn the route off, remove the secret, and the route answers 503, or change the entry to `link` and publish, and it answers 404.
 
