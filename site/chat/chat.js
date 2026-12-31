@@ -2,7 +2,7 @@
 // shows, for each control, what the manifest allows on this copy.
 // Row text is inserted with textContent only.
 
-import { openSite, el, fallback, keepDraft, modelTable, timeElement } from "../shared/sitesync.js";
+import { openSite, el, fallback, keepDraft, modelTable, mutationId, timeElement } from "../shared/sitesync.js";
 
 const EMOJI = {
   "thumbs-up": "\u{1F44D}",
@@ -18,9 +18,13 @@ const $ = (id) => document.getElementById(id);
 const state = {
   site: null,
   channel: null,
-  // Rows added on this page in a copy that can write. No host store is wired
-  // to this demo yet, so they last until the page reloads.
+  // Rows added on this page in a copy that can write. They last until the
+  // page reloads unless `writer` also saves them.
   localMessages: [],
+  // The writer for the reader's own messages on a Claude artifact. The
+  // browser module gives none on a published copy, so it is null there;
+  // see "Where readers' rows live" in docs/adapters.md for why.
+  writer: null,
   localReactions: [],
   // The message whose reaction fallback is open, on a copy that cannot write.
   reactionNoteFor: null,
@@ -166,7 +170,9 @@ function composerValues() {
 function renderComposerNote() {
   const access = state.site.access("messages");
   const note = $("composer-note");
-  if (access.mode === "write") {
+  if (access.mode === "write" && state.writer) {
+    note.replaceChildren(el("p", { class: "sitesync-muted", text: "This copy saves your messages in the artifact." }));
+  } else if (access.mode === "write") {
     note.replaceChildren(el("p", { class: "sitesync-muted", text: "This copy stores messages. In this demo they last until the page reloads." }));
   } else {
     note.replaceChildren(fallback(state.site, "messages", composerValues()) || "");
@@ -195,17 +201,32 @@ function send(event) {
     return;
   }
   if (access.mode === "write") {
-    state.localMessages.push({
-      id: `local:${Date.now()}`,
+    // One id per message, kept for any retry, so a repeat stores it once.
+    const id = `m-${mutationId()}`;
+    const message = {
+      id: `local:${id}`,
       host: site.copy,
       channel: state.channel,
       text,
       author_name: "you",
       created_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
-    });
+    };
+    state.localMessages.push(message);
     $("composer-text").value = "";
     state.draft.clear();
     render();
+    if (state.writer) save(id, message);
+  }
+}
+
+// Save a message in the reader's own document. On failure the message
+// stays on the page, marked as not saved.
+async function save(id, message) {
+  try {
+    await state.writer.write({ channel: message.channel, text: message.text }, { id, at: message.created_at });
+  } catch {
+    message.author_name = "you (not saved)";
+    renderMessages();
   }
 }
 
@@ -220,6 +241,7 @@ async function main() {
     return;
   }
   state.site = site;
+  state.writer = await site.readerWriter("messages");
 
   $("channels-note").replaceChildren(fallback(site, "channels") || "");
   $("presence").replaceChildren(

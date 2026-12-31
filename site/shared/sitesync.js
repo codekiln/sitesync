@@ -70,6 +70,13 @@ export const STAMP_WAIT_MS = 10_000;
 /** The least time between two update checks, however often the page gains focus. */
 export const CHECK_GAP_MS = 60_000;
 
+/** A reader's id in a Claude artifact, as `pull --from claude` accepts it: letters, digits and `_`, at most 64. */
+export const READER_ID = /^[A-Za-z0-9_]{1,64}$/;
+/** A row's `created_at` a page may store: a UTC time to the second, or finer. */
+export const ROW_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
+/** The largest document a Claude artifact's database stores, serialized. */
+export const MAX_DOCUMENT_BYTES = 256 * 1024;
+
 /** The largest block of readers' rows passed to a model. */
 export const MAX_BLOCK_BYTES = 4096;
 
@@ -471,6 +478,20 @@ export function createSitesync(env) {
       return row;
     }
 
+    /**
+     * A writer for the reader's own rows of `collection` on a Claude
+     * artifact, or null. It is null on every published copy: only an
+     * environment made with `readerDocumentWrites: true`, as the tests
+     * make, turns it on, and the module pages import never does. See
+     * claudeReaderWriter for what it writes and refuses.
+     */
+    async readerWriter(collection) {
+      if (env.readerDocumentWrites !== true || this.host !== "claude") return null;
+      if (!Object.hasOwn(this.manifest.collections, collection)) return null;
+      if (this.access(collection).mode !== "write") return null;
+      return claudeReaderWriter(this, collection);
+    }
+
     /** The issue form URL for a `form` collection, with the given fields filled in. */
     formUrl(collection, values = {}) {
       const a = this.access(collection);
@@ -708,6 +729,128 @@ export function createSitesync(env) {
       default:
         return null;
     }
+  }
+
+  /**
+   * The reader's own document on a Claude artifact, `readers/<id>`, where
+   * `<id>` is the id the artifact's `user` namespace gives this viewer.
+   * `write(values, {id, at})` reads the document, adds the row to the
+   * collection's list under the page's row id `id` (an `append` row whose
+   * id is already there writes nothing; a `state` row replaces the row
+   * with that id), keeps every other row and key as read, and writes the
+   * whole document back with `set`. It resolves {row, written}.
+   *
+   * `set` replaces the whole document and the last writer wins, so two
+   * devices of one reader that save at once can lose a row. That is why
+   * the writer is off on published copies; see "Where readers' rows live"
+   * in docs/adapters.md. The calls follow the runtime's type definitions;
+   * no live artifact has run them.
+   *
+   * It writes nothing and rejects when the read is not confirmed by the
+   * store (`unavailable`), when the document is not one it can read
+   * safely or the row id is not ROW_ID (`failed`), or when the document
+   * would pass MAX_DOCUMENT_BYTES (`too_large`). A rejected read or
+   * write rejects with the host's code, its text dropped. Writes run one
+   * at a time.
+   */
+  async function claudeReaderWriter(site, collection) {
+    const c = env.claude();
+    if (!c || typeof c.use !== "function") return null;
+    const ask = async (cap) => {
+      try {
+        return await within(c.use(cap), USE_WAIT_MS);
+      } catch {
+        return null;
+      }
+    };
+    const [user, db] = await Promise.all([ask("user"), ask("db")]);
+    if (!user || typeof user.id !== "function" || !db || typeof db.doc !== "function") return null;
+    let reader;
+    try {
+      reader = await within(user.id(), USE_WAIT_MS);
+    } catch {
+      reader = null;
+    }
+    if (typeof reader !== "string" || !READER_ID.test(reader)) return null;
+    let ref;
+    try {
+      ref = db.doc(`readers/${reader}`);
+    } catch {
+      return null;
+    }
+    if (!ref || typeof ref.get !== "function" || typeof ref.set !== "function") return null;
+    const kind = site.manifest.collections[collection].kind;
+    const failed = () => new SitesyncError("failed");
+    const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+    async function once(values, opts) {
+      const id = opts && opts.id;
+      if (typeof id !== "string" || !ROW_ID.test(id)) throw failed();
+      const row = { id };
+      if (opts.at !== undefined) {
+        if (typeof opts.at !== "string" || !ROW_TIME.test(opts.at)) throw failed();
+        row.created_at = opts.at;
+      }
+      for (const [k, v] of Object.entries(site.storedRow(collection, values))) {
+        if (k !== "id" && k !== "created_at") row[k] = v;
+      }
+
+      let snap;
+      try {
+        snap = await ref.get();
+      } catch (e) {
+        throw new SitesyncError(codeOf(e));
+      }
+      if (!snap || !snap.metadata || snap.metadata.fromCache !== false) throw new SitesyncError("unavailable");
+      let body = {};
+      if (snap.exists === true) {
+        const d = typeof snap.data === "function" ? snap.data() : undefined;
+        if (!isObject(d)) throw failed();
+        try {
+          body = JSON.parse(JSON.stringify(d));
+        } catch {
+          throw failed();
+        }
+        if (!isObject(body)) throw failed();
+      } else if (snap.exists !== false) {
+        throw failed();
+      }
+
+      const list = Object.hasOwn(body, collection) ? body[collection] : [];
+      if (!Array.isArray(list)) throw failed();
+      const seen = new Set();
+      for (const r of list) {
+        if (!isObject(r) || typeof r.id !== "string" || !ROW_ID.test(r.id) || seen.has(r.id)) throw failed();
+        seen.add(r.id);
+      }
+      if (seen.has(id)) {
+        const held = list.find((r) => r.id === id);
+        if (kind !== "state" || JSON.stringify(held) === JSON.stringify(row)) return { row, written: false };
+        body[collection] = list.map((r) => (r.id === id ? row : r));
+      } else {
+        body[collection] = [...list, row];
+      }
+
+      const text = JSON.stringify(body);
+      if (new TextEncoder().encode(text).length > MAX_DOCUMENT_BYTES) throw new SitesyncError("too_large");
+      try {
+        await ref.set(JSON.parse(text));
+      } catch (e) {
+        throw new SitesyncError(codeOf(e));
+      }
+      return { row, written: true };
+    }
+
+    let queue = Promise.resolve();
+    return {
+      /** The reader's id: the document is `readers/<reader>`. */
+      reader,
+      write(values = {}, opts = {}) {
+        const p = queue.then(() => once(values, opts));
+        queue = p.catch(() => {});
+        return p;
+      },
+    };
   }
 
   /** The ChatGPT Site backend for `ai`: the Site's own route holds the key and the instructions. */

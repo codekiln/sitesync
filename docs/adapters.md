@@ -347,6 +347,25 @@ readers/<reader id>
 
   A publish declares these when the page declares no database, keeping the page's other capabilities. `pull` refuses an artifact whose rules let a reader write another reader's document. Everyone who can view the artifact can read every reader's document.
 
+#### How a page saves a row
+
+The browser module, `site/shared/sitesync.js`, has a writer for a reader's own document, `site.readerWriter(collection)`. It is off on every published copy. Only an environment that a test makes with `readerDocumentWrites: true` turns it on; no tag, manifest key or reader setting can. The chat demo asks for the writer and, getting none, keeps new messages until the page reloads.
+
+The writer gets the viewer's id from the artifact's `user` capability and opens `readers/<that id>` through the `db` capability; it never reads or writes another path. The page gives each row an id and keeps it for retries. The writer reads the document, adds the row to the collection's list, keeps every other row and key, and writes the whole document back. An `append` row whose id is already in the list is not written again, and a `state` row replaces the row with its id. The writer stores only the manifest's fields, `_schema`, the id and `created_at`; `pull` takes the author from the document.
+
+The writer writes nothing, and the page's call fails, when:
+
+- the read came from the browser's saved copy rather than from the store (`unavailable`);
+- the document holds something the writer cannot read safely, such as a collection that is not a list, a row without an id, or two rows with one id (`failed`); the document is left for the artifact's owner;
+- the document would grow past 256 KiB, the database's limit (`too_large`); or
+- the store refuses the write (`failed`, or `not_granted`). A retry with the same row id stores the row once.
+
+The writer is off because the database's write replaces the whole document and the last write wins. If two devices of one reader each read the document and then save a row, the second save drops the first device's row. A page has no write that the database refuses when the document has changed since it was read, and no way to add one row by itself. The connector's `db_write` can be made conditional on a document's version, but only an agent can call it.
+
+What has been checked: the writer's calls follow the artifact runtime's type definitions, and the tests run them against a stand-in built from those definitions, which cannot show how a live artifact behaves. A test also gives the document the writer stored to `pull --from claude`, through recorded results with fake ids: the row arrives in git once, from the Claude copy, and a second pull changes nothing. The two steps run one after the other, so they show nothing about two devices saving at once. No live artifact has run the writer, and nothing yet shows that the viewer's id matches the document id `pull` lists; the live check in [#52](https://github.com/codekiln/sitesync/issues/52) covers both.
+
+#### How pull reads readers' rows
+
 `pull --from claude` reads `readers` ten documents at a time through the connector, and up to 1,000 in one read through `ArtifactData`; a pull through `ArtifactData` stops with an error when the artifact holds 1,000 reader documents or more. Each row's id becomes `<reader id>-<row id>`, and its author is the reader, whatever the row's `author_id` or `author` says. The row's `author_name` becomes the author's name when it meets the rule in [Author names](rows.md#author-names); any other name is dropped and the row kept. A reader can type any name, so the name is never an identity. `created_at` is the time the reader's page wrote. A document that is too large to list, or a row sitesync cannot read, is skipped and makes the read incomplete, so a `state` collection keeps its rows in git until the artifact's owner fixes or removes that reader's document.
 
 ### Uploads from a Claude artifact
