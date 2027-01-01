@@ -484,9 +484,38 @@ CREATE TABLE rows (
 - The Worker must take `member_id` only from the header Sites adds for a signed-in visitor, never from the request's body. A row's author is whatever `member_id` holds, so this rule is what keeps a reader from writing as another reader. The adapter cannot check the Worker's code.
 - The Worker should change a row with `INSERT … ON CONFLICT DO UPDATE`, which keeps the row in its place, and limit the length of each field, since the Sites plugin shortens a long value and sitesync then stops the pull. A page that keeps writes offline needs the conditional write in [The offline write and read routes](#the-offline-write-and-read-routes) instead.
 
-`pull --from chatgpt` reads the table 25 rows at a time with `read_database_table_rows` and keeps the rows of each collection. A row's id is the table's `id`, its author is `member_id` and `member_name`, and its time is `created_at`. A `member_name` that breaks the rule in [Author names](rows.md#author-names) is dropped and the row kept. A positive integer in the `schema` column becomes the pull row's `schema`; a table without the column, a null or any other value sends none. A row whose `data` is not an object of text, numbers, true, false or null is skipped and makes the read incomplete.
+`pull --from chatgpt` reads the table 25 rows at a time with `read_database_table_rows` and keeps the rows of each collection. A row's id is the table's `id`, its author is `member_id` and `member_name`, and its time is `created_at`. A `member_name` that breaks the rule in [Author names](rows.md#author-names) is dropped and the row kept. A positive integer in the `schema` column becomes the pull row's `schema`; a table without the column, a null or any other value sends none. A row whose `data` is not an object of text, whole numbers, true, false or null is skipped and makes the read incomplete.
 
 The pages are read one after another, and a row deleted between two pages moves later rows back one place. An `append` collection picks up a missed row at the next pull. A `state` collection is replaced from a complete read, so it is updated only when the whole table fits in one page; with more rows, the pull leaves it unchanged and says so. The Sites plugin reads at most 10,025 rows of a table.
+
+#### What `pull` requires of the table
+
+`SITESYNC_CHATGPT_TABLE` and `SITESYNC_CHATGPT_BINDING` must each be 1 to 64 letters, digits or `_`, and must not start with a digit. The adapter refuses any other name before it asks for a tool call. An empty value means the default.
+
+`pull` does not look the table up. It asks `read_database_table_rows` for the configured binding and table by name and never calls `read_database_overview`.
+
+The result's column list must name all seven columns in the table above: `collection`, `id`, `member_id`, `member_name`, `data`, `created_at` and `updated_at`. When one is missing, the pull stops with an error that names it. The adapter checks the names only; it reads each value as it reads the row:
+
+| Column | What each row must hold | When it does not |
+| --- | --- | --- |
+| `collection`, `id` | Text, on every row of the page, whatever its collection. | The page is refused. |
+| `id` | For a row of the collection being pulled: 1 to 200 bytes with no control character, once per page. | The row is skipped. |
+| `member_id` | Text of 1 to 200 bytes with no control character. | The row is skipped. |
+| `member_name` | Text, or null. | The name is dropped and the row kept, as is a name that breaks the rule in [Author names](rows.md#author-names). |
+| `data` | Text holding a JSON object whose values are text, whole numbers, true, false or null. | The row is skipped. |
+| `created_at` | Text, or null for a row with no time. The adapter does not check that it is a date. | The row is skipped. |
+| `updated_at` | Anything. The adapter does not read it. | — |
+
+A skipped row makes the read incomplete: the last page answers `complete: false`. Any other column, such as `schema` or the `mutation`, `version` and `seq` columns of [the offline routes](#the-offline-write-and-read-routes), is ignored, except that `schema` is read as described above.
+
+Each page must also match the request, or the adapter refuses it and the pull stops:
+
+- It names the same Site, binding and table, and starts at the offset asked for.
+- It holds at most 25 rows. A shorter page is accepted.
+- The plugin did not shorten it: `model_projection` reports `truncated: false` and no truncated value, omitted column or omitted row.
+- `has_more` is true or false. When it is true, the next page starts right after this page's rows, and the plugin's `next_offset`, when given, must say the same. A page that says more follow but returns no rows is refused.
+
+**Views.** Only a physical table, like the `CREATE TABLE rows` above, is tested. A D1 view is unsupported until the live check in [#200](https://github.com/codekiln/sitesync/issues/200) records whether the Sites tools list a view and whether `read_database_table_rows` reads it. Until then, sitesync makes no claim that a view works or fails.
 
 ### The offline write and read routes
 

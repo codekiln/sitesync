@@ -559,6 +559,19 @@ mod tests {
     }
 
     #[test]
+    fn a_table_without_a_required_column_is_refused() {
+        for c in COLUMNS {
+            let mut o = result(&row("messages", "m1", "u_a", "{}"), 0, 1, false);
+            let Some(Value::Arr(cols)) = o.get_mut("columns") else {
+                panic!()
+            };
+            cols.retain(|x| x != &Value::Str(c.into()));
+            let e = page(&o, P, "DB", "rows", 0, "messages").unwrap_err();
+            assert!(e.contains(&format!("has no column {c}")), "{c}: {e}");
+        }
+    }
+
+    #[test]
     fn a_page_with_more_rows_than_asked_is_refused() {
         let rows: Vec<String> = (0..26)
             .map(|i| row("m", &format!("r{i}"), "u", "{}"))
