@@ -748,28 +748,6 @@ export function createSitesync(env) {
   }
 
   /**
-   * The reader's own document on a Claude artifact, `readers/<id>`, where
-   * `<id>` is the id the artifact's `user` namespace gives this viewer.
-   * `write(values, {id, at})` reads the document, adds the row to the
-   * collection's list under the page's row id `id` (an `append` row whose
-   * id is already there writes nothing; a `state` row replaces the row
-   * with that id), keeps every other row and key as read, and writes the
-   * whole document back with `set`. It resolves {row, written}.
-   *
-   * `set` replaces the whole document and the last writer wins, so two
-   * devices of one reader that save at once can lose a row. That is why
-   * the writer is off on published copies; see "Where readers' rows live"
-   * in docs/adapters.md. The calls follow the runtime's type definitions;
-   * no live artifact has run them.
-   *
-   * It writes nothing and rejects when the read is not confirmed by the
-   * store (`unavailable`), when the document is not one it can read
-   * safely or the row id is not ROW_ID (`failed`), or when the document
-   * would pass MAX_DOCUMENT_BYTES (`too_large`). A rejected read or
-   * write rejects with the host's code, its text dropped. Writes run one
-   * at a time.
-   */
-  /**
    * The reader's account id on a ChatGPT Site, for the local store's name:
    * the opaque id the Site's `GET /api/account` answers, or null when the
    * reader is not signed in, the Site keeps no rows, or the answer is not one.
@@ -857,6 +835,28 @@ export function createSitesync(env) {
     };
   }
 
+  /**
+   * The reader's own document on a Claude artifact, `readers/<id>`, where
+   * `<id>` is the id the artifact's `user` namespace gives this viewer.
+   * `write(values, {id, at})` reads the document, adds the row to the
+   * collection's list under the page's row id `id` (an `append` row whose
+   * id is already there writes nothing; a `state` row replaces the row
+   * with that id), keeps every other row and key as read, and writes the
+   * whole document back with `set`. It resolves {row, written}.
+   *
+   * `set` replaces the whole document and the last writer wins, so two
+   * devices of one reader that save at once can lose a row. That is why
+   * the writer is off on published copies; see "Where readers' rows live"
+   * in docs/adapters.md. The calls follow the runtime's type definitions;
+   * no live artifact has run them.
+   *
+   * It writes nothing and rejects when the read is not confirmed by the
+   * store (`unavailable`), when the document is not one it can read
+   * safely or the row id is not ROW_ID (`failed`), or when the document
+   * would pass MAX_DOCUMENT_BYTES (`too_large`). A rejected read or
+   * write rejects with the host's code, its text dropped. Writes run one
+   * at a time.
+   */
   async function claudeReaderWriter(site, collection) {
     const c = env.claude();
     if (!c || typeof c.use !== "function") return null;
