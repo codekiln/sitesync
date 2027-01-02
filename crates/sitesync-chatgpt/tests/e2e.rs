@@ -1084,6 +1084,53 @@ fn a_rows_table_with_version_and_seq_columns_pulls_the_same_rows() {
     }
 }
 
+/// The rows the chat demo's ChatGPT writer stored through the sample Worker
+/// route, recorded by tests/js/chatgpt-row-writer.test.mjs with fake ids:
+/// each arrives once with the host's member as author, and a second pull
+/// changes nothing.
+#[test]
+fn rows_the_page_writer_stored_arrive_once_through_pull() {
+    let mut w = World::new("page-writer");
+    w.publish();
+    w.host.tamper = Some(|tool, out| {
+        if tool == "read_database_table_rows" {
+            include_str!("fixtures/page-writer-rows.json").to_string()
+        } else {
+            out
+        }
+    });
+    git(&w.repo, &["switch", "--quiet", "-c", "rows"]);
+    let o = w.pull();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let data = fs::read_to_string(w.site.join("data/comments.jsonl")).unwrap();
+    assert_eq!(data.lines().count(), 3, "{data}");
+    for (id, author) in [
+        ("mut-fake-page-1", "u_fake_writer1"),
+        ("mut-fake-page-2", "u_fake_writer1"),
+        ("mut-fake-page-3", "u_fake_writer2"),
+    ] {
+        let lines: Vec<&str> = data
+            .lines()
+            .filter(|l| l.contains(&format!(r#""id":"chatgpt:{id}""#)))
+            .collect();
+        assert_eq!(lines.len(), 1, "{id}: {data}");
+        assert!(
+            lines[0].contains(r#""host":"chatgpt""#)
+                && lines[0].contains(&format!(r#""author_id":"{author}""#)),
+            "{}",
+            lines[0]
+        );
+        assert!(!lines[0].contains("mutation") && !lines[0].contains("seq"));
+    }
+
+    let o = w.pull();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(w.site.join("data/comments.jsonl")).unwrap(),
+        data
+    );
+}
+
 #[test]
 fn an_oversized_page_is_refused() {
     let mut w = World::new("oversized");

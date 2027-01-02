@@ -67,7 +67,7 @@ const smoke = (window.smoke = {
 async function readChanges({ collection, after, limit }) {
   const q = new URLSearchParams({ collection, limit: String(limit) });
   if (after) q.set("after", after);
-  const r = await fetch(`/api/changes?${q}`);
+  const r = await fetch(`/api/changes?${q}`, { headers: { "x-fake-author": account() } });
   const b = await r.json();
   // The cursor names another store; the local store reads again from the start.
   if (r.status === 409 && b.stale_cursor) return { stale: true };
