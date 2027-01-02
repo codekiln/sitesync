@@ -262,6 +262,26 @@ A backup holds only what reached the data repository, so pull a copy's rows whil
 - **A ChatGPT Site** is read 25 rows at a time, with no snapshot across pages, and the Sites plugin reads at most 10,025 rows of a table. A `state` collection is replaced only when the whole table fits in one page. The plugin has no tool that writes a row or exports a file, so no row can be restored to a ChatGPT Site and no upload can be pulled from one. [The ChatGPT Sites adapter](adapters.md) describes the reads.
 - **GitHub Pages** serves no rows of its own; rows sent through its issue forms are pulled from the issues.
 
+### What a backup holds from a ChatGPT Site
+
+`sitesync backup` copies one commit of the data checkout and the uploads its rows name, and `backup --verify` checks that folder. Neither reads a host. Whether git holds every row the Site holds is a separate question, which only the last `pull` answers.
+
+**Only the rows table can be read.** `pull --from chatgpt` reads one D1 table with the seven columns in [The rows table](adapters.md#the-rows-table). A table the Site already uses with other columns cannot be pulled, so its rows cannot reach a backup. A D1 view is unsupported until a live check records whether the Sites tools read one. Uploads the Site keeps in its own storage cannot be pulled either, so a backup never holds them.
+
+**A shortened page stops the pull.** The Sites plugin may shorten a long value before the agent sees it. When a `read_database_table_rows` result's `model_projection` has `truncated` other than `false`, or `truncated_values`, `omitted_columns` or `omitted_rows` other than `0`, the adapter refuses the whole page, even a page of one row. The pull then stops with an error before it writes any rows file. sitesync has no other way to read the full value, so keep each field short in the Site's Worker.
+
+**A backup does not record whether the last pull was complete.** A pull that reads only part of an `append` collection, such as a table past the plugin's 10,025 rows or one with a skipped row, still writes the rows it read, and with `--detailed-exitcode` exits 1. A backup of that commit looks the same as a backup after a complete read. Before you write a backup you mean to rely on, run `sitesync pull --from chatgpt --detailed-exitcode`, and write the backup only after it exits 0 or 3.
+
+**The backup holds each row as the pull cleaned it, not as the Site stored it.** A row's text passes through three steps:
+
+| Step | Where | What it does to the text |
+| --- | --- | --- |
+| The agent saves the tool's result | The work order's folder, `<state>/work/<id>/` | Keeps the raw result the Sites plugin returned. |
+| The adapter reads the page | `crates/sitesync-chatgpt/src/rows.rs` | Reads `data` with the strict JSON reader and passes each field's text on unchanged, at full length. A row whose `data` is not an object of text, whole numbers, true, false or null is skipped. |
+| The core merges the rows | `crates/sitesync-sdk/src/merge.rs`, `clean` | Trims spaces at the start and end of each text, masks email addresses, and keeps only the fields the manifest declares. It skips a row whose text holds a control character, is longer than the field's `max`, or does not match the field's `pattern`. |
+
+The rows file `pull` writes, and so the backup, holds the result of the last step.
+
 ## Move an existing site into a data repository
 
 To move a site's rows:
